@@ -1,0 +1,143 @@
+import React from 'react';
+import { BrandMark } from './BrandMark';
+import type { CloudProvider, ViewMode } from '../types/sanchaya';
+
+interface TopBarProps {
+  title: string;
+  subtitle?: string;
+  showBack?: boolean;
+  onBack?: () => void;
+  searchOpen: boolean;
+  searchQuery: string;
+  searchPlaceholder: string;
+  onToggleSearch: () => void;
+  onSearchChange: (v: string) => void;
+  viewMode?: ViewMode;
+  onToggleViewMode?: () => void;
+  onOpenTags?: () => void;
+  onCycleSort?: () => void;
+  sortLabel?: string;
+  onOpenImport?: () => void;
+  onOpenMandala?: () => void;
+  provider: CloudProvider;
+  onOpenVault: () => void;
+  syncing: boolean;
+  onSyncNow: () => void;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  title,
+  subtitle,
+  showBack,
+  onBack,
+  searchOpen,
+  searchQuery,
+  searchPlaceholder,
+  onToggleSearch,
+  onSearchChange,
+  viewMode,
+  onToggleViewMode,
+  onOpenTags,
+  onCycleSort,
+  sortLabel,
+  onOpenImport,
+  onOpenMandala,
+  provider,
+  onOpenVault,
+  syncing,
+  onSyncNow,
+}) => {
+  return (
+    <header className="topbar-wrap">
+      <div className="topbar">
+        <div className="topbar-left">
+          {showBack ? (
+            <button className="icon-btn" onClick={onBack} aria-label="Back" title="Back">
+              ←
+            </button>
+          ) : (
+            <span className="brand-inline">
+              <BrandMark size={26} />
+            </span>
+          )}
+          <div className="topbar-title-group">
+            <h1 className="topbar-title">{title}</h1>
+            {subtitle && <span className="topbar-sub">{subtitle}</span>}
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <button
+            className={`icon-btn ${searchOpen ? 'active' : ''}`}
+            onClick={onToggleSearch}
+            title="Search"
+            aria-label="Search"
+          >
+            ⌕
+          </button>
+          {onToggleViewMode && viewMode && (
+            <button
+              className="icon-btn"
+              onClick={onToggleViewMode}
+              title={`Switch to ${viewMode === 'grid' ? 'List' : 'Grid'} view`}
+              aria-label="Toggle Grid or List view"
+            >
+              {viewMode === 'grid' ? '☰' : '⊞'}
+            </button>
+          )}
+          {onOpenTags && (
+            <button className="icon-btn" onClick={onOpenTags} title="Tags & Reorganize" aria-label="Tags">
+              🏷
+            </button>
+          )}
+          {onCycleSort && (
+            <button className="icon-btn" onClick={onCycleSort} title={`Sort: ${sortLabel}`} aria-label="Sort">
+              ⇅
+            </button>
+          )}
+          {onOpenMandala && (
+            <button className="icon-btn" onClick={onOpenMandala} title="Mandala & Manthan Studio" aria-label="Mandala">
+              ✦
+            </button>
+          )}
+          {onOpenImport && (
+            <button className="icon-btn accent-btn" onClick={onOpenImport} title="Import Article, Video or ZIP" aria-label="Import">
+              +
+            </button>
+          )}
+          <button
+            className="vault-dot-btn"
+            onClick={onOpenVault}
+            title={provider === 'local' ? 'Local Vault (Tap to connect G/M/A)' : `Connected: ${provider}`}
+            aria-label="Vault settings"
+          >
+            <span className={`status-dot ${provider === 'local' ? 'local' : 'cloud'}`} />
+          </button>
+        </div>
+      </div>
+
+      {searchOpen && (
+        <div className="search-strip">
+          <input
+            type="search"
+            className="search-input"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder={searchPlaceholder}
+            autoFocus
+          />
+          {searchQuery && (
+            <button className="text-btn" onClick={() => onSearchChange('')}>
+              Clear
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="sync-bar" onClick={onSyncNow} role="button" tabIndex={0}>
+        <span>{syncing ? '↻ Syncing vault deltas…' : '↓ Pull or tap to sync vault'}</span>
+        <span className="mono-chip">{provider === 'local' ? 'LOCAL ONLY' : `${provider.toUpperCase()} SYNC`}</span>
+      </div>
+    </header>
+  );
+};
