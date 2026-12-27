@@ -1,1 +1,73 @@
+name: Unpack & Install Sanchaya Starter
 
+on:
+  push:
+    paths:
+      - 'sanchaya-starter.zip'
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: 'Path to starter zip archive in repository'
+        required: true
+        default: 'sanchaya-starter.zip'
+      remove_zip:
+        description: 'Delete the zip archive after successful unpack'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  unpack-and-install:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Locate starter archive
+        id: resolve
+        run: |
+          ZIP_FILE="${{ github.event.inputs.zip_path || 'sanchaya-starter.zip' }}"
+          echo "zip_file=$ZIP_FILE" >> "$GITHUB_OUTPUT"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::Starter archive '$ZIP_FILE' not found in repository root."
+            exit 1
+          fi
+
+      - name: Unpack starter files into repository
+        run: |
+          unzip -o "${{ steps.resolve.outputs.zip_file }}" -d . -x ".github/workflows/*" "__MACOSX/*" "*.DS_Store"
+          ls -la
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies and verify build
+        run: |
+          npm install
+          npx tsc --noEmit
+          npm run build
+
+      - name: Clean temporary build artifacts and archive
+        run: |
+          if [ "${{ github.event.inputs.remove_zip }}" != "false" ]; then
+            rm -f "${{ steps.resolve.outputs.zip_file }}"
+          fi
+          rm -rf node_modules dist
+
+      - name: Commit and push unpacked Sanchaya scaffold
+        run: |
+          git config user.name "Sanchaya Setup Bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore(init): unpack and verify Sanchaya (VAYGA-006) starter"
+            git push
+          fi
