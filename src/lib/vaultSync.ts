@@ -4,7 +4,7 @@ export const PROVIDER_DEFAULTS: Record<CloudProvider, { label: string; defaultPa
   local: {
     label: 'Local Only (No Sign-In)',
     defaultPath: 'On This Device › Sanchaya',
-    note: 'Stored offline in IndexedDB / OPFS (or On My iPad › Sanchaya in Capacitor).',
+    note: 'Stored offline in IndexedDB (or On My iPad › Sanchaya in Capacitor).',
   },
   google: {
     label: 'Google Drive (G)',

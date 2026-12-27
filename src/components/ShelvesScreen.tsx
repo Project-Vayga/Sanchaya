@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { FolderMeta, SanchayaItem, Shelf, SortMode, ViewMode } from '../types/sanchaya';
-import { generateProceduralCoverDataUri } from '../lib/coverGenerator';
+import { generateFolderArtDataUri } from '../lib/coverGenerator';
 
 interface ShelvesScreenProps {
   shelves: Shelf[];
@@ -15,12 +15,10 @@ interface ShelvesScreenProps {
   onOpenFolder: (tag: string) => void;
   onOpenItem: (itemId: string) => void;
   onTogglePinFolder: (tag: string) => void;
+  onOpenImport: () => void;
   tagDrawerOpen: boolean;
   onCloseTagDrawer: () => void;
   onMergeTags: (fromTag: string, toTag: string) => void;
-  importOpen: boolean;
-  onCloseImport: () => void;
-  onImportItem: (payload: { title: string; kind: SanchayaItem['kind']; tags: string[]; body: string }) => void;
 }
 
 export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
@@ -36,17 +34,11 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onOpenFolder,
   onOpenItem,
   onTogglePinFolder,
+  onOpenImport,
   tagDrawerOpen,
   onCloseTagDrawer,
   onMergeTags,
-  importOpen,
-  onCloseImport,
-  onImportItem,
 }) => {
-  const [newTitle, setNewTitle] = useState('');
-  const [newKind, setNewKind] = useState<SanchayaItem['kind']>('document');
-  const [newTag, setNewTag] = useState(folders[0]?.tag || 'AI Models');
-  const [newBody, setNewBody] = useState('');
   const [mergeSource, setMergeSource] = useState('');
   const [mergeTarget, setMergeTarget] = useState('');
 
@@ -65,7 +57,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
         return { folder: f, count: taggedItems.length, lastItem };
       })
       .filter((entry) => {
-        if (!q) return activeShelfId === 'all' || entry.count > 0;
+        if (entry.count === 0 && activeShelfId !== 'all') return false;
+        if (!q) return true;
         return (
           entry.folder.tag.toLowerCase().includes(q) ||
           (entry.lastItem && entry.lastItem.title.toLowerCase().includes(q))
@@ -94,22 +87,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
         it.paragraphs.some((p) => p.toLowerCase().includes(q))
     );
   }, [items, searchQuery]);
-
-  const handleImportSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle.trim()) return;
-    onImportItem({
-      title: newTitle.trim(),
-      kind: newKind,
-      tags: [newTag.trim() || 'AI Models'],
-      body:
-        newBody.trim() ||
-        'Imported cleanly into Sanchaya. All formats—web essays, PDFs, EPUBs, and notes—normalize into the same distraction-free reading and synthesis canvas.',
-    });
-    setNewTitle('');
-    setNewBody('');
-    onCloseImport();
-  };
 
   return (
     <main className="screen-content">
@@ -151,75 +128,91 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
         </section>
       )}
 
-      <div className="section-head">
-        <span className="section-kicker">CATEGORIES · SORT: {sortMode.toUpperCase()}</span>
-        <span className="section-kicker">{visibleFolders.length} FOLDERS</span>
-      </div>
+      {items.length === 0 ? (
+        <section className="empty-vault-card">
+          <div className="section-kicker">YOUR SANCHAYA VAULT IS CLEAN</div>
+          <h2 className="empty-vault-title">Import your first document, book, video, or review pack</h2>
+          <p className="modal-desc" style={{ maxWidth: 480, margin: '8px auto 18px' }}>
+            Pick files directly from your iPad, Pixel Fold, or local drive. PDFs, EPUBs, Word files, Markdown, HTML, local MP4 videos, and .ZIP packages normalize into one quiet study surface.
+          </p>
+          <button className="primary-btn" onClick={onOpenImport}>
+            + Import from Local Drive
+          </button>
+        </section>
+      ) : (
+        <>
+          <div className="section-head">
+            <span className="section-kicker">CATEGORIES · SORT: {sortMode.toUpperCase()}</span>
+            <span className="section-kicker">{visibleFolders.length} FOLDERS</span>
+          </div>
 
-      {viewMode === 'grid' ? (
-        <div className="folder-grid">
-          {visibleFolders.map(({ folder, count, lastItem }) => {
-            const coverUri = generateProceduralCoverDataUri(
-              lastItem ? lastItem.title : folder.tag,
-              lastItem ? lastItem.coverSeed : folder.tag.length * 17,
-              folder.tag
-            );
-            return (
-              <article key={folder.tag} className="folder-card" onClick={() => onOpenFolder(folder.tag)}>
-                <div className="folder-cover-wrap">
-                  <img src={coverUri} alt={folder.tag} className="folder-cover-img" />
-                  <button
-                    className={`pin-badge ${folder.pinned ? 'pinned' : ''}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onTogglePinFolder(folder.tag);
-                    }}
-                    title="Pin folder"
-                  >
-                    {folder.pinned ? '★' : '☆'}
-                  </button>
-                </div>
-                <div className="folder-card-body">
-                  <div className="folder-card-title">{folder.tag}</div>
-                  <div className="folder-card-sub">
-                    {lastItem ? `Resume: ${lastItem.title}` : 'Empty category'}
-                  </div>
-                  <div className="folder-card-meta">
-                    <span>{count} {count === 1 ? 'item' : 'items'}</span>
-                    {lastItem && (
+          {viewMode === 'grid' ? (
+            <div className="folder-grid">
+              {visibleFolders.map(({ folder, count, lastItem }) => {
+                const coverUri =
+                  lastItem?.coverDataUrl ||
+                  generateFolderArtDataUri(
+                    lastItem ? lastItem.coverSeed : folder.tag.length * 17,
+                    folder.tag
+                  );
+                return (
+                  <article key={folder.tag} className="folder-card" onClick={() => onOpenFolder(folder.tag)}>
+                    <div className="folder-cover-wrap">
+                      <img src={coverUri} alt={folder.tag} className="folder-cover-img" />
                       <button
-                        className="mini-link"
+                        className={`pin-badge ${folder.pinned ? 'pinned' : ''}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onOpenItem(lastItem.id);
+                          onTogglePinFolder(folder.tag);
                         }}
+                        title="Pin folder"
                       >
-                        Resume ↗
+                        {folder.pinned ? '★' : '☆'}
                       </button>
-                    )}
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="list-stack">
-          {visibleFolders.map(({ folder, count, lastItem }) => (
-            <div key={folder.tag} className="list-row" onClick={() => onOpenFolder(folder.tag)}>
-              <div>
-                <div className="row-title">
-                  {folder.pinned ? '★ ' : ''}
-                  {folder.tag}
-                </div>
-                <div className="row-meta">
-                  {count} items {lastItem ? `· Last: ${lastItem.title}` : ''}
-                </div>
-              </div>
-              <span className="row-arrow">→</span>
+                    </div>
+                    <div className="folder-card-body">
+                      <div className="folder-card-title">{folder.tag}</div>
+                      <div className="folder-card-sub">
+                        {lastItem ? `Resume: ${lastItem.title}` : 'Empty category'}
+                      </div>
+                      <div className="folder-card-meta">
+                        <span>{count} {count === 1 ? 'item' : 'items'}</span>
+                        {lastItem && (
+                          <button
+                            className="mini-link"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenItem(lastItem.id);
+                            }}
+                          >
+                            Resume ↗
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
-          ))}
-        </div>
+          ) : (
+            <div className="list-stack">
+              {visibleFolders.map(({ folder, count, lastItem }) => (
+                <div key={folder.tag} className="list-row" onClick={() => onOpenFolder(folder.tag)}>
+                  <div>
+                    <div className="row-title">
+                      {folder.pinned ? '★ ' : ''}
+                      {folder.tag}
+                    </div>
+                    <div className="row-meta">
+                      {count} items {lastItem ? `· Last: ${lastItem.title}` : ''}
+                    </div>
+                  </div>
+                  <span className="row-arrow">→</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {tagDrawerOpen && (
@@ -232,89 +225,44 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
             <p className="modal-desc">
               One item can belong to multiple category folders without duplicating storage. Merge overlapping tags below.
             </p>
-            <div className="tag-cloud">
-              {folders.map((f) => (
-                <button key={f.tag} className="pill" onClick={() => { onCloseTagDrawer(); onOpenFolder(f.tag); }}>
-                  {f.tag} ({items.filter((i) => i.tags.includes(f.tag)).length})
-                </button>
-              ))}
-            </div>
-            <div className="merge-box">
-              <div className="section-kicker">MERGE DUPLICATE TAGS</div>
-              <div className="merge-row">
-                <select value={mergeSource} onChange={(e) => setMergeSource(e.target.value)}>
-                  <option value="">From tag…</option>
-                  {folders.map((f) => <option key={f.tag} value={f.tag}>{f.tag}</option>)}
-                </select>
-                <span>→</span>
-                <select value={mergeTarget} onChange={(e) => setMergeTarget(e.target.value)}>
-                  <option value="">Into tag…</option>
-                  {folders.map((f) => <option key={f.tag} value={f.tag}>{f.tag}</option>)}
-                </select>
-              </div>
-              <button
-                className="primary-btn"
-                disabled={!mergeSource || !mergeTarget || mergeSource === mergeTarget}
-                onClick={() => {
-                  onMergeTags(mergeSource, mergeTarget);
-                  setMergeSource('');
-                  setMergeTarget('');
-                }}
-              >
-                Merge Tags
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {importOpen && (
-        <div className="modal-backdrop" onClick={onCloseImport}>
-          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h2>Import to Sanchaya Vault</h2>
-              <button className="icon-btn" onClick={onCloseImport}>✕</button>
-            </div>
-            <p className="modal-desc">
-              Articles, PDFs, EPUBs, videos, and .ZIP packages normalize into one unified reading &amp; study experience.
-            </p>
-            <form onSubmit={handleImportSubmit} className="form-stack">
-              <label>
-                <span>Title or Source URL</span>
-                <input
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g., Sovereign AI Grid Report.pdf"
-                  required
-                />
-              </label>
-              <label>
-                <span>Media Kind</span>
-                <select value={newKind} onChange={(e) => setNewKind(e.target.value as SanchayaItem['kind'])}>
-                  <option value="document">Document (Web / PDF / EPUB)</option>
-                  <option value="video">Video (YouTube / Local MP4)</option>
-                  <option value="package">Phase 3 .ZIP Review Package</option>
-                </select>
-              </label>
-              <label>
-                <span>Primary Category Tag</span>
-                <input
-                  value={newTag}
-                  onChange={(e) => setNewTag(e.target.value)}
-                  placeholder="AI Models"
-                />
-              </label>
-              <label>
-                <span>Content / Notes Excerpt</span>
-                <textarea
-                  rows={4}
-                  value={newBody}
-                  onChange={(e) => setNewBody(e.target.value)}
-                  placeholder="Paste text or leave blank for starter preview…"
-                />
-              </label>
-              <button type="submit" className="primary-btn">Save Locally &amp; Generate Cover</button>
-            </form>
+            {folders.length === 0 ? (
+              <p className="modal-desc">Import a document to create your first category tags.</p>
+            ) : (
+              <>
+                <div className="tag-cloud">
+                  {folders.map((f) => (
+                    <button key={f.tag} className="pill" onClick={() => { onCloseTagDrawer(); onOpenFolder(f.tag); }}>
+                      {f.tag} ({items.filter((i) => i.tags.includes(f.tag)).length})
+                    </button>
+                  ))}
+                </div>
+                <div className="merge-box">
+                  <div className="section-kicker">MERGE DUPLICATE TAGS</div>
+                  <div className="merge-row">
+                    <select value={mergeSource} onChange={(e) => setMergeSource(e.target.value)}>
+                      <option value="">From tag…</option>
+                      {folders.map((f) => <option key={f.tag} value={f.tag}>{f.tag}</option>)}
+                    </select>
+                    <span>→</span>
+                    <select value={mergeTarget} onChange={(e) => setMergeTarget(e.target.value)}>
+                      <option value="">Into tag…</option>
+                      {folders.map((f) => <option key={f.tag} value={f.tag}>{f.tag}</option>)}
+                    </select>
+                  </div>
+                  <button
+                    className="primary-btn"
+                    disabled={!mergeSource || !mergeTarget || mergeSource === mergeTarget}
+                    onClick={() => {
+                      onMergeTags(mergeSource, mergeTarget);
+                      setMergeSource('');
+                      setMergeTarget('');
+                    }}
+                  >
+                    Merge Tags
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

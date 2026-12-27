@@ -4,11 +4,17 @@ import { PROVIDER_DEFAULTS } from '../lib/vaultSync';
 
 interface VaultModalProps {
   config: VaultConfig;
+  itemCount: number;
   onClose: () => void;
   onSaveVaultConfig: (provider: CloudProvider, customPath?: string) => void;
 }
 
-export const VaultModal: React.FC<VaultModalProps> = ({ config, onClose, onSaveVaultConfig }) => {
+export const VaultModal: React.FC<VaultModalProps> = ({
+  config,
+  itemCount,
+  onClose,
+  onSaveVaultConfig,
+}) => {
   const [selected, setSelected] = useState<CloudProvider>(config.provider);
   const [customPath, setCustomPath] = useState(config.vaultPath);
 
@@ -25,7 +31,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({ config, onClose, onSaveV
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
         <p className="modal-desc">
-          Local-first by default—no sign-in required. Connect Google, Microsoft, or Apple when you want cross-device delta sync, or relocate your vault safely at any time.
+          Local-first by default ({itemCount} item{itemCount === 1 ? '' : 's'} stored on device). Connect Google, Microsoft, or Apple when you want cross-device sync, or relocate your vault path anytime.
         </p>
 
         <div className="provider-grid">

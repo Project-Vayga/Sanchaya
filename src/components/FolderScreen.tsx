@@ -8,6 +8,7 @@ interface FolderScreenProps {
   viewMode: ViewMode;
   searchQuery: string;
   onOpenItem: (itemId: string) => void;
+  onOpenImport: () => void;
   onDownloadItem: (itemId: string) => void;
   onOffloadItem: (itemId: string) => void;
   onDeleteItem: (itemId: string) => void;
@@ -20,6 +21,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
   viewMode,
   searchQuery,
   onOpenItem,
+  onOpenImport,
   onDownloadItem,
   onOffloadItem,
   onDeleteItem,
@@ -76,123 +78,149 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
         </div>
       )}
 
-      <div className="section-head">
-        <span className="section-kicker">{filtered.length} MATERIALS · UNIFIED VIEW</span>
-        <span className="section-kicker">DOTTED CLOUD = IN CLOUD ONLY</span>
-      </div>
+      {filtered.length === 0 ? (
+        <section className="empty-vault-card">
+          <div className="section-kicker">{folderTag.toUpperCase()}</div>
+          <h2 className="empty-vault-title">No materials in this folder yet</h2>
+          <button className="primary-btn" onClick={onOpenImport}>
+            + Import File into {folderTag}
+          </button>
+        </section>
+      ) : (
+        <>
+          <div className="section-head">
+            <span className="section-kicker">{filtered.length} MATERIALS · UNIFIED VIEW</span>
+            <span className="section-kicker">DOTTED CLOUD = IN CLOUD ONLY</span>
+          </div>
 
-      {viewMode === 'grid' ? (
-        <div className="cover-grid">
-          {filtered.map((it) => {
-            const cover = generateProceduralCoverDataUri(it.title, it.coverSeed, it.tags[0] || folderTag);
-            return (
-              <article key={it.id} className="item-cover-card" onClick={() => handleOpenOrFetch(it)}>
-                <div className="cover-art-box">
-                  <img src={cover} alt={it.title} className="cover-art-img" />
-                  {it.storage === 'cloud-only' ? (
-                    <button
-                      className="cloud-dotted-badge"
-                      title="In Cloud — tap to bring onto device"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDownloadItem(it.id);
-                      }}
-                    >
-                      ☁ Sync
-                    </button>
-                  ) : (
-                    <span className="local-badge">On Device</span>
-                  )}
-                  <button
-                    className="regen-btn"
-                    title="Regenerate AI editorial cover"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRegenerateCover(it.id);
-                    }}
-                  >
-                    ↻
-                  </button>
-                </div>
+          {viewMode === 'grid' ? (
+            <div className="cover-grid">
+              {filtered.map((it) => {
+                const cover =
+                  it.coverDataUrl ||
+                  generateProceduralCoverDataUri(it.title, it.coverSeed, it.tags[0] || folderTag);
+                return (
+                  <article key={it.id} className="item-cover-card" onClick={() => handleOpenOrFetch(it)}>
+                    <div className="cover-art-box">
+                      <img src={cover} alt={it.title} className="cover-art-img" />
+                      {it.storage === 'cloud-only' ? (
+                        <button
+                          className="cloud-dotted-badge"
+                          title="In Cloud — tap to bring onto device"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDownloadItem(it.id);
+                          }}
+                        >
+                          ☁ Sync
+                        </button>
+                      ) : (
+                        <span className="local-badge">On Device</span>
+                      )}
+                      {!it.coverDataUrl && (
+                        <button
+                          className="regen-btn"
+                          title="Regenerate AI editorial cover"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRegenerateCover(it.id);
+                          }}
+                        >
+                          ↻
+                        </button>
+                      )}
+                    </div>
 
-                <div className="item-card-foot">
-                  <div className="item-card-title">{it.title}</div>
-                  <div className="item-card-meta">
-                    <span>{it.kind.toUpperCase()} · {it.progress}%</span>
-                    <button
-                      className="dots-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuItemId(menuItemId === it.id ? null : it.id);
-                      }}
-                    >
-                      ⋯
-                    </button>
+                    <div className="item-card-foot">
+                      <div className="item-card-title">{it.title}</div>
+                      <div className="item-card-meta">
+                        <span>{it.sizeLabel} · {it.progress}%</span>
+                        <button
+                          className="dots-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuItemId(menuItemId === it.id ? null : it.id);
+                          }}
+                        >
+                          ⋯
+                        </button>
+                      </div>
+                    </div>
+
+                    {menuItemId === it.id && (
+                      <div className="context-menu" onClick={(e) => e.stopPropagation()}>
+                        {it.storage === 'cloud-only' ? (
+                          <button onClick={() => { onDownloadItem(it.id); setMenuItemId(null); }}>
+                            ↓ Download to Device
+                          </button>
+                        ) : (
+                          <button onClick={() => { onOffloadItem(it.id); setMenuItemId(null); }}>
+                            ☁ Remove from Device (Keep Cloud)
+                          </button>
+                        )}
+                        <button onClick={() => { onRegenerateCover(it.id); setMenuItemId(null); }}>
+                          ↻ Regenerate Cover
+                        </button>
+                        <button className="danger" onClick={() => { onDeleteItem(it.id); setMenuItemId(null); }}>
+                          ✕ Delete from Cloud &amp; Device
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="list-stack">
+              {filtered.map((it) => (
+                <div key={it.id} className="list-row" onClick={() => handleOpenOrFetch(it)}>
+                  <div>
+                    <div className="row-title">
+                      {it.bookmarked ? '🔖 ' : ''}
+                      {it.title}
+                    </div>
+                    <div className="row-meta">
+                      {it.author} · {it.sizeLabel} · {it.progress}%
+                    </div>
                   </div>
-                </div>
-
-                {menuItemId === it.id && (
-                  <div className="context-menu" onClick={(e) => e.stopPropagation()}>
+                  <div className="row-right">
                     {it.storage === 'cloud-only' ? (
-                      <button onClick={() => { onDownloadItem(it.id); setMenuItemId(null); }}>
-                        ↓ Download to Device
+                      <button
+                        className="cloud-dotted-pill"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDownloadItem(it.id);
+                        }}
+                      >
+                        ☁ In Cloud
                       </button>
                     ) : (
-                      <button onClick={() => { onOffloadItem(it.id); setMenuItemId(null); }}>
-                        ☁ Remove from Device (Keep Cloud)
+                      <button
+                        className="mini-link"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOffloadItem(it.id);
+                        }}
+                      >
+                        Offload
                       </button>
                     )}
-                    <button onClick={() => { onRegenerateCover(it.id); setMenuItemId(null); }}>
-                      ↻ Regenerate AI Cover
-                    </button>
-                    <button className="danger" onClick={() => { onDeleteItem(it.id); setMenuItemId(null); }}>
-                      ✕ Delete from Cloud &amp; Device
+                    <button
+                      className="text-btn"
+                      style={{ marginLeft: 10 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteItem(it.id);
+                      }}
+                    >
+                      Delete
                     </button>
                   </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="list-stack">
-          {filtered.map((it) => (
-            <div key={it.id} className="list-row" onClick={() => handleOpenOrFetch(it)}>
-              <div>
-                <div className="row-title">
-                  {it.bookmarked ? '🔖 ' : ''}
-                  {it.title}
                 </div>
-                <div className="row-meta">
-                  {it.author} · {it.sizeLabel} · {it.progress}%
-                </div>
-              </div>
-              <div className="row-right">
-                {it.storage === 'cloud-only' ? (
-                  <button
-                    className="cloud-dotted-pill"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDownloadItem(it.id);
-                    }}
-                  >
-                    ☁ In Cloud
-                  </button>
-                ) : (
-                  <button
-                    className="mini-link"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOffloadItem(it.id);
-                    }}
-                  >
-                    Offload
-                  </button>
-                )}
-              </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
     </main>
   );

@@ -1,4 +1,4 @@
-export type MediaKind = 'document' | 'video' | 'package' | 'creation';
+export type MediaKind = 'document' | 'video' | 'package' | 'creation' | 'image';
 export type StorageState = 'local' | 'cloud-only';
 export type CloudProvider = 'local' | 'google' | 'microsoft' | 'apple';
 export type ViewMode = 'grid' | 'list';
@@ -25,6 +25,13 @@ export interface SketchStroke {
   points: Array<{ x: number; y: number }>;
 }
 
+export interface PackageEntry {
+  name: string;
+  kind: string;
+  size: string;
+  noteCount: number;
+}
+
 export interface SanchayaItem {
   id: string;
   title: string;
@@ -39,12 +46,15 @@ export interface SanchayaItem {
   lastOpenedAt: string;
   language: string;
   coverSeed: number;
-  coverLabel?: string;
+  coverDataUrl?: string;
+  sourceFileName?: string;
+  mimeType?: string;
+  hasLocalBlob?: boolean;
   paragraphs: string[];
   highlights: HighlightItem[];
   sketches: SketchStroke[];
   videoUrl?: string;
-  packageFiles?: Array<{ name: string; kind: string; size: string; noteCount: number }>;
+  packageFiles?: PackageEntry[];
 }
 
 export interface Shelf {
@@ -97,6 +107,7 @@ export interface VaultConfig {
 }
 
 export interface VaultState {
+  schemaVersion: number;
   shelves: Shelf[];
   folders: FolderMeta[];
   items: SanchayaItem[];

@@ -101,7 +101,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           )}
           {onOpenImport && (
-            <button className="icon-btn accent-btn" onClick={onOpenImport} title="Import Article, Video or ZIP" aria-label="Import">
+            <button className="icon-btn accent-btn" onClick={onOpenImport} title="Import from Local Drive" aria-label="Import">
               +
             </button>
           )}

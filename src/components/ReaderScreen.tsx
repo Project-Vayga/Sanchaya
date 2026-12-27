@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   FontFamilyKey,
   HighlightColor,
@@ -8,6 +8,7 @@ import type {
   SanchayaItem,
   SketchStroke,
 } from '../types/sanchaya';
+import { loadFileBlob } from '../lib/storage';
 
 interface ReaderScreenProps {
   item: SanchayaItem;
@@ -28,6 +29,12 @@ const HL_COLORS: Array<{ key: HighlightColor; hex: string }> = [
   { key: 'indigo', hex: '#6C84B8' },
   { key: 'terracotta', hex: '#D8522B' },
 ];
+
+function extractYouTubeEmbed(url?: string): string | null {
+  if (!url) return null;
+  const match = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/);
+  return match ? `https://www.youtube.com/embed/${match[1]}` : null;
+}
 
 export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   item,
@@ -50,11 +57,32 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [selectionState, setSelectionState] = useState<{ text: string; pIdx: number } | null>(null);
   const [lookupWord, setLookupWord] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [localMediaUrl, setLocalMediaUrl] = useState<string | null>(null);
 
   const drawingRef = useRef<SketchStroke | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const useTwoCol = prefs.layout === '2-page' || (prefs.layout === 'auto' && isWideSpread);
+  useEffect(() => {
+    let activeUrl: string | null = null;
+    if (item.hasLocalBlob && (item.kind === 'video' || item.kind === 'image')) {
+      loadFileBlob(item.id).then((blob) => {
+        if (blob) {
+          activeUrl = URL.createObjectURL(blob);
+          setLocalMediaUrl(activeUrl);
+        }
+      });
+    } else {
+      setLocalMediaUrl(null);
+    }
+    return () => {
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
+  }, [item.id, item.hasLocalBlob, item.kind]);
+
+  const useTwoCol =
+    item.kind !== 'video' &&
+    item.kind !== 'image' &&
+    (prefs.layout === '2-page' || (prefs.layout === 'auto' && isWideSpread));
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -125,6 +153,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     return item.paragraphs.reduce((acc, p) => acc + (p.match(re)?.length || 0), 0);
   }, [item.paragraphs, inDocQuery]);
 
+  const ytEmbed = extractYouTubeEmbed(item.videoUrl);
+
   const paperStyle: React.CSSProperties = {
     fontFamily: `'${prefs.fontFamily}', Georgia, serif`,
     fontSize: `${(17 * prefs.fontSizePct) / 100}px`,
@@ -135,7 +165,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
   return (
     <div className={`reader-shell theme-${prefs.theme}`}>
-      {/* Corner bookmark tap zone */}
       <button
         className={`bookmark-ribbon ${item.bookmarked ? 'active' : ''}`}
         onClick={onToggleBookmark}
@@ -145,7 +174,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         {item.bookmarked ? '🔖' : '▯'}
       </button>
 
-      {/* Full-screen paper surface */}
       <div
         className="reader-canvas"
         style={{ paddingInline: `${Math.max(20, 44 * prefs.marginScale)}px` }}
@@ -163,9 +191,31 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             <div className="doc-author">{item.author}</div>
           </header>
 
+          {item.kind === 'video' && (
+            <div className="media-stage">
+              {localMediaUrl ? (
+                <video src={localMediaUrl} controls className="media-video" />
+              ) : ytEmbed ? (
+                <iframe
+                  src={ytEmbed}
+                  title={item.title}
+                  className="media-iframe"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              ) : null}
+            </div>
+          )}
+
+          {item.kind === 'image' && (localMediaUrl || item.coverDataUrl) && (
+            <div className="media-stage">
+              <img src={localMediaUrl || item.coverDataUrl} alt={item.title} className="media-image" />
+            </div>
+          )}
+
           {item.kind === 'package' && item.packageFiles && (
             <div className="package-box">
-              <div className="section-kicker">PHASE 3 PACKAGE FILES</div>
+              <div className="section-kicker">PACKAGE CONTENTS ({item.packageFiles.length} FILES)</div>
               {item.packageFiles.map((f) => (
                 <div key={f.name} className="pkg-file-row">
                   <span>{f.name}</span>
@@ -191,7 +241,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           })}
         </div>
 
-        {/* YantraSketch SVG ink overlay */}
         <svg
           ref={svgRef}
           viewBox="0 0 100 100"
@@ -215,13 +264,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </svg>
       </div>
 
-      {/* Quiet corner telemetry */}
       <footer className="reader-telemetry">
-        <span>{Math.max(1, 12 - Math.round(item.progress / 10))} pages left in chapter</span>
+        <span>{item.paragraphs.length} passage{item.paragraphs.length === 1 ? '' : 's'}</span>
         <span>{item.progress}%</span>
       </footer>
 
-      {/* Two-row Word Selection Popup Bar */}
       {selectionState && (
         <div className="selection-popup" onClick={(e) => e.stopPropagation()}>
           <div className="sel-row">
@@ -304,7 +351,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
-      {/* Lookup Popover */}
       {lookupWord && (
         <div className="lookup-card">
           <div className="modal-head">
@@ -317,7 +363,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
-      {/* Hidden right-edge micro-arrow trigger */}
       <button
         className="edge-arrow"
         onClick={(e) => {
@@ -331,7 +376,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         {railOpen ? '›' : '‹'}
       </button>
 
-      {/* Slide-over floating utility rail */}
       {railOpen && (
         <aside className="floating-rail" onClick={(e) => e.stopPropagation()}>
           <button className="rail-btn" onClick={onBack} title="Back to Folder">←</button>
@@ -374,7 +418,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             className="rail-btn"
             onClick={() => {
               navigator.clipboard?.writeText(item.title);
-              notify('Share link copied');
+              notify('Share title copied');
             }}
             title="Share"
           >
@@ -383,7 +427,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </aside>
       )}
 
-      {/* Floating Popover Panels anchored to hidden rail */}
       {railOpen && activePanel === 'aa' && (
         <div className="aa-popover" onClick={(e) => e.stopPropagation()}>
           <div className="aa-tabs">

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { SEED_VAULT } from './data/seedVault';
-import { loadVault, saveVault } from './lib/storage';
+import { EMPTY_VAULT } from './data/seedVault';
+import { deleteFileBlob, loadVault, saveFileBlob, saveVault } from './lib/storage';
 import { useDevicePosture } from './lib/posture';
 import { createRelocatedConfig } from './lib/vaultSync';
+import type { ParsedImportResult } from './lib/importer';
 import type {
   CloudProvider,
   GateStatus,
@@ -20,17 +21,18 @@ import { FolderScreen } from './components/FolderScreen';
 import { ReaderScreen } from './components/ReaderScreen';
 import { MandalaScreen } from './components/MandalaScreen';
 import { VaultModal } from './components/VaultModal';
+import { ImportModal } from './components/ImportModal';
 
 type Screen = 'shelves' | 'folder' | 'reader' | 'mandala';
 const SORT_ORDER: SortMode[] = ['recent', 'frequent', 'alpha', 'pinned'];
 
 export const App: React.FC = () => {
-  const [vault, setVault] = useState<VaultState>(SEED_VAULT);
+  const [vault, setVault] = useState<VaultState>(EMPTY_VAULT);
   const [hydrated, setHydrated] = useState(false);
   const [screen, setScreen] = useState<Screen>('shelves');
   const [activeShelfId, setActiveShelfId] = useState('all');
-  const [activeFolderTag, setActiveFolderTag] = useState<string>('AI Models');
-  const [activeItemId, setActiveItemId] = useState<string>('doc-ai-policy');
+  const [activeFolderTag, setActiveFolderTag] = useState<string>('');
+  const [activeItemId, setActiveItemId] = useState<string>('');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -55,7 +57,7 @@ export const App: React.FC = () => {
     }
   }, [vault, hydrated]);
 
-  const activeItem = vault.items.find((i) => i.id === activeItemId) || vault.items[0];
+  const activeItem = vault.items.find((i) => i.id === activeItemId);
   const folderItems = vault.items.filter((i) => i.tags.includes(activeFolderTag));
 
   const triggerSync = () => {
@@ -66,7 +68,7 @@ export const App: React.FC = () => {
         vaultConfig: { ...prev.vaultConfig, lastSyncedAt: new Date().toISOString() },
       }));
       setSyncing(false);
-    }, 650);
+    }, 550);
   };
 
   const openItem = (itemId: string) => {
@@ -82,6 +84,46 @@ export const App: React.FC = () => {
     setScreen('reader');
   };
 
+  const commitImportedItems = async (results: ParsedImportResult[]) => {
+    for (const r of results) {
+      if (r.rawBlob) {
+        await saveFileBlob(r.item.id, r.rawBlob);
+      }
+    }
+    const now = new Date().toISOString();
+    setVault((prev) => {
+      const folderMap = new Map(prev.folders.map((f) => [f.tag, f]));
+      for (const r of results) {
+        for (const tag of r.item.tags) {
+          const existing = folderMap.get(tag);
+          if (existing) {
+            folderMap.set(tag, { ...existing, usageCount: existing.usageCount + 1, lastActiveAt: now });
+          } else {
+            folderMap.set(tag, { tag, pinned: false, usageCount: 1, lastActiveAt: now });
+          }
+        }
+      }
+      return {
+        ...prev,
+        folders: Array.from(folderMap.values()),
+        items: [...results.map((r) => r.item), ...prev.items],
+      };
+    });
+
+    if (results.length === 1) {
+      const firstTag = results[0].item.tags[0];
+      if (firstTag) setActiveFolderTag(firstTag);
+      setActiveItemId(results[0].item.id);
+      setScreen('reader');
+    } else if (results.length > 1) {
+      const firstTag = results[0].item.tags[0];
+      if (firstTag) {
+        setActiveFolderTag(firstTag);
+        setScreen('folder');
+      }
+    }
+  };
+
   const updateReaderPrefs = (patch: Partial<ReaderPrefs>) => {
     setVault((prev) => ({ ...prev, readerPrefs: { ...prev.readerPrefs, ...patch } }));
   };
@@ -93,7 +135,7 @@ export const App: React.FC = () => {
         prefs={vault.readerPrefs}
         isWideSpread={posture.isWideSpread}
         onUpdatePrefs={updateReaderPrefs}
-        onBack={() => setScreen('folder')}
+        onBack={() => setScreen(activeFolderTag ? 'folder' : 'shelves')}
         onToggleBookmark={() =>
           setVault((prev) => ({
             ...prev,
@@ -141,8 +183,8 @@ export const App: React.FC = () => {
                 id: `n-${Date.now()}`,
                 label: quote.slice(0, 34) + (quote.length > 34 ? '…' : ''),
                 sourceItemId: activeItem.id,
-                x: 20 + ((prev.mandalaNodes.length * 17) % 55),
-                y: 20 + ((prev.mandalaNodes.length * 19) % 55),
+                x: 16 + ((prev.mandalaNodes.length * 19) % 58),
+                y: 18 + ((prev.mandalaNodes.length * 21) % 56),
                 kind: 'quote',
               },
             ],
@@ -183,7 +225,7 @@ export const App: React.FC = () => {
             : undefined
         }
         sortLabel={sortMode}
-        onOpenImport={screen === 'shelves' ? () => setImportOpen(true) : undefined}
+        onOpenImport={screen !== 'mandala' ? () => setImportOpen(true) : undefined}
         onOpenMandala={screen !== 'mandala' ? () => setScreen('mandala') : undefined}
         provider={vault.vaultConfig.provider}
         onOpenVault={() => setVaultModalOpen(true)}
@@ -220,6 +262,7 @@ export const App: React.FC = () => {
               folders: prev.folders.map((f) => (f.tag === tag ? { ...f, pinned: !f.pinned } : f)),
             }))
           }
+          onOpenImport={() => setImportOpen(true)}
           tagDrawerOpen={tagDrawerOpen}
           onCloseTagDrawer={() => setTagDrawerOpen(false)}
           onMergeTags={(fromTag, toTag) =>
@@ -232,41 +275,6 @@ export const App: React.FC = () => {
               })),
             }))
           }
-          importOpen={importOpen}
-          onCloseImport={() => setImportOpen(false)}
-          onImportItem={({ title, kind, tags, body }) => {
-            const id = `doc-${Date.now()}`;
-            const now = new Date().toISOString();
-            const newItem: SanchayaItem = {
-              id,
-              title,
-              author: 'Imported to Sanchaya Vault',
-              kind,
-              tags,
-              shelfId: activeShelfId === 'all' ? 'study' : activeShelfId,
-              storage: 'local',
-              sizeLabel: '0.8 MB',
-              progress: 0,
-              bookmarked: false,
-              lastOpenedAt: now,
-              language: 'en',
-              coverSeed: Math.floor(Math.random() * 900) + 100,
-              paragraphs: body.split(/\n+/).filter(Boolean),
-              highlights: [],
-              sketches: [],
-            };
-            setVault((prev) => {
-              const existingTags = new Set(prev.folders.map((f) => f.tag));
-              const newFolders = tags
-                .filter((t) => !existingTags.has(t))
-                .map((tag) => ({ tag, pinned: false, usageCount: 1, lastActiveAt: now }));
-              return {
-                ...prev,
-                folders: [...newFolders, ...prev.folders],
-                items: [newItem, ...prev.items],
-              };
-            });
-          }}
         />
       )}
 
@@ -277,6 +285,7 @@ export const App: React.FC = () => {
           viewMode={viewMode}
           searchQuery={searchQuery}
           onOpenItem={openItem}
+          onOpenImport={() => setImportOpen(true)}
           onDownloadItem={(id) =>
             setVault((prev) => ({
               ...prev,
@@ -289,16 +298,25 @@ export const App: React.FC = () => {
               items: prev.items.map((it) => (it.id === id ? { ...it, storage: 'cloud-only' } : it)),
             }))
           }
-          onDeleteItem={(id) =>
-            setVault((prev) => ({
-              ...prev,
-              items: prev.items.filter((it) => it.id !== id),
-            }))
-          }
+          onDeleteItem={(id) => {
+            deleteFileBlob(id);
+            setVault((prev) => {
+              const remaining = prev.items.filter((it) => it.id !== id);
+              const activeTags = new Set<string>();
+              remaining.forEach((it) => it.tags.forEach((t) => activeTags.add(t)));
+              return {
+                ...prev,
+                items: remaining,
+                folders: prev.folders.filter((f) => activeTags.has(f.tag)),
+              };
+            });
+          }}
           onRegenerateCover={(id) =>
             setVault((prev) => ({
               ...prev,
-              items: prev.items.map((it) => (it.id === id ? { ...it, coverSeed: it.coverSeed + 37 } : it)),
+              items: prev.items.map((it) =>
+                it.id === id ? { ...it, coverDataUrl: undefined, coverSeed: it.coverSeed + 37 } : it
+              ),
             }))
           }
         />
@@ -319,15 +337,16 @@ export const App: React.FC = () => {
           onPublishCreation={(title: string, body: string) => {
             const id = `cr-${Date.now()}`;
             const now = new Date().toISOString();
+            const creationTag = 'Creations';
             const created: SanchayaItem = {
               id,
               title,
               author: 'Sanchaya Manthan Creation',
               kind: 'creation',
-              tags: ['AI Models'],
+              tags: [creationTag],
               shelfId: 'study',
               storage: 'local',
-              sizeLabel: '0.3 MB',
+              sizeLabel: '0.2 MB',
               progress: 0,
               bookmarked: true,
               lastOpenedAt: now,
@@ -337,8 +356,52 @@ export const App: React.FC = () => {
               highlights: [],
               sketches: [],
             };
-            setVault((prev) => ({ ...prev, items: [created, ...prev.items] }));
+            setVault((prev) => {
+              const hasTag = prev.folders.some((f) => f.tag === creationTag);
+              return {
+                ...prev,
+                folders: hasTag
+                  ? prev.folders
+                  : [{ tag: creationTag, pinned: false, usageCount: 1, lastActiveAt: now }, ...prev.folders],
+                items: [created, ...prev.items],
+              };
+            });
+            setActiveFolderTag(creationTag);
             openItem(id);
+          }}
+        />
+      )}
+
+      {importOpen && (
+        <ImportModal
+          existingTags={vault.folders.map((f) => f.tag)}
+          defaultTag={screen === 'folder' ? activeFolderTag : undefined}
+          activeShelfId={activeShelfId}
+          onClose={() => setImportOpen(false)}
+          onImportedFiles={commitImportedItems}
+          onImportedManual={({ title, kind, tags, body, videoUrl }) => {
+            const id = `doc-${Date.now()}`;
+            const now = new Date().toISOString();
+            const newItem: SanchayaItem = {
+              id,
+              title,
+              author: kind === 'video' ? 'Linked Video' : 'Sanchaya Note',
+              kind,
+              tags,
+              shelfId: activeShelfId === 'all' ? 'study' : activeShelfId,
+              storage: 'local',
+              sizeLabel: '0.1 MB',
+              progress: 0,
+              bookmarked: false,
+              lastOpenedAt: now,
+              language: 'en',
+              coverSeed: Math.floor(Math.random() * 900) + 100,
+              videoUrl,
+              paragraphs: body.split(/\n+/).filter(Boolean),
+              highlights: [],
+              sketches: [],
+            };
+            commitImportedItems([{ item: newItem }]);
           }}
         />
       )}
@@ -346,6 +409,7 @@ export const App: React.FC = () => {
       {vaultModalOpen && (
         <VaultModal
           config={vault.vaultConfig}
+          itemCount={vault.items.length}
           onClose={() => setVaultModalOpen(false)}
           onSaveVaultConfig={(provider: CloudProvider, customPath?: string) =>
             setVault((prev) => ({

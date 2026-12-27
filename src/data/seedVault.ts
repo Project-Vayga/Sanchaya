@@ -1,122 +1,13 @@
 import type { VaultState } from '../types/sanchaya';
 
-export const SEED_VAULT: VaultState = {
+export const EMPTY_VAULT: VaultState = {
+  schemaVersion: 2,
   shelves: [
     { id: 'all', name: 'All Folders' },
     { id: 'study', name: 'Active Study' },
-    { id: 'reviews', name: 'Deal Reviews' },
   ],
-  folders: [
-    { tag: 'AI Models', pinned: true, usageCount: 28, lastActiveAt: '2026-12-27T18:30:00Z' },
-    { tag: 'Energy & Edge', pinned: true, usageCount: 19, lastActiveAt: '2026-12-27T14:15:00Z' },
-    { tag: 'Design & Craft', pinned: false, usageCount: 14, lastActiveAt: '2026-12-26T20:00:00Z' },
-    { tag: 'Anchor Packs', pinned: false, usageCount: 9, lastActiveAt: '2026-12-25T11:20:00Z' },
-  ],
-  items: [
-    {
-      id: 'doc-ai-policy',
-      title: 'The Quiet Shift in Sovereign Compute & Model Governance',
-      author: 'Longform Monograph · Imported Essay',
-      kind: 'document',
-      tags: ['AI Models', 'Energy & Edge'],
-      shelfId: 'study',
-      storage: 'local',
-      sizeLabel: '1.4 MB',
-      progress: 18,
-      bookmarked: true,
-      lastOpenedAt: '2026-12-27T18:30:00Z',
-      language: 'en',
-      coverSeed: 101,
-      paragraphs: [
-        '“Well, in five years it will be unimaginable,” the founder remarked casually across the mahogany table. To many frontier researchers, it was already an article of faith that compact reasoning systems would reshape industrial operations well before traditional infrastructure could catch up.',
-        'To energy planners and regional regulators, however, that horizon felt starkly physical. Behind every abstract benchmark lay megawatts of switchgear, thermal envelopes, and grid interconnect queues measured in years rather than product quarters.',
-        'When models move closer to the edge—running quantized weights beside localized micro-datacenters—latency drops and sovereignty rises. Yet the quiet craft of synthesis remains human: knowing which passages connect, which assumptions fail under load, and what deserves to be built next.',
-        'In contemplative workspaces, information should never clamor for attention. Clean margins, unhurried typography, and tactile marginalia allow an essay, a technical specification, and a recorded seminar to converse on equal footing.',
-        'Across a month of study, scattered highlights begin to reveal recurring geometry. Rather than forcing a paper into a single rigid cabinet, living tags let one insight inhabit both AI Models and Energy & Edge simultaneously—ready for Manthan when it is time to create.'
-      ],
-      highlights: [
-        {
-          id: 'hl-1',
-          paragraphIndex: 1,
-          quote: 'Behind every abstract benchmark lay megawatts of switchgear, thermal envelopes, and grid interconnect queues',
-          color: 'amber',
-          note: 'Connects directly to the 265kW MDC enclosure thermal margins.',
-          createdAt: '2026-12-27T18:35:00Z',
-        },
-      ],
-      sketches: [],
-    },
-    {
-      id: 'doc-edge-silicon',
-      title: 'Sub-10W Local Inference & Memory Bandwidth Tradeoffs',
-      author: 'Technical Whitepaper · Cloud Copy',
-      kind: 'document',
-      tags: ['AI Models', 'Energy & Edge'],
-      shelfId: 'study',
-      storage: 'cloud-only',
-      sizeLabel: '4.8 MB',
-      progress: 0,
-      bookmarked: false,
-      lastOpenedAt: '2026-12-26T09:00:00Z',
-      language: 'en',
-      coverSeed: 204,
-      paragraphs: [
-        'Quantized 4-bit weights shift the primary bottleneck of edge reasoning from raw arithmetic throughput directly onto LPDDR memory bandwidth.',
-        'For portable reading and voice-capture instruments, keeping radios asleep during silent study while bursting delta sync over Wi-Fi preserves multi-week endurance without sacrificing cloud continuity.'
-      ],
-      highlights: [],
-      sketches: [],
-    },
-    {
-      id: 'vid-manthan-talk',
-      title: 'Building Calm Tools: Paper Ergonomics & Non-Coercive Software',
-      author: 'Recorded Seminar · 24 min',
-      kind: 'video',
-      tags: ['Design & Craft', 'AI Models'],
-      shelfId: 'study',
-      storage: 'local',
-      sizeLabel: '18.2 MB',
-      progress: 42,
-      bookmarked: false,
-      lastOpenedAt: '2026-12-26T20:00:00Z',
-      language: 'en',
-      coverSeed: 309,
-      videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-      paragraphs: [
-        '[00:00] Most productivity tools borrow notification patterns from trading terminals—badges, streaks, and split panes competing for peripheral vision.',
-        '[06:15] True study requires an uncluttered leaf: hide every tool behind a single quiet margin gesture until the hand reaches for a pen or a voice reflection.',
-        '[14:40] When consumption and creation share the same vault, reading stops being passive hoarding and turns into a repeatable studio loop.'
-      ],
-      highlights: [],
-      sketches: [],
-    },
-    {
-      id: 'pkg-anchor-mdc',
-      title: 'ANCHOR_265kW_MDC_DealPack.zip',
-      author: 'Phase 3 Review Bundle · 4 Files',
-      kind: 'package',
-      tags: ['Anchor Packs', 'Energy & Edge'],
-      shelfId: 'reviews',
-      storage: 'cloud-only',
-      sizeLabel: '26.4 MB',
-      progress: 25,
-      bookmarked: false,
-      lastOpenedAt: '2026-12-25T11:20:00Z',
-      language: 'en',
-      coverSeed: 412,
-      paragraphs: [
-        'Multi-file engineering & commercial review package prepared for Sanchaya Phase 3 inspection. Download locally to annotate spreadsheets, schematics, and 3D pod geometry before exporting comments back to Anchor.'
-      ],
-      packageFiles: [
-        { name: '265kW_Pod_Assembly.glb', kind: '3D Model', size: '14.2 MB', noteCount: 2 },
-        { name: 'Thermal_Load_Schedule.xlsx', kind: 'Spreadsheet', size: '1.1 MB', noteCount: 3 },
-        { name: 'Site_SingleLine_Rev4.pdf', kind: 'Schematic PDF', size: '6.8 MB', noteCount: 1 },
-        { name: 'Enclosure_Finish_Sample.png', kind: 'Image', size: '4.3 MB', noteCount: 0 },
-      ],
-      highlights: [],
-      sketches: [],
-    },
-  ],
+  folders: [],
+  items: [],
   readerPrefs: {
     fontFamily: 'EB Garamond',
     fontSizePct: 120,
@@ -129,28 +20,8 @@ export const SEED_VAULT: VaultState = {
     voiceLang: 'source',
     voiceRate: 1.0,
   },
-  mandalaNodes: [
-    { id: 'n1', label: 'Physical Power Bottlenecks', sourceItemId: 'doc-ai-policy', x: 18, y: 26, kind: 'quote' },
-    { id: 'n2', label: 'Edge Quantized Compute', sourceItemId: 'doc-edge-silicon', x: 58, y: 22, kind: 'idea' },
-    { id: 'n3', label: 'Calm Paper Ergonomics', sourceItemId: 'vid-manthan-talk', x: 24, y: 66, kind: 'quote' },
-    { id: 'n4', label: 'Vayga Studio Thesis', x: 64, y: 62, kind: 'synthesis' },
-  ],
-  manthanCards: [
-    {
-      id: 'm1',
-      title: 'Infrastructure Meets Quiet Intelligence',
-      summary: 'Your highlights across AI Models and Energy & Edge point to one thesis: localized compute wins only when hardware thermal design and calm human synthesis workflows evolve together.',
-      status: 'pending',
-      sourceTags: ['AI Models', 'Energy & Edge'],
-    },
-    {
-      id: 'm2',
-      title: 'Single-Gesture Margin Discipline',
-      summary: 'Hiding controls behind one edge arrow lets Pixel Fold and iPad stay full-screen paper surfaces while preserving immediate access to sketch, voice, and Mandala grafting.',
-      status: 'accepted',
-      sourceTags: ['Design & Craft'],
-    },
-  ],
+  mandalaNodes: [],
+  manthanCards: [],
   vaultConfig: {
     provider: 'local',
     vaultPath: 'On This Device › Sanchaya (Local Vault)',
@@ -158,3 +29,13 @@ export const SEED_VAULT: VaultState = {
     autoSyncMinutes: 15,
   },
 };
+
+export const LEGACY_DUMMY_ITEM_IDS = new Set([
+  'doc-ai-policy',
+  'doc-edge-silicon',
+  'vid-manthan-talk',
+  'pkg-anchor-mdc',
+]);
+
+export const LEGACY_DUMMY_NODE_IDS = new Set(['n1', 'n2', 'n3', 'n4']);
+export const LEGACY_DUMMY_CARD_IDS = new Set(['m1', 'm2']);
