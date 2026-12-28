@@ -92,9 +92,12 @@ public class MainActivity extends BridgeActivity {
             contentRoot.setBackgroundColor(ivory);
             ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (view, windowInsets) -> {
                 Insets bars = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                    WindowInsetsCompat.Type.systemBars()
+                        | WindowInsetsCompat.Type.displayCutout()
+                        | WindowInsetsCompat.Type.captionBar()
                 );
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                int extraTop = bars.top > 0 ? Math.round(4 * getResources().getDisplayMetrics().density) : 0;
+                view.setPadding(bars.left, bars.top + extraTop, bars.right, bars.bottom);
                 return WindowInsetsCompat.CONSUMED;
             });
             ViewCompat.requestApplyInsets(contentRoot);

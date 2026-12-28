@@ -27,15 +27,26 @@ import { SketchpadCanvas } from './SketchpadCanvas';
 import { ShrutiRecorder } from './ShrutiRecorder';
 import { ZipInspectorModal } from './ZipInspectorModal';
 
+export interface ReadingCheckpoint {
+  page?: number;
+  totalPages?: number;
+  blockIndex?: number;
+  scrollRatio?: number;
+  progress: number;
+}
+
 interface ReaderScreenProps {
   item: SanchayaItem;
   prefs: ReaderPrefs;
+  hasCustomPrefs: boolean;
   catalog: KoshCatalog;
   koshPrefs: KoshPrefs;
   koshSession: KoshRuntimeSession;
   isLandscapeTablet: boolean;
   onUpdatePrefs: (patch: Partial<ReaderPrefs>) => void;
-  onUpdateProgress: (page: number, totalPages: number) => void;
+  onSaveAsDefaultPrefs: () => void;
+  onResetMaterialPrefs: () => void;
+  onUpdateProgress: (checkpoint: ReadingCheckpoint) => void;
   onBack: () => void;
   onToggleBookmark: () => void;
   onAddHighlight: (
@@ -221,11 +232,14 @@ function renderInlineHighlights(
 export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   item,
   prefs,
+  hasCustomPrefs,
   catalog,
   koshPrefs,
   koshSession,
   isLandscapeTablet,
   onUpdatePrefs,
+  onSaveAsDefaultPrefs,
+  onResetMaterialPrefs,
   onUpdateProgress,
   onBack,
   onToggleBookmark,
@@ -273,7 +287,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [previewDiagram, setPreviewDiagram] = useState<{ src: string; caption?: string } | null>(null);
   const [diagramZoomed, setDiagramZoomed] = useState(false);
   const [inlineSummaryOpen, setInlineSummaryOpen] = useState(false);
-  const [sessionPdfMode, setSessionPdfMode] = useState<PdfViewMode>('original');
+  const [sessionPdfMode, setSessionPdfMode] = useState<PdfViewMode>(item.readerOverrides?.pdfViewMode || 'original');
 
   // Unified Progressive Selection & Highlight Style Box (range-aware across multiple paragraphs!)
   const [selectionState, setSelectionState] = useState<{
@@ -293,6 +307,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [zipInspectEntry, setZipInspectEntry] = useState<string | null>(null);
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const voiceRunIdRef = useRef<number>(0);
+  const restoredModeKeyRef = useRef<string>('');
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  const lastScrollSnapshotRef = useRef<ReadingCheckpoint | null>(null);
   const [inDocQuery, setInDocQuery] = useState('');
   const [infoCard, setInfoCard] = useState<{ title: string; body: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -359,11 +376,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   useEffect(() => {
     setTagDraft(item.tags.join(', '));
     setPdfZoom(1.0);
-    setSessionPdfMode('original');
+    setPdfPage(Math.max(1, item.lastPage || 1));
+    setSessionPdfMode(item.readerOverrides?.pdfViewMode || 'original');
     setInlineSummaryOpen(false);
     setEditingHighlightId(null);
     setSelectionState(null);
-  }, [item.id, item.tags]);
+    restoredModeKeyRef.current = '';
+    lastScrollSnapshotRef.current = null;
+  }, [item.id]);
+
+  useEffect(() => {
+    setTagDraft(item.tags.join(', '));
+  }, [item.tags]);
 
   useEffect(() => {
     return () => {
@@ -490,7 +514,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       if (!el) return;
       const total = Math.max(1, Math.ceil((el.scrollWidth + 4) / Math.max(1, reflowStride)));
       setReflowTotalPages(total);
-      setReflowPage((cur) => Math.min(cur, total - 1));
+
+      const modeKey = `${item.id}:paginated`;
+      if (restoredModeKeyRef.current !== modeKey) {
+        restoredModeKeyRef.current = modeKey;
+        let target = 0;
+        if (typeof item.lastScrollRatio === 'number' && item.lastScrollRatio > 0.01) {
+          target = Math.round(item.lastScrollRatio * Math.max(0, total - 1));
+        } else if (item.lastPage && item.lastPage > 1) {
+          target = item.lastPage - 1;
+        }
+        setReflowPage(Math.max(0, Math.min(target, total - 1)));
+      } else {
+        setReflowPage((cur) => Math.min(cur, total - 1));
+      }
     });
     return () => window.cancelAnimationFrame(id);
   }, [
@@ -508,13 +545,113 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     reflowStride,
   ]);
 
+  // Restore exact reading checkpoint in Scroll mode (prefers device-independent lastBlockIndex, falls back to lastScrollRatio)
+  useEffect(() => {
+    if (showOriginalPdf || isPaginatedReflow || isMediaOnly) return;
+    const modeKey = `${item.id}:scroll`;
+    if (restoredModeKeyRef.current === modeKey) return;
+
+    const applyScrollRestore = () => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      let applied = false;
+      if (typeof item.lastBlockIndex === 'number' && item.lastBlockIndex > 0) {
+        const blkEl = stage.querySelector(`[data-block-idx="${item.lastBlockIndex}"]`) as HTMLElement | null;
+        if (blkEl) {
+          stage.scrollTop = Math.max(0, blkEl.offsetTop - 18);
+          applied = true;
+        }
+      }
+      if (!applied && typeof item.lastScrollRatio === 'number' && item.lastScrollRatio > 0.01) {
+        const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+        stage.scrollTop = Math.round(item.lastScrollRatio * maxScroll);
+      }
+    };
+
+    const rafId = window.requestAnimationFrame(() => {
+      applyScrollRestore();
+      restoredModeKeyRef.current = modeKey;
+    });
+    const settleTimer = window.setTimeout(applyScrollRestore, 180);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
+    };
+  }, [item.id, showOriginalPdf, isPaginatedReflow, isMediaOnly, item.blocks]);
+
+  // Flush any pending scroll checkpoint when leaving Reader or switching materials
+  useEffect(() => {
+    return () => {
+      if (scrollSaveTimerRef.current) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+        scrollSaveTimerRef.current = null;
+      }
+      if (lastScrollSnapshotRef.current) {
+        onUpdateProgress(lastScrollSnapshotRef.current);
+        lastScrollSnapshotRef.current = null;
+      }
+    };
+  }, [item.id]);
+
+  // Save checkpoint for Original PDF and Paginated Reflow (only after initial restoration completes!)
   useEffect(() => {
     if (showOriginalPdf && pdfDoc) {
-      onUpdateProgress(pdfPage, pdfDoc.numPages);
-    } else if (isPaginatedReflow) {
-      onUpdateProgress(reflowPage + 1, reflowTotalPages);
+      const total = pdfDoc.numPages;
+      onUpdateProgress({
+        page: pdfPage,
+        totalPages: total,
+        scrollRatio: total > 1 ? Number(((pdfPage - 1) / (total - 1)).toFixed(4)) : 0,
+        progress: total > 0 ? Math.min(100, Math.round((pdfPage / total) * 100)) : item.progress,
+      });
+    } else if (isPaginatedReflow && restoredModeKeyRef.current === `${item.id}:paginated`) {
+      const total = Math.max(1, reflowTotalPages);
+      onUpdateProgress({
+        page: reflowPage + 1,
+        totalPages: total,
+        scrollRatio: total > 1 ? Number((reflowPage / (total - 1)).toFixed(4)) : 0,
+        progress: Math.min(100, Math.round(((reflowPage + 1) / total) * 100)),
+      });
     }
   }, [pdfPage, pdfDoc, showOriginalPdf, isPaginatedReflow, reflowPage, reflowTotalPages]);
+
+  const handleStageScroll = () => {
+    if (showOriginalPdf || isPaginatedReflow || isMediaOnly) return;
+    if (restoredModeKeyRef.current !== `${item.id}:scroll`) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+    const ratio = maxScroll > 10 ? Math.min(1, Math.max(0, stage.scrollTop / maxScroll)) : 0;
+
+    // Identify the first visible content block so the checkpoint transfers accurately between Pixel Fold and iPad!
+    let topBlockIdx = 0;
+    const blocks = stage.querySelectorAll('[data-block-idx]');
+    const threshold = stage.scrollTop + 26;
+    for (let i = 0; i < blocks.length; i++) {
+      const el = blocks[i] as HTMLElement;
+      if (el.offsetTop + el.offsetHeight >= threshold) {
+        topBlockIdx = Number(el.getAttribute('data-block-idx') || 0);
+        break;
+      }
+    }
+
+    const progress = maxScroll <= 20 ? 100 : Math.min(100, Math.round(ratio * 100));
+    const snapshot: ReadingCheckpoint = {
+      blockIndex: topBlockIdx,
+      scrollRatio: Number(ratio.toFixed(4)),
+      progress,
+    };
+    lastScrollSnapshotRef.current = snapshot;
+
+    if (scrollSaveTimerRef.current) window.clearTimeout(scrollSaveTimerRef.current);
+    scrollSaveTimerRef.current = window.setTimeout(() => {
+      scrollSaveTimerRef.current = null;
+      if (lastScrollSnapshotRef.current) {
+        onUpdateProgress(lastScrollSnapshotRef.current);
+      }
+    }, 280);
+  };
 
   const computeNextPdfPage = (cur: number): number => {
     if (!pdfDoc) return cur;
@@ -1034,7 +1171,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const handleTypoPrefChange = (patch: Partial<ReaderPrefs>) => {
     onUpdatePrefs(patch);
     if (isPdfMaterial && sessionPdfMode === 'original') {
-      notify('Saved for Reflow & Articles (Original PDF preserved)');
+      notify('Saved for this document (Original PDF preserved)');
     }
   };
 
@@ -1249,8 +1386,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           <div className="hud-right">
             {isPdfMaterial && (
               <div className="hud-seg">
-                <button className={sessionPdfMode === 'original' ? 'active' : ''} onClick={() => setSessionPdfMode('original')}>Original</button>
-                <button className={sessionPdfMode === 'reflow' ? 'active' : ''} onClick={() => setSessionPdfMode('reflow')}>Reflow</button>
+                <button className={sessionPdfMode === 'original' ? 'active' : ''} onClick={() => { setSessionPdfMode('original'); onUpdatePrefs({ pdfViewMode: 'original' }); }}>Original</button>
+                <button className={sessionPdfMode === 'reflow' ? 'active' : ''} onClick={() => { setSessionPdfMode('reflow'); onUpdatePrefs({ pdfViewMode: 'reflow' }); }}>Reflow</button>
               </div>
             )}
             {!showOriginalPdf && !isMediaOnly && (
@@ -1268,6 +1405,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       <div
         ref={stageRef}
         className={`reader-stage ${showOriginalPdf ? 'pdf-stage' : isPaginatedReflow ? 'paginated-stage' : 'scroll-stage'}`}
+        onScroll={handleStageScroll}
         onClick={handleStageClick}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
@@ -1801,11 +1939,41 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       {/* Aa 10-Font Editorial Reading Suite, PDF Fit/Auto-Crop & Lighting Popover */}
       {railOpen && activePanel === 'aa' && (
         <div className="aa-popover aa-wide-popover" onClick={(e) => e.stopPropagation()}>
+          <div className="aa-scope-bar">
+            <span className={`aa-scope-tag ${hasCustomPrefs ? 'custom' : ''}`}>
+              {hasCustomPrefs ? '✦ Custom for this material' : 'App Default'}
+            </span>
+            <div className="aa-scope-actions">
+              <button
+                type="button"
+                className="aa-scope-btn"
+                onClick={() => {
+                  onSaveAsDefaultPrefs();
+                  notify('Saved as default for all new materials');
+                }}
+              >
+                Set Default
+              </button>
+              {hasCustomPrefs && (
+                <button
+                  type="button"
+                  className="aa-scope-btn"
+                  onClick={() => {
+                    onResetMaterialPrefs();
+                    setSessionPdfMode('original');
+                    notify('Reset to App Default');
+                  }}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
           {isPdfMaterial && (
             <>
               <div className="stepper-row" style={{ marginBottom: 8 }}>
                 {(['original', 'reflow'] as PdfViewMode[]).map((m) => (
-                  <button key={m} className={sessionPdfMode === m ? 'active' : ''} onClick={() => setSessionPdfMode(m)}>
+                  <button key={m} className={sessionPdfMode === m ? 'active' : ''} onClick={() => { setSessionPdfMode(m); onUpdatePrefs({ pdfViewMode: m }); }}>
                     {m === 'original' ? 'Original Page' : 'Clean Reflow'}
                   </button>
                 ))}

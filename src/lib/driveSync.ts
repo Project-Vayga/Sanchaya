@@ -212,8 +212,19 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     : 'local';
 
   const latestOpened = newestIso(local.lastOpenedAt, remote.lastOpenedAt);
+  const latestRead = newestIso(local.lastReadAt || local.lastOpenedAt, remote.lastReadAt || remote.lastOpenedAt);
   const latestContentEdit = newestIso(localContentTs, remoteContentTs);
-  const useLocalProgress = (local.lastOpenedAt || '') >= (remote.lastOpenedAt || '');
+  const localReadTs = local.lastReadAt || local.lastOpenedAt || '';
+  const remoteReadTs = remote.lastReadAt || remote.lastOpenedAt || '';
+  const useLocalProgress = localReadTs >= remoteReadTs;
+  const progressWinner = useLocalProgress ? local : remote;
+
+  const mergedOverrides =
+    primary.readerOverrides && Object.keys(primary.readerOverrides).length > 0
+      ? primary.readerOverrides
+      : secondary.readerOverrides && Object.keys(secondary.readerOverrides).length > 0 && !localContentTs && !remoteContentTs
+      ? secondary.readerOverrides
+      : primary.readerOverrides;
 
   return {
     ...secondary,
@@ -222,11 +233,15 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     hasLocalBlob: isHeavyBinary,
     storage,
     lastOpenedAt: latestOpened,
+    lastReadAt: latestRead || undefined,
     contentUpdatedAt: latestContentEdit || undefined,
     updatedAt: latestContentEdit || latestOpened,
-    progress: useLocalProgress ? local.progress : remote.progress,
-    lastPage: useLocalProgress ? local.lastPage : remote.lastPage,
-    totalPages: primary.totalPages || secondary.totalPages,
+    readerOverrides: mergedOverrides,
+    progress: progressWinner.progress,
+    lastPage: progressWinner.lastPage,
+    lastBlockIndex: progressWinner.lastBlockIndex,
+    lastScrollRatio: progressWinner.lastScrollRatio,
+    totalPages: progressWinner.totalPages || primary.totalPages || secondary.totalPages,
     nativeCoverDataUrl: primary.nativeCoverDataUrl || secondary.nativeCoverDataUrl,
     aiSvgCoverDataUrl: primary.aiSvgCoverDataUrl || secondary.aiSvgCoverDataUrl,
     aiRasterCoverDataUrl: primary.aiRasterCoverDataUrl || secondary.aiRasterCoverDataUrl,
@@ -331,9 +346,15 @@ export function mergeVaultStates(
   const mergedNodes = unionById<MandalaNode>(local.mandalaNodes, remote.mandalaNodes);
   const mergedCards = unionById<ManthanCard>(local.manthanCards, remote.manthanCards);
 
+  const useRemotePrefs =
+    Boolean(remote.readerPrefs) &&
+    (remote.readerPrefsUpdatedAt || '') > (local.readerPrefsUpdatedAt || '');
+
   return {
     ...local,
     schemaVersion: 10,
+    readerPrefs: useRemotePrefs && remote.readerPrefs ? { ...local.readerPrefs, ...remote.readerPrefs } : local.readerPrefs,
+    readerPrefsUpdatedAt: newestIso(local.readerPrefsUpdatedAt, remote.readerPrefsUpdatedAt) || undefined,
     folders: Array.from(folderMap.values()),
     items: mergedItems,
     bookmarks: mergedBookmarks,
@@ -457,6 +478,8 @@ export async function syncVaultWithGoogleDrive(params: {
   const cloudPayload = {
     schemaVersion: finalVault.schemaVersion,
     syncedAt,
+    readerPrefs: finalVault.readerPrefs,
+    readerPrefsUpdatedAt: finalVault.readerPrefsUpdatedAt,
     shelves: finalVault.shelves,
     folders: finalVault.folders,
     items: finalVault.items,

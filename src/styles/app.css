@@ -17,7 +17,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 18px;
+  padding: 16px 18px 12px;
   gap: 10px;
 }
 
@@ -1545,8 +1545,8 @@
 
 .mini-count {
   position: absolute;
-  top: -4px;
-  right: -4px;
+  top: -2px;
+  right: -2px;
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
@@ -2866,4 +2866,50 @@
 
 .reader-hud-bottom {
   padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
+
+
+/* === Sanchaya v1.0.5: Per-Article Aa Scope Bar & Safe Top Cushion === */
+.aa-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.aa-scope-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #c8c2b8;
+}
+
+.aa-scope-tag.custom {
+  color: #e8b84b;
+}
+
+.aa-scope-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.aa-scope-btn {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #faf8f3;
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.aa-scope-btn:hover {
+  background: rgba(216, 82, 43, 0.35);
+  border-color: var(--terracotta);
 }

@@ -62,7 +62,7 @@ import { TopBar } from './components/TopBar';
 import { ShelvesScreen } from './components/ShelvesScreen';
 import { FolderScreen } from './components/FolderScreen';
 import { BookmarksScreen } from './components/BookmarksScreen';
-import { ReaderScreen } from './components/ReaderScreen';
+import { ReaderScreen, type ReadingCheckpoint } from './components/ReaderScreen';
 import { MandalaScreen } from './components/MandalaScreen';
 import { VaultModal } from './components/VaultModal';
 import { ImportModal } from './components/ImportModal';
@@ -971,7 +971,7 @@ export const App: React.FC = () => {
   };
 
   const updateReaderPrefs = (patch: Partial<ReaderPrefs>) => {
-    setVault((prev) => ({ ...prev, readerPrefs: { ...prev.readerPrefs, ...patch } }));
+    setVault((prev) => ({ ...prev, readerPrefs: { ...prev.readerPrefs, ...patch }, readerPrefsUpdatedAt: new Date().toISOString() }));
   };
 
   const handleSaveFormattedMaterial = (patch: {
@@ -1168,20 +1168,85 @@ export const App: React.FC = () => {
       <>
         <ReaderScreen
           item={activeItem}
-          prefs={vault.readerPrefs}
+          prefs={{ ...vault.readerPrefs, ...(activeItem.readerOverrides || {}) }}
+          hasCustomPrefs={Boolean(activeItem.readerOverrides && Object.keys(activeItem.readerOverrides).length > 0)}
           catalog={koshCatalog}
           koshPrefs={koshPrefs}
           koshSession={koshSession}
           isLandscapeTablet={posture.isLandscapeTablet}
-          onUpdatePrefs={updateReaderPrefs}
-          onUpdateProgress={(page, totalPages) =>
+          onUpdatePrefs={(patch: Partial<ReaderPrefs>) => {
+            const now = new Date().toISOString();
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? {
+                      ...it,
+                      readerOverrides: { ...(it.readerOverrides || {}), ...patch },
+                      contentUpdatedAt: now,
+                      updatedAt: now,
+                    }
+                  : it
+              ),
+            }));
+          }}
+          onSaveAsDefaultPrefs={() => {
+            const now = new Date().toISOString();
+            const mergedDefaults: ReaderPrefs = {
+              ...vault.readerPrefs,
+              ...(activeItem.readerOverrides || {}),
+              pdfViewMode: 'original',
+            };
+            setVault((prev) => ({
+              ...prev,
+              readerPrefs: mergedDefaults,
+              readerPrefsUpdatedAt: now,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? { ...it, readerOverrides: undefined, contentUpdatedAt: now, updatedAt: now }
+                  : it
+              ),
+            }));
+          }}
+          onResetMaterialPrefs={() => {
+            const now = new Date().toISOString();
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? { ...it, readerOverrides: undefined, contentUpdatedAt: now, updatedAt: now }
+                  : it
+              ),
+            }));
+          }}
+          onUpdateProgress={(cp: ReadingCheckpoint) =>
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) => {
                 if (it.id !== activeItem.id) return it;
-                const progress = totalPages > 0 ? Math.min(100, Math.round((page / totalPages) * 100)) : it.progress;
-                if (it.lastPage === page && it.totalPages === totalPages && it.progress === progress) return it;
-                return { ...it, lastPage: page, totalPages, progress };
+                const nextPage = cp.page !== undefined ? cp.page : it.lastPage;
+                const nextTotal = cp.totalPages !== undefined ? cp.totalPages : it.totalPages;
+                const nextBlock = cp.blockIndex !== undefined ? cp.blockIndex : it.lastBlockIndex;
+                const nextRatio = cp.scrollRatio !== undefined ? cp.scrollRatio : it.lastScrollRatio;
+                const nextProg = cp.progress;
+                if (
+                  it.lastPage === nextPage &&
+                  it.totalPages === nextTotal &&
+                  it.lastBlockIndex === nextBlock &&
+                  it.lastScrollRatio === nextRatio &&
+                  it.progress === nextProg
+                ) {
+                  return it;
+                }
+                return {
+                  ...it,
+                  lastPage: nextPage,
+                  totalPages: nextTotal,
+                  lastBlockIndex: nextBlock,
+                  lastScrollRatio: nextRatio,
+                  progress: nextProg,
+                  lastReadAt: new Date().toISOString(),
+                };
               }),
             }))
           }

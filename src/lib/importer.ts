@@ -741,6 +741,7 @@ export function parseXStatusUrl(url: string): { handle: string; statusId: string
 }
 
 interface ExtractedXPost {
+  id?: string;
   authorName: string;
   handle: string;
   text: string;
@@ -752,6 +753,8 @@ interface ExtractedXPost {
   images: string[];
   quoteText?: string;
   quoteAuthor?: string;
+  replyingToStatus?: string;
+  replyingToHandle?: string;
 }
 
 function normalizeTitleCompare(s: string): string {
@@ -802,186 +805,328 @@ function enhanceStructuredBlocks(rawBlocks: ContentBlock[], articleTitle = ''): 
   return out;
 }
 
-async function fetchXPostMetadata(handle: string, statusId: string): Promise<ExtractedXPost> {
+interface RawFxTweetPayload {
+  id?: string;
+  text?: string;
+  replying_to?: string | null;
+  replying_to_status?: string | null;
+  author?: { name?: string; screen_name?: string };
+  media?: {
+    photos?: Array<{ url?: string }>;
+    all?: Array<{ type?: string; url?: string; thumbnail_url?: string }>;
+  };
+  quote?: { text?: string; author?: { name?: string; screen_name?: string } };
+  article?: {
+    title?: string;
+    preview_text?: string;
+    cover_media?: { media_info?: { original_img_url?: string } };
+    media_entities?: Array<{
+      media_id?: string;
+      media_info?: { original_img_url?: string; url?: string };
+    }>;
+    content?: {
+      blocks?: Array<{
+        type?: string;
+        text?: string;
+        inlineStyleRanges?: Array<{ offset: number; length: number; style: string }>;
+        entityRanges?: Array<{ key: number | string; offset: number; length: number }>;
+      }>;
+      entityMap?: Record<
+        string,
+        {
+          type?: string;
+          data?: {
+            mediaItems?: Array<{ mediaId?: string; url?: string }>;
+            url?: string;
+            caption?: string;
+            markdown?: string;
+          };
+        }
+      >;
+    };
+  };
+  raw_text?: { facets?: Array<{ replacement?: string; original?: string }> };
+}
+
+function parseRawFxTweet(tw: RawFxTweetPayload, fallbackHandle: string): ExtractedXPost {
+  const imageSet = new Set<string>();
+  for (const p of tw.media?.photos || []) {
+    if (p.url) imageSet.add(p.url);
+  }
+  for (const m of tw.media?.all || []) {
+    if (m.type === 'photo' && m.url) imageSet.add(m.url);
+  }
+  const images = Array.from(imageSet);
+
+  let externalUrl: string | undefined;
+  for (const f of tw.raw_text?.facets || []) {
+    const cand = f.replacement || f.original || '';
+    if (/^https?:\/\//i.test(cand) && !/(?:x\.com|twitter\.com|t\.co|pic\.twitter)/i.test(cand)) {
+      externalUrl = cand;
+      break;
+    }
+  }
+  if (!externalUrl && tw.text) {
+    const urlMatches = tw.text.match(/https?:\/\/[^\s)]+/g) || [];
+    externalUrl = urlMatches.find((u) => !/(?:x\.com|twitter\.com|t\.co)/i.test(u));
+  }
+
+  // Preserve native Draft.js headings, bold/italic styles, AND in-place atomic diagrams/tables!
+  let articleBlocks: ContentBlock[] | undefined;
+  let articleBody = '';
+  if (tw.article?.content?.blocks && Array.isArray(tw.article.content.blocks)) {
+    const mediaById = new Map<string, string>();
+    for (const me of tw.article.media_entities || []) {
+      const u = me.media_info?.original_img_url || me.media_info?.url;
+      if (me.media_id && u) mediaById.set(String(me.media_id), u);
+    }
+    const rawEntityMap = tw.article.content.entityMap || {};
+    const getEntity = (k: number | string) => {
+      if (Array.isArray(rawEntityMap)) {
+        const found = (rawEntityMap as Array<{ key?: string; value?: unknown }>).find(
+          (e) => String(e?.key) === String(k)
+        );
+        return (found?.value || found) as
+          | {
+              type?: string;
+              data?: {
+                mediaItems?: Array<{ mediaId?: string; url?: string }>;
+                url?: string;
+                caption?: string;
+                markdown?: string;
+              };
+            }
+          | undefined;
+      }
+      return rawEntityMap[String(k)];
+    };
+
+    const mapped: ContentBlock[] = [];
+    for (const b of tw.article.content.blocks) {
+      const t = (b.type || 'unstyled').toLowerCase();
+
+      if (t === 'atomic') {
+        for (const er of b.entityRanges || []) {
+          const ent = getEntity(er.key);
+          if (!ent?.data) continue;
+          if (ent.data.markdown) {
+            mapped.push(...markdownToBlocks(ent.data.markdown).blocks);
+            continue;
+          }
+          const items = ent.data.mediaItems || [];
+          let pushed = false;
+          for (const mi of items) {
+            const imgU = mi.url || (mi.mediaId ? mediaById.get(String(mi.mediaId)) : undefined);
+            if (imgU) {
+              mapped.push({ type: 'img', src: imgU, alt: ent.data.caption || 'Diagram', caption: ent.data.caption });
+              pushed = true;
+            }
+          }
+          if (!pushed && ent.data.url && /\.(png|jpe?g|webp|gif)/i.test(ent.data.url)) {
+            mapped.push({ type: 'img', src: ent.data.url, alt: ent.data.caption || 'Diagram', caption: ent.data.caption });
+          }
+        }
+        continue;
+      }
+
+      const rawText = b.text || '';
+      const trimmed = rawText.replace(/\s+/g, ' ').trim();
+      if (!trimmed) continue;
+
+      const ranges = b.inlineStyleRanges || [];
+      const isFullBold =
+        t === 'unstyled' &&
+        trimmed.length >= 4 &&
+        trimmed.length <= 84 &&
+        !/[.!?,;]$/.test(trimmed) &&
+        ranges.some((r) => r.style === 'BOLD' && r.offset <= 1 && r.length >= rawText.trim().length - 2);
+
+      if (t === 'header-one') {
+        mapped.push({ type: 'h1', text: trimmed });
+      } else if (t === 'header-two' || isFullBold) {
+        mapped.push({ type: 'h2', text: trimmed });
+      } else if (t === 'header-three' || t === 'header-four') {
+        mapped.push({ type: 'h3', text: trimmed });
+      } else if (t === 'blockquote') {
+        mapped.push({ type: 'blockquote', text: trimmed });
+      } else if (t === 'unordered-list-item' || t === 'ordered-list-item') {
+        mapped.push({ type: 'li', text: trimmed });
+      } else {
+        let styled = rawText;
+        const sortedRanges = [...ranges]
+          .filter((r) => r.length > 0 && (r.style === 'BOLD' || r.style === 'ITALIC' || r.style === 'CODE'))
+          .sort((a, b2) => b2.offset - a.offset);
+        const appliedIntervals: Array<[number, number]> = [];
+        for (const r of sortedRanges) {
+          const start = Math.max(0, r.offset);
+          const end = Math.min(styled.length, r.offset + r.length);
+          if (end <= start) continue;
+          if (appliedIntervals.some(([s, e]) => start < e && end > s)) continue;
+          const seg = styled.slice(start, end);
+          if (!seg.trim()) continue;
+          const wrap = r.style === 'BOLD' ? '**' : r.style === 'ITALIC' ? '*' : '`';
+          styled = styled.slice(0, start) + wrap + seg.trim() + wrap + styled.slice(end);
+          appliedIntervals.push([start, end]);
+        }
+        mapped.push({ type: 'p', text: styled.replace(/\s+/g, ' ').trim() });
+      }
+    }
+    if (mapped.length > 0) {
+      articleBlocks = enhanceStructuredBlocks(mapped, tw.article.title || '');
+      articleBody = mapped.map((b) => b.text || '').filter(Boolean).join('\n\n');
+    }
+  } else if (tw.article?.preview_text) {
+    articleBody = tw.article.preview_text;
+  }
+
+  const articleCover = tw.article?.cover_media?.media_info?.original_img_url || undefined;
+
+  return {
+    id: tw.id ? String(tw.id) : undefined,
+    authorName: tw.author?.name || `@${fallbackHandle}`,
+    handle: tw.author?.screen_name || fallbackHandle,
+    text: (tw.text || '').trim(),
+    articleTitle: tw.article?.title?.trim(),
+    articleCover,
+    articleBlocks,
+    articleBody: articleBody.trim() || undefined,
+    externalUrl,
+    images,
+    quoteText: tw.quote?.text?.trim(),
+    quoteAuthor: tw.quote?.author ? `${tw.quote.author.name || ''} (@${tw.quote.author.screen_name || ''})` : undefined,
+    replyingToStatus: tw.replying_to_status ? String(tw.replying_to_status) : undefined,
+    replyingToHandle: tw.replying_to ? String(tw.replying_to) : undefined,
+  };
+}
+
+async function fetchSingleFxTweetV1(handle: string, statusId: string): Promise<ExtractedXPost | null> {
   try {
     const res = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(handle)}/status/${encodeURIComponent(statusId)}`);
-    if (res.ok) {
-      const data = (await res.json()) as {
-        tweet?: {
-          text?: string;
-          author?: { name?: string; screen_name?: string };
-          media?: { photos?: Array<{ url?: string }> };
-          quote?: { text?: string; author?: { name?: string; screen_name?: string } };
-          article?: {
-            title?: string;
-            preview_text?: string;
-            cover_media?: { media_info?: { original_img_url?: string } };
-            media_entities?: Array<{
-              media_id?: string;
-              media_info?: { original_img_url?: string; url?: string };
-            }>;
-            content?: {
-              blocks?: Array<{
-                type?: string;
-                text?: string;
-                inlineStyleRanges?: Array<{ offset: number; length: number; style: string }>;
-                entityRanges?: Array<{ key: number | string; offset: number; length: number }>;
-              }>;
-              entityMap?: Record<
-                string,
-                {
-                  type?: string;
-                  data?: {
-                    mediaItems?: Array<{ mediaId?: string; url?: string }>;
-                    url?: string;
-                    caption?: string;
-                    markdown?: string;
-                  };
-                }
-              >;
-            };
-          };
-          raw_text?: { facets?: Array<{ replacement?: string; original?: string }> };
+    if (!res.ok) return null;
+    const data = (await res.json()) as { tweet?: RawFxTweetPayload };
+    if (!data.tweet) return null;
+    return parseRawFxTweet(data.tweet, handle);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFxThreadV2(statusId: string, fallbackHandle: string): Promise<ExtractedXPost[] | null> {
+  const endpoints = [
+    `https://api.fxtwitter.com/2/thread/${encodeURIComponent(statusId)}`,
+    `https://api.fxtwitter.com/2/conversation/${encodeURIComponent(statusId)}`,
+  ];
+
+  for (const endpoint of endpoints) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(endpoint);
+        if (!res.ok) {
+          if (res.status >= 500 && attempt === 0) continue;
+          break;
+        }
+        const data = (await res.json()) as {
+          code?: number;
+          status?: RawFxTweetPayload;
+          thread?: RawFxTweetPayload[];
         };
-      };
-      const tw = data.tweet;
-      if (tw) {
-        const images = (tw.media?.photos || []).map((p) => p.url || '').filter(Boolean);
-        let externalUrl: string | undefined;
-        for (const f of tw.raw_text?.facets || []) {
-          const cand = f.replacement || f.original || '';
-          if (/^https?:\/\//i.test(cand) && !/(?:x\.com|twitter\.com|t\.co|pic\.twitter)/i.test(cand)) {
-            externalUrl = cand;
-            break;
-          }
+        const rawList: RawFxTweetPayload[] = [];
+        if (Array.isArray(data.thread) && data.thread.length > 0) {
+          rawList.push(...data.thread);
         }
-        if (!externalUrl && tw.text) {
-          const urlMatches = tw.text.match(/https?:\/\/[^\s)]+/g) || [];
-          externalUrl = urlMatches.find((u) => !/(?:x\.com|twitter\.com|t\.co)/i.test(u));
+        if (data.status && !rawList.some((x) => x.id && x.id === data.status?.id)) {
+          rawList.push(data.status);
         }
+        if (rawList.length === 0) break;
 
-        // Preserve native Draft.js headings, bold/italic styles, AND in-place atomic diagrams/images!
-        let articleBlocks: ContentBlock[] | undefined;
-        let articleBody = '';
-        if (tw.article?.content?.blocks && Array.isArray(tw.article.content.blocks)) {
-          const mediaById = new Map<string, string>();
-          for (const me of tw.article.media_entities || []) {
-            const u = me.media_info?.original_img_url || me.media_info?.url;
-            if (me.media_id && u) mediaById.set(String(me.media_id), u);
-          }
-          const rawEntityMap = tw.article.content.entityMap || {};
-          const getEntity = (k: number | string) => {
-            if (Array.isArray(rawEntityMap)) {
-              const found = (rawEntityMap as Array<{ key?: string; value?: unknown }>).find(
-                (e) => String(e?.key) === String(k)
-              );
-              return (found?.value || found) as { type?: string; data?: { mediaItems?: Array<{ mediaId?: string; url?: string }>; url?: string; caption?: string; markdown?: string } } | undefined;
-            }
-            return rawEntityMap[String(k)];
-          };
+        // Identify target author and keep strictly same-author thread posts in chronological order
+        const targetRaw = rawList.find((x) => String(x.id || '') === String(statusId)) || rawList[0];
+        const targetHandle = (targetRaw.author?.screen_name || fallbackHandle || '').toLowerCase();
 
-          const mapped: ContentBlock[] = [];
-          for (const b of tw.article.content.blocks) {
-            const t = (b.type || 'unstyled').toLowerCase();
-
-            // Resolve Draft.js atomic media / diagram / markdown table blocks in exact position!
-            if (t === 'atomic') {
-              for (const er of b.entityRanges || []) {
-                const ent = getEntity(er.key);
-                if (!ent?.data) continue;
-                if (ent.data.markdown) {
-                  mapped.push(...markdownToBlocks(ent.data.markdown).blocks);
-                  continue;
-                }
-                const items = ent.data.mediaItems || [];
-                let pushed = false;
-                for (const mi of items) {
-                  const imgU = mi.url || (mi.mediaId ? mediaById.get(String(mi.mediaId)) : undefined);
-                  if (imgU) {
-                    mapped.push({ type: 'img', src: imgU, alt: ent.data.caption || 'Diagram', caption: ent.data.caption });
-                    pushed = true;
-                  }
-                }
-                if (!pushed && ent.data.url && /\.(png|jpe?g|webp|gif)/i.test(ent.data.url)) {
-                  mapped.push({ type: 'img', src: ent.data.url, alt: ent.data.caption || 'Diagram', caption: ent.data.caption });
-                }
-              }
-              continue;
-            }
-
-            const rawText = b.text || '';
-            const trimmed = rawText.replace(/\s+/g, ' ').trim();
-            if (!trimmed) continue;
-
-            // Detect bold-only short lines (X authors frequently style subheadings with Draft.js BOLD!)
-            const ranges = b.inlineStyleRanges || [];
-            const isFullBold =
-              t === 'unstyled' &&
-              trimmed.length >= 4 &&
-              trimmed.length <= 84 &&
-              !/[.!?,;]$/.test(trimmed) &&
-              ranges.some((r) => r.style === 'BOLD' && r.offset <= 1 && r.length >= rawText.trim().length - 2);
-
-            if (t === 'header-one') {
-              mapped.push({ type: 'h1', text: trimmed });
-            } else if (t === 'header-two' || isFullBold) {
-              mapped.push({ type: 'h2', text: trimmed });
-            } else if (t === 'header-three' || t === 'header-four') {
-              mapped.push({ type: 'h3', text: trimmed });
-            } else if (t === 'blockquote') {
-              mapped.push({ type: 'blockquote', text: trimmed });
-            } else if (t === 'unordered-list-item' || t === 'ordered-list-item') {
-              mapped.push({ type: 'li', text: trimmed });
-            } else {
-              // Apply inline **bold** / *italic* markers from Draft.js ranges cleanly
-              let styled = rawText;
-              const sortedRanges = [...ranges]
-                .filter((r) => r.length > 0 && (r.style === 'BOLD' || r.style === 'ITALIC' || r.style === 'CODE'))
-                .sort((a, b2) => b2.offset - a.offset);
-              const appliedIntervals: Array<[number, number]> = [];
-              for (const r of sortedRanges) {
-                const start = Math.max(0, r.offset);
-                const end = Math.min(styled.length, r.offset + r.length);
-                if (end <= start) continue;
-                if (appliedIntervals.some(([s, e]) => start < e && end > s)) continue;
-                const seg = styled.slice(start, end);
-                if (!seg.trim()) continue;
-                const wrap = r.style === 'BOLD' ? '**' : r.style === 'ITALIC' ? '*' : '`';
-                styled = styled.slice(0, start) + wrap + seg.trim() + wrap + styled.slice(end);
-                appliedIntervals.push([start, end]);
-              }
-              mapped.push({ type: 'p', text: styled.replace(/\s+/g, ' ').trim() });
-            }
-          }
-          if (mapped.length > 0) {
-            articleBlocks = enhanceStructuredBlocks(mapped, tw.article.title || '');
-            articleBody = mapped.map((b) => b.text || '').filter(Boolean).join('\n\n');
-          }
-        } else if (tw.article?.preview_text) {
-          articleBody = tw.article.preview_text;
+        const seenIds = new Set<string>();
+        const filtered: ExtractedXPost[] = [];
+        for (const item of rawList) {
+          const itemId = item.id ? String(item.id) : '';
+          if (itemId && seenIds.has(itemId)) continue;
+          const itemHandle = (item.author?.screen_name || '').toLowerCase();
+          if (targetHandle && itemHandle && itemHandle !== targetHandle) continue;
+          if (itemId) seenIds.add(itemId);
+          filtered.push(parseRawFxTweet(item, fallbackHandle));
         }
+        if (filtered.length > 0) return filtered;
+      } catch {
+        break;
+      }
+    }
+  }
+  return null;
+}
 
-        const articleCover = tw.article?.cover_media?.media_info?.original_img_url || undefined;
+async function fetchXThreadOrPost(handle: string, statusId: string): Promise<ExtractedXPost[]> {
+  // Fetch v2 thread unroll and v1 rich status (which carries full Draft.js X Article content) in parallel!
+  const [v2Thread, v1Post] = await Promise.all([
+    fetchFxThreadV2(statusId, handle),
+    fetchSingleFxTweetV1(handle, statusId),
+  ]);
 
+  let posts: ExtractedXPost[] = [];
+
+  if (v2Thread && v2Thread.length > 0) {
+    posts = v2Thread.map((p) => {
+      if (v1Post && p.id && v1Post.id === p.id) {
         return {
-          authorName: tw.author?.name || `@${handle}`,
-          handle: tw.author?.screen_name || handle,
-          text: (tw.text || '').trim(),
-          articleTitle: tw.article?.title?.trim(),
-          articleCover,
-          articleBlocks,
-          articleBody: articleBody.trim() || undefined,
-          externalUrl,
-          images,
-          quoteText: tw.quote?.text?.trim(),
-          quoteAuthor: tw.quote?.author ? `${tw.quote.author.name || ''} (@${tw.quote.author.screen_name || ''})` : undefined,
+          ...p,
+          articleTitle: v1Post.articleTitle || p.articleTitle,
+          articleCover: v1Post.articleCover || p.articleCover,
+          articleBlocks: v1Post.articleBlocks || p.articleBlocks,
+          articleBody: v1Post.articleBody || p.articleBody,
+          images: Array.from(new Set([...p.images, ...v1Post.images])),
+        };
+      }
+      return p;
+    });
+  } else if (v1Post) {
+    posts = [v1Post];
+  }
+
+  // Fallback upward chain walker: if v2 returned only 1 post (or was down) and it self-replies, walk up to 15 parent posts!
+  if (posts.length === 1 && posts[0].replyingToStatus) {
+    const chain: ExtractedXPost[] = [posts[0]];
+    const authorLc = (posts[0].handle || handle).toLowerCase();
+    const visited = new Set<string>([posts[0].id || statusId]);
+    let cur = posts[0];
+
+    for (let hop = 0; hop < 15; hop++) {
+      if (!cur.replyingToStatus || visited.has(cur.replyingToStatus)) break;
+      if (cur.replyingToHandle && cur.replyingToHandle.toLowerCase() !== authorLc) break;
+      visited.add(cur.replyingToStatus);
+      const parent = await fetchSingleFxTweetV1(cur.handle || handle, cur.replyingToStatus);
+      if (!parent || parent.handle.toLowerCase() !== authorLc) break;
+      chain.unshift(parent);
+      cur = parent;
+    }
+    posts = chain;
+  }
+
+  // Hydrate any other thread post that has an X Article preview without full Draft.js blocks
+  for (let i = 0; i < posts.length; i++) {
+    const p = posts[i];
+    if (p.id && p.articleTitle && !p.articleBlocks) {
+      const fullV1 = await fetchSingleFxTweetV1(p.handle || handle, p.id);
+      if (fullV1?.articleBlocks && fullV1.articleBlocks.length > 0) {
+        posts[i] = {
+          ...p,
+          articleBlocks: fullV1.articleBlocks,
+          articleBody: fullV1.articleBody || p.articleBody,
+          articleCover: fullV1.articleCover || p.articleCover,
         };
       }
     }
-  } catch {
-    // Fallback to vxtwitter
   }
 
+  if (posts.length > 0) return posts;
+
+  // Final fallback: vxtwitter single post
   const vxRes = await fetch(`https://api.vxtwitter.com/${encodeURIComponent(handle)}/status/${encodeURIComponent(statusId)}`);
   if (!vxRes.ok) {
     throw new Error('Could not fetch X post (it may be protected or deleted). Use Paste Text if needed.');
@@ -995,15 +1140,25 @@ async function fetchXPostMetadata(handle: string, statusId: string): Promise<Ext
   };
   const urls = (vx.text || '').match(/https?:\/\/[^\s)]+/g) || [];
   const externalUrl = urls.find((u) => !/(?:x\.com|twitter\.com|t\.co)/i.test(u));
-  return {
-    authorName: vx.user_name || `@${handle}`,
-    handle: vx.user_screen_name || handle,
-    text: (vx.text || '').trim(),
-    externalUrl,
-    images: (vx.mediaURLs || []).filter((u) => /\.(jpg|jpeg|png|webp)/i.test(u)),
-    quoteText: vx.qrt?.text?.trim(),
-    quoteAuthor: vx.qrt ? `${vx.qrt.user_name || ''} (@${vx.qrt.user_screen_name || ''})` : undefined,
-  };
+  return [
+    {
+      id: statusId,
+      authorName: vx.user_name || `@${handle}`,
+      handle: vx.user_screen_name || handle,
+      text: (vx.text || '').trim(),
+      externalUrl,
+      images: (vx.mediaURLs || []).filter((u) => /\.(jpg|jpeg|png|webp)/i.test(u)),
+      quoteText: vx.qrt?.text?.trim(),
+      quoteAuthor: vx.qrt ? `${vx.qrt.user_name || ''} (@${vx.qrt.user_screen_name || ''})` : undefined,
+    },
+  ];
+}
+
+function cleanTweetBodyText(raw: string): string {
+  return raw
+    .replace(/\s*https?:\/\/t\.co\/[A-Za-z0-9]+\s*$/g, '')
+    .replace(/https?:\/\/t\.co\/[A-Za-z0-9]+/g, '')
+    .trim();
 }
 
 async function fetchJinaArticle(
@@ -1047,96 +1202,159 @@ export async function clipWebOrYouTubeUrl(
   const normalizedTags = options.tags.map((t) => t.trim()).filter(Boolean);
   const finalTags = normalizedTags;
 
-  // 1. Dedicated X (Twitter) Straight Clipper (Zero Login Wall)
+  // 1. Dedicated X (Twitter) Thread & Article Straight Clipper (Zero Login Wall)
   const xInfo = parseXStatusUrl(cleanUrl);
   if (xInfo) {
-    const post = await fetchXPostMetadata(xInfo.handle, xInfo.statusId);
+    const threadPosts = await fetchXThreadOrPost(xInfo.handle, xInfo.statusId);
+    const leadPost = threadPosts[0];
+    const isMultiThread = threadPosts.length > 1;
 
-    if (post.externalUrl && extractYouTubeVideoId(post.externalUrl)) {
-      const ytRes = await clipWebOrYouTubeUrl(post.externalUrl, options);
-      const intro: ContentBlock = {
-        type: 'blockquote',
-        text: `Shared by ${post.authorName} (@${post.handle}) on X: ${post.text}`,
-      };
-      ytRes.item.blocks = [intro, ...(ytRes.item.blocks || [])];
-      ytRes.item.paragraphs = blocksToParagraphs(ytRes.item.blocks);
-      return ytRes;
-    }
-
-    if (post.externalUrl && !post.articleBody) {
-      try {
-        const linked = await fetchJinaArticle(post.externalUrl, options.jinaApiKey);
-        const host = new URL(post.externalUrl).hostname.replace(/^www\./, '');
-        const combinedBlocks: ContentBlock[] = [
-          {
-            type: 'blockquote',
-            text: `Shared by ${post.authorName} (@${post.handle}) on X: ${post.text.replace(/https?:\/\/\S+/g, '').trim() || post.externalUrl}`,
-          },
-          { type: 'hr' },
-          ...linked.blocks,
-        ];
-        const coverUrl = linked.leadImage || post.images[0];
-        const item: SanchayaItem = {
-          id,
-          title: linked.title,
-          description: makeShortDescription(linked.blocks, `Article from ${host}, shared by @${post.handle}`),
-          author: `${host} · via @${post.handle}`,
-          kind: 'document',
-          materialType: 'WEB',
-          tags: finalTags,
-          shelfId: options.shelfId === 'all' ? 'study' : options.shelfId,
-          storage: 'local',
-          sizeLabel: formatBytes(linked.rawLength),
-          progress: 0,
-          lastPage: 1,
-          bookmarked: false,
-          lastOpenedAt: now,
-          language: 'en',
-          coverSeed: Math.floor(Math.random() * 900) + 100,
-          coverDataUrl: coverUrl,
-          nativeCoverDataUrl: coverUrl,
-          activeCoverMode: coverUrl ? 'native' : 'procedural',
-          coverSource: coverUrl ? 'native' : 'procedural',
-          notes: [],
-          sourceUrl: post.externalUrl,
-          paragraphs: blocksToParagraphs(combinedBlocks),
-          blocks: combinedBlocks,
-          highlights: [],
-          sketches: [],
+    // Single-tweet external YouTube or web article share -> keep auto-follow behavior
+    if (!isMultiThread) {
+      if (leadPost.externalUrl && extractYouTubeVideoId(leadPost.externalUrl)) {
+        const ytRes = await clipWebOrYouTubeUrl(leadPost.externalUrl, options);
+        const intro: ContentBlock = {
+          type: 'blockquote',
+          text: `Shared by ${leadPost.authorName} (@${leadPost.handle}) on X: ${cleanTweetBodyText(leadPost.text)}`,
         };
-        return { item };
-      } catch {
-        // If external site is paywalled, keep the X post itself cleanly
+        ytRes.item.blocks = [intro, ...(ytRes.item.blocks || [])];
+        ytRes.item.paragraphs = blocksToParagraphs(ytRes.item.blocks);
+        return ytRes;
+      }
+
+      if (leadPost.externalUrl && !leadPost.articleBody) {
+        try {
+          const linked = await fetchJinaArticle(leadPost.externalUrl, options.jinaApiKey);
+          const host = new URL(leadPost.externalUrl).hostname.replace(/^www\./, '');
+          const combinedBlocks: ContentBlock[] = [
+            {
+              type: 'blockquote',
+              text: `Shared by ${leadPost.authorName} (@${leadPost.handle}) on X: ${leadPost.text.replace(/https?:\/\/\S+/g, '').trim() || leadPost.externalUrl}`,
+            },
+            { type: 'hr' },
+            ...linked.blocks,
+          ];
+          const coverUrl = linked.leadImage || leadPost.images[0];
+          const item: SanchayaItem = {
+            id,
+            title: linked.title,
+            description: makeShortDescription(linked.blocks, `Article from ${host}, shared by @${leadPost.handle}`),
+            author: `${host} · via @${leadPost.handle}`,
+            kind: 'document',
+            materialType: 'WEB',
+            tags: finalTags,
+            shelfId: options.shelfId === 'all' ? 'study' : options.shelfId,
+            storage: 'local',
+            sizeLabel: formatBytes(linked.rawLength),
+            progress: 0,
+            lastPage: 1,
+            bookmarked: false,
+            lastOpenedAt: now,
+            language: 'en',
+            coverSeed: Math.floor(Math.random() * 900) + 100,
+            coverDataUrl: coverUrl,
+            nativeCoverDataUrl: coverUrl,
+            activeCoverMode: coverUrl ? 'native' : 'procedural',
+            coverSource: coverUrl ? 'native' : 'procedural',
+            notes: [],
+            sourceUrl: leadPost.externalUrl,
+            paragraphs: blocksToParagraphs(combinedBlocks),
+            blocks: combinedBlocks,
+            highlights: [],
+            sketches: [],
+          };
+          return { item };
+        } catch {
+          // If external site is paywalled, keep the X post itself cleanly
+        }
       }
     }
 
-    const cleanLead = (post.articleTitle || post.text.split(/\n/)[0] || `Post by @${post.handle}`).replace(/https?:\/\/\S+/g, '').trim();
+    const articlePost = threadPosts.find((p) => p.articleTitle);
+    const firstNonEmptyLine =
+      articlePost?.articleTitle ||
+      cleanTweetBodyText(leadPost.text).split(/\n/).map((l) => l.trim()).find(Boolean) ||
+      `Thread by @${leadPost.handle}`;
+    const cleanLead = firstNonEmptyLine.replace(/https?:\/\/\S+/g, '').replace(/^(?:\d+[./)]\s*|🧵\s*)/, '').trim() || firstNonEmptyLine;
     const title = cleanLead.length > 86 ? `${cleanLead.slice(0, 83).trim()}…` : cleanLead;
 
+    // Combine ALL posts in the thread sequentially with every image, table, quote & attached X Article
     const rawBlocks: ContentBlock[] = [];
-    if (post.articleBlocks && post.articleBlocks.length > 0) {
-      rawBlocks.push(...post.articleBlocks);
-    } else if (post.articleBody) {
-      rawBlocks.push(...markdownToBlocks(post.articleBody).blocks);
-    } else if (post.text) {
-      rawBlocks.push(...markdownToBlocks(post.text).blocks);
+    const seenImgSrcs = new Set<string>();
+    const externalRefs: string[] = [];
+
+    threadPosts.forEach((post, pIdx) => {
+      if (pIdx > 0 && rawBlocks.length > 0) {
+        rawBlocks.push({ type: 'hr' });
+      }
+
+      if (post.articleBlocks && post.articleBlocks.length > 0) {
+        if (post.articleTitle && pIdx > 0) {
+          rawBlocks.push({ type: 'h2', text: post.articleTitle });
+        }
+        rawBlocks.push(...post.articleBlocks);
+      } else if (post.articleBody) {
+        if (post.articleTitle && pIdx > 0) {
+          rawBlocks.push({ type: 'h2', text: post.articleTitle });
+        }
+        rawBlocks.push(...markdownToBlocks(post.articleBody).blocks);
+      } else {
+        const cleaned = cleanTweetBodyText(post.text);
+        if (cleaned) {
+          rawBlocks.push(...markdownToBlocks(cleaned).blocks);
+        }
+      }
+
+      for (const imgUrl of post.images) {
+        if (!seenImgSrcs.has(imgUrl)) {
+          seenImgSrcs.add(imgUrl);
+          rawBlocks.push({
+            type: 'img',
+            src: imgUrl,
+            alt: isMultiThread ? `Thread diagram (${pIdx + 1}/${threadPosts.length})` : `Image by @${post.handle}`,
+          });
+        }
+      }
+
+      if (post.quoteText) {
+        rawBlocks.push({
+          type: 'blockquote',
+          text: `${post.quoteAuthor ? `${post.quoteAuthor}: ` : ''}${cleanTweetBodyText(post.quoteText)}`,
+        });
+      }
+
+      if (isMultiThread && post.externalUrl && !externalRefs.includes(post.externalUrl)) {
+        externalRefs.push(post.externalUrl);
+      }
+    });
+
+    if (isMultiThread && externalRefs.length > 0) {
+      rawBlocks.push({ type: 'hr' });
+      rawBlocks.push({ type: 'h3', text: 'Referenced Links in Thread' });
+      externalRefs.forEach((u) => rawBlocks.push({ type: 'li', text: u }));
     }
-    post.images.forEach((imgUrl) => rawBlocks.push({ type: 'img', src: imgUrl, alt: `Image by @${post.handle}` }));
-    if (post.quoteText) {
-      rawBlocks.push({
-        type: 'blockquote',
-        text: `${post.quoteAuthor ? `${post.quoteAuthor}: ` : ''}${post.quoteText}`,
-      });
-    }
+
     const structured = enhanceStructuredBlocks(rawBlocks, title);
-    const rawSafe = structured.length > 0 ? structured : [{ type: 'p' as const, text: post.text || 'X post saved to Sanchaya.' }];
-    const { blocks: safeBlocks } = await cacheClippedImagesOffline(rawSafe, 8);
+    const rawSafe =
+      structured.length > 0 ? structured : [{ type: 'p' as const, text: cleanTweetBodyText(leadPost.text) || 'X post saved to Sanchaya.' }];
+    const { blocks: safeBlocks } = await cacheClippedImagesOffline(rawSafe, isMultiThread ? 20 : 10);
+
+    const coverCandidate =
+      articlePost?.articleCover ||
+      threadPosts.map((p) => p.articleCover || p.images[0]).find(Boolean);
 
     const item: SanchayaItem = {
       id,
       title,
-      description: makeShortDescription(safeBlocks, `X post by ${post.authorName} (@${post.handle})`),
-      author: `${post.authorName} (@${post.handle}) · X`,
+      description: makeShortDescription(
+        safeBlocks,
+        isMultiThread
+          ? `${threadPosts.length}-part X thread by ${leadPost.authorName} (@${leadPost.handle})`
+          : `X post by ${leadPost.authorName} (@${leadPost.handle})`
+      ),
+      author: isMultiThread
+        ? `${leadPost.authorName} (@${leadPost.handle}) · ${threadPosts.length}-part X Thread`
+        : `${leadPost.authorName} (@${leadPost.handle}) · X`,
       kind: 'document',
       materialType: 'X',
       tags: finalTags,
@@ -1149,10 +1367,10 @@ export async function clipWebOrYouTubeUrl(
       lastOpenedAt: now,
       language: 'en',
       coverSeed: Math.floor(Math.random() * 900) + 100,
-      coverDataUrl: post.articleCover || post.images[0],
-      nativeCoverDataUrl: post.articleCover || post.images[0],
-      activeCoverMode: (post.articleCover || post.images[0]) ? 'native' : 'procedural',
-      coverSource: (post.articleCover || post.images[0]) ? 'native' : 'procedural',
+      coverDataUrl: coverCandidate,
+      nativeCoverDataUrl: coverCandidate,
+      activeCoverMode: coverCandidate ? 'native' : 'procedural',
+      coverSource: coverCandidate ? 'native' : 'procedural',
       notes: [],
       sourceUrl: cleanUrl,
       paragraphs: blocksToParagraphs(safeBlocks),
@@ -1266,19 +1484,27 @@ export async function createBookmarkFromUrl(
   const xInfo = parseXStatusUrl(cleanUrl);
   if (xInfo) {
     try {
-      const post = await fetchXPostMetadata(xInfo.handle, xInfo.statusId);
-      const lead = (post.articleTitle || post.text || `Post by @${post.handle}`).replace(/https?:\/\/\S+/g, '').trim();
+      const posts = await fetchXThreadOrPost(xInfo.handle, xInfo.statusId);
+      const post = posts[0];
+      const isThread = posts.length > 1;
+      const articlePost = posts.find((p) => p.articleTitle);
+      const lead = (articlePost?.articleTitle || post.articleTitle || cleanTweetBodyText(post.text) || `Post by @${post.handle}`)
+        .replace(/https?:\/\/\S+/g, '')
+        .trim();
+      const coverUrl = articlePost?.articleCover || post.articleCover || posts.map((p) => p.images[0]).find(Boolean);
       return {
         id,
         url: cleanUrl,
         title: lead.length > 84 ? `${lead.slice(0, 81).trim()}…` : lead,
-        description: post.externalUrl
+        description: isThread
+          ? `${posts.length}-part X thread by ${post.authorName} (@${post.handle})`
+          : post.externalUrl
           ? `X post by @${post.handle} linking to ${new URL(post.externalUrl).hostname.replace(/^www\./, '')}`
           : `X post by ${post.authorName} (@${post.handle})`,
-        sourceLabel: `@${post.handle} · X`,
+        sourceLabel: isThread ? `@${post.handle} · ${posts.length}-part X Thread` : `@${post.handle} · X`,
         materialType: 'X',
         tags: finalTags,
-        coverDataUrl: post.images[0],
+        coverDataUrl: coverUrl,
         coverSeed: Math.floor(Math.random() * 900) + 100,
         note: options.note?.trim() || undefined,
         createdAt: now,

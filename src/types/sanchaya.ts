@@ -132,6 +132,10 @@ export interface SanchayaItem {
   progress: number;
   lastPage?: number;
   totalPages?: number;
+  lastBlockIndex?: number;
+  lastScrollRatio?: number;
+  lastReadAt?: string;
+  readerOverrides?: Partial<ReaderPrefs>;
   bookmarked: boolean;
   lastOpenedAt: string;
   language: string;
@@ -308,6 +312,7 @@ export interface VaultState {
   deletedItemIds?: Record<string, string>;
   deletedBookmarkIds?: Record<string, string>;
   readerPrefs: ReaderPrefs;
+  readerPrefsUpdatedAt?: string;
   mandalaNodes: MandalaNode[];
   manthanCards: ManthanCard[];
   vaultConfig: VaultConfig;
