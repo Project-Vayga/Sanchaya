@@ -805,6 +805,70 @@ function enhanceStructuredBlocks(rawBlocks: ContentBlock[], articleTitle = ''): 
   return out;
 }
 
+/**
+ * Deterministic instant local editorial cleaner ($0, zero network).
+ * Strips common web/newsletter boilerplate, collapses blank fragments, promotes standalone headings & bullets,
+ * and preserves 100% of inline diagrams, tables, and section dividers.
+ */
+export function quickCleanBlocks(blocks: ContentBlock[], articleTitle = ''): ContentBlock[] {
+  const CLUTTER_PATTERNS = [
+    /^(?:subscribe|sign up|sign in|log in|join now|get the app|download app|follow us|share this|share on|copy link|leave a comment|comments?\s*\(\d*\)|read more|related posts?|recommended for you|advertisement|sponsored|cookie policy|accept cookies|manage preferences|terms of service|privacy policy|all rights reserved)[\s.!?:]*$/i,
+    /^(?:like|repost|reply|bookmark|share|views?|quote|quotes?)\s*\d*$/i,
+    /^(?:\d+[KMB]?\s*(?:likes?|reposts?|replies|views?|bookmarks?))$/i,
+    /^©\s*\d{4}\b/i,
+  ];
+
+  const preFiltered: ContentBlock[] = [];
+  for (const b of blocks) {
+    if (b.type === 'img' || b.type === 'table' || b.type === 'hr') {
+      preFiltered.push(b);
+      continue;
+    }
+    const raw = (b.text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!raw) continue;
+    if (CLUTTER_PATTERNS.some((re) => re.test(raw))) continue;
+
+    // Convert markdown-prefixed lines into proper block types cleanly
+    if (b.type === 'p') {
+      if (/^#{1}\s+(.+)/.test(raw)) {
+        preFiltered.push({ type: 'h1', text: raw.replace(/^#\s+/, '').trim() });
+        continue;
+      }
+      if (/^#{2}\s+(.+)/.test(raw)) {
+        preFiltered.push({ type: 'h2', text: raw.replace(/^##\s+/, '').trim() });
+        continue;
+      }
+      if (/^#{3,4}\s+(.+)/.test(raw)) {
+        preFiltered.push({ type: 'h3', text: raw.replace(/^#{3,4}\s+/, '').trim() });
+        continue;
+      }
+      if (/^(?:[-*•–—]\s+)(.+)/.test(raw) && raw.length < 360) {
+        preFiltered.push({ type: 'li', text: raw.replace(/^[-*•–—]\s+/, '').trim() });
+        continue;
+      }
+      if (/^>\s+(.+)/.test(raw)) {
+        preFiltered.push({ type: 'blockquote', text: raw.replace(/^>\s+/, '').trim() });
+        continue;
+      }
+    }
+    preFiltered.push({ ...b, text: raw });
+  }
+
+  // Collapse adjacent duplicate HRs and trim leading/trailing HRs
+  const enhanced = enhanceStructuredBlocks(preFiltered, articleTitle);
+  const finalBlocks: ContentBlock[] = [];
+  for (const b of enhanced) {
+    if (b.type === 'hr') {
+      if (finalBlocks.length === 0 || finalBlocks[finalBlocks.length - 1].type === 'hr') continue;
+    }
+    finalBlocks.push(b);
+  }
+  while (finalBlocks.length > 0 && finalBlocks[finalBlocks.length - 1].type === 'hr') {
+    finalBlocks.pop();
+  }
+  return finalBlocks.length > 0 ? finalBlocks : blocks;
+}
+
 interface RawFxTweetPayload {
   id?: string;
   text?: string;

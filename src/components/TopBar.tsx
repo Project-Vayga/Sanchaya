@@ -7,6 +7,7 @@ interface TopBarProps {
   subtitle?: string;
   showBack?: boolean;
   onBack?: () => void;
+  onOpenAbout?: () => void;
   searchOpen: boolean;
   searchQuery: string;
   searchPlaceholder: string;
@@ -37,6 +38,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   subtitle,
   showBack,
   onBack,
+  onOpenAbout,
   searchOpen,
   searchQuery,
   searchPlaceholder,
@@ -66,14 +68,32 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="topbar">
         <div className="topbar-left">
           {showBack ? (
-            <button className="icon-btn" onClick={onBack} aria-label="Back" title="Back">←</button>
+            <>
+              <button className="icon-btn" onClick={onBack} aria-label="Back" title="Back">←</button>
+              <div className="topbar-title-group">
+                <h1 className="topbar-title">{title}</h1>
+                {subtitle && <span className="topbar-sub">{subtitle}</span>}
+              </div>
+            </>
           ) : (
-            <span className="brand-inline"><BrandMark size={26} /></span>
+            <button
+              type="button"
+              className="brand-home-btn"
+              onClick={onOpenAbout}
+              title="About Sanchaya, User Manual &amp; Tips"
+              aria-label="About Sanchaya"
+            >
+              <span className="brand-inline"><BrandMark size={28} /></span>
+              <div className="topbar-title-group">
+                <h1 className="topbar-title brand-wordmark">{title}</h1>
+                {subtitle && (
+                  <span className="topbar-sub brand-tagline">
+                    {subtitle} <span className="about-info-dot" aria-hidden="true">ⓘ</span>
+                  </span>
+                )}
+              </div>
+            </button>
           )}
-          <div className="topbar-title-group">
-            <h1 className="topbar-title">{title}</h1>
-            {subtitle && <span className="topbar-sub">{subtitle}</span>}
-          </div>
         </div>
 
         <div className="topbar-actions">

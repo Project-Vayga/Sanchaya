@@ -96,7 +96,7 @@ public class MainActivity extends BridgeActivity {
                         | WindowInsetsCompat.Type.displayCutout()
                         | WindowInsetsCompat.Type.captionBar()
                 );
-                int extraTop = bars.top > 0 ? Math.round(4 * getResources().getDisplayMetrics().density) : 0;
+                int extraTop = bars.top > 0 ? Math.round(6 * getResources().getDisplayMetrics().density) : 0;
                 view.setPadding(bars.left, bars.top + extraTop, bars.right, bars.bottom);
                 return WindowInsetsCompat.CONSUMED;
             });

@@ -1806,6 +1806,7 @@
   flex-wrap: nowrap;
   overflow-x: auto;
   max-width: 100%;
+  padding: 6px 4px 2px;
   scrollbar-width: none;
 }
 
@@ -2912,4 +2913,124 @@
 .aa-scope-btn:hover {
   background: rgba(216, 82, 43, 0.35);
   border-color: var(--terracotta);
+}
+
+
+/* === Sanchaya v1.0.8: Brand Home Toggle, Zero-Clip Badges & About/Manual Sheet === */
+.topbar {
+  padding: 10px 14px 10px;
+}
+
+.mini-count {
+  top: -4px;
+  right: -3px;
+}
+
+.brand-home-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 4px 2px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.brand-home-btn:hover {
+  background: rgba(216, 82, 43, 0.06);
+  border-color: rgba(216, 82, 43, 0.18);
+}
+
+.brand-wordmark {
+  letter-spacing: 0.03em;
+  font-size: 22px;
+  line-height: 1.08;
+}
+
+.brand-tagline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.about-info-dot {
+  font-size: 10px;
+  color: var(--terracotta);
+  opacity: 0.85;
+}
+
+.about-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.about-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.about-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.about-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.manual-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.manual-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 13px 15px;
+}
+
+.manual-section h3 {
+  margin: 0 0 8px;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  color: var(--ink);
+}
+
+.manual-section ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.manual-section li strong {
+  color: var(--ink);
 }

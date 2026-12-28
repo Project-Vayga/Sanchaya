@@ -219,12 +219,18 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
   const useLocalProgress = localReadTs >= remoteReadTs;
   const progressWinner = useLocalProgress ? local : remote;
 
-  const mergedOverrides =
-    primary.readerOverrides && Object.keys(primary.readerOverrides).length > 0
-      ? primary.readerOverrides
-      : secondary.readerOverrides && Object.keys(secondary.readerOverrides).length > 0 && !localContentTs && !remoteContentTs
-      ? secondary.readerOverrides
-      : primary.readerOverrides;
+  const localOvTs = local.overridesUpdatedAt || '';
+  const remoteOvTs = remote.overridesUpdatedAt || '';
+  const latestOvTs = newestIso(localOvTs, remoteOvTs);
+  let mergedOverrides: SanchayaItem['readerOverrides'];
+  if (localOvTs || remoteOvTs) {
+    mergedOverrides = localOvTs >= remoteOvTs ? local.readerOverrides : remote.readerOverrides;
+  } else {
+    mergedOverrides =
+      local.readerOverrides && Object.keys(local.readerOverrides).length > 0
+        ? local.readerOverrides
+        : remote.readerOverrides;
+  }
 
   return {
     ...secondary,
@@ -237,6 +243,7 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     contentUpdatedAt: latestContentEdit || undefined,
     updatedAt: latestContentEdit || latestOpened,
     readerOverrides: mergedOverrides,
+    overridesUpdatedAt: latestOvTs || undefined,
     progress: progressWinner.progress,
     lastPage: progressWinner.lastPage,
     lastBlockIndex: progressWinner.lastBlockIndex,

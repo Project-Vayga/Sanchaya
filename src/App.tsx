@@ -71,9 +71,10 @@ import { ExportModal } from './components/ExportModal';
 import { FormatterModal } from './components/FormatterModal';
 import { EditMaterialModal } from './components/EditMaterialModal';
 import { SummaryModal } from './components/SummaryModal';
+import { AboutModal } from './components/AboutModal';
 
 type Screen = 'shelves' | 'folder' | 'bookmarks' | 'reader' | 'mandala';
-type ActiveModal = 'none' | 'import' | 'kosh' | 'vault' | 'export' | 'tags' | 'formatter' | 'edit' | 'summary';
+type ActiveModal = 'none' | 'import' | 'kosh' | 'vault' | 'export' | 'tags' | 'formatter' | 'edit' | 'summary' | 'about';
 
 interface NavSnapshot {
   app: 'sanchaya';
@@ -1159,6 +1160,22 @@ export const App: React.FC = () => {
         />
       )}
 
+      {activeModal === 'about' && (
+        <AboutModal
+          version="1.0.8"
+          postureLabel={posture.postureLabel}
+          itemCount={vault.items.length}
+          bookmarkCount={vault.bookmarks.length}
+          shelfCount={existingShelfNames.length}
+          provider={vault.vaultConfig.provider}
+          googleEmail={googleAuth?.email || vault.vaultConfig.googleEmail}
+          lastSyncedAt={vault.vaultConfig.lastSyncedAt}
+          koshAccessMode={koshSession.accessMode}
+          koshKeyCount={Object.keys(koshSession.keys).length}
+          onClose={stepBack}
+        />
+      )}
+
       {globalToast && <div className="toast-pill">{globalToast}</div>}
     </>
   );
@@ -1183,8 +1200,7 @@ export const App: React.FC = () => {
                   ? {
                       ...it,
                       readerOverrides: { ...(it.readerOverrides || {}), ...patch },
-                      contentUpdatedAt: now,
-                      updatedAt: now,
+                      overridesUpdatedAt: now,
                     }
                   : it
               ),
@@ -1203,7 +1219,7 @@ export const App: React.FC = () => {
               readerPrefsUpdatedAt: now,
               items: prev.items.map((it) =>
                 it.id === activeItem.id
-                  ? { ...it, readerOverrides: undefined, contentUpdatedAt: now, updatedAt: now }
+                  ? { ...it, readerOverrides: undefined, overridesUpdatedAt: now }
                   : it
               ),
             }));
@@ -1214,7 +1230,7 @@ export const App: React.FC = () => {
               ...prev,
               items: prev.items.map((it) =>
                 it.id === activeItem.id
-                  ? { ...it, readerOverrides: undefined, contentUpdatedAt: now, updatedAt: now }
+                  ? { ...it, readerOverrides: undefined, overridesUpdatedAt: now }
                   : it
               ),
             }));
@@ -1453,7 +1469,7 @@ export const App: React.FC = () => {
       <TopBar
         title={
           screen === 'shelves'
-            ? 'LIBRARY'
+            ? 'Sanchaya'
             : screen === 'folder'
             ? shelfDisplayName
             : screen === 'bookmarks'
@@ -1462,7 +1478,7 @@ export const App: React.FC = () => {
         }
         subtitle={
           screen === 'shelves'
-            ? `Sanchaya · ${posture.postureLabel}`
+            ? 'Curate, Contemplate, Create'
             : screen === 'folder'
             ? `${shelfItems.length} material${shelfItems.length === 1 ? '' : 's'}`
             : screen === 'bookmarks'
@@ -1471,6 +1487,7 @@ export const App: React.FC = () => {
         }
         showBack={screen !== 'shelves'}
         onBack={stepBack}
+        onOpenAbout={() => pushSnapshot({ modal: 'about' })}
         searchOpen={searchOpen}
         searchQuery={searchQuery}
         searchPlaceholder={

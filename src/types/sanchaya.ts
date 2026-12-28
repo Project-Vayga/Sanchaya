@@ -136,6 +136,7 @@ export interface SanchayaItem {
   lastScrollRatio?: number;
   lastReadAt?: string;
   readerOverrides?: Partial<ReaderPrefs>;
+  overridesUpdatedAt?: string;
   bookmarked: boolean;
   lastOpenedAt: string;
   language: string;

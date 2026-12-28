@@ -345,34 +345,111 @@ export async function koshCleanFormatBlocks(
   prefs: KoshPrefs,
   session: KoshRuntimeSession
 ): Promise<{ blocks: ContentBlock[]; description?: string }> {
-  const textPayload = blocks
-    .filter((b) => b.type !== 'img' && b.text)
-    .map((b) => `[${b.type}] ${b.text}`)
-    .join('\n')
-    .slice(0, 12000);
+  // Preserve every diagram & table in exact position via indexed placeholders
+  const imgMap = new Map<string, ContentBlock>();
+  const tableMap = new Map<string, ContentBlock>();
+  let imgSeq = 0;
+  let tableSeq = 0;
+
+  const serializedLines: string[] = [];
+  for (const b of blocks) {
+    if (b.type === 'img' && (b.cachedSrc || b.src)) {
+      const token = `IMG_${imgSeq++}`;
+      imgMap.set(token, b);
+      serializedLines.push(`[${token}] ${b.caption || b.alt || 'Diagram'}`);
+    } else if (b.type === 'table' && b.headers) {
+      const token = `TABLE_${tableSeq++}`;
+      tableMap.set(token, b);
+      serializedLines.push(`[${token}] ${b.headers.join(' | ')}`);
+    } else if (b.type === 'hr') {
+      serializedLines.push('[hr]');
+    } else if (b.text && b.text.trim()) {
+      serializedLines.push(`[${b.type}] ${b.text.trim()}`);
+    }
+  }
+
+  const textPayload = serializedLines.join('\n').slice(0, 20000);
 
   const sys =
-    'You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs WITHOUT summarizing or deleting the author’s actual substance. Return ONLY JSON: {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li", "text": "..."}]}.';
+    'You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs/lists WITHOUT summarizing or deleting the author’s substance. Keep every [IMG_n] and [TABLE_n] placeholder token in its natural position as {"type":"p","text":"[IMG_n]"} or {"type":"p","text":"[TABLE_n]"}. Return ONLY valid JSON (no markdown fences): {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.';
   const user = `Title: ${title}\n\nRaw Clipped Blocks:\n${textPayload}`;
 
-  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 2600);
-  const match = raw.match(/\{[\s\S]*\}/);
-  if (!match) throw new Error('Formatter did not return structured JSON blocks.');
-  const parsed = JSON.parse(match[0]) as { blocks?: ContentBlock[]; description?: string };
-  if (!Array.isArray(parsed.blocks) || parsed.blocks.length === 0) {
-    throw new Error('Formatter returned empty block list.');
+  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 6400);
+  const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+  let parsed: { blocks?: ContentBlock[]; description?: string } | null = null;
+  const fullMatch = stripped.match(/\{[\s\S]*\}/);
+  if (fullMatch) {
+    try {
+      parsed = JSON.parse(fullMatch[0]) as { blocks?: ContentBlock[]; description?: string };
+    } catch {
+      parsed = null;
+    }
   }
 
-  const origImages = blocks.filter((b) => b.type === 'img' && b.src);
-  const origTables = blocks.filter((b) => b.type === 'table' && b.headers);
-  const cleaned = parsed.blocks.filter((b) => b && b.type && (b.text || b.src));
-  if (origImages.length > 0 && !cleaned.some((b) => b.type === 'img')) {
-    cleaned.splice(Math.min(1, cleaned.length), 0, origImages[0]);
+  // Resilient salvage if a model hit its output token limit mid-array
+  if (!parsed || !Array.isArray(parsed.blocks) || parsed.blocks.length === 0) {
+    const salvaged: ContentBlock[] = [];
+    const blkRe = /\{\s*"type"\s*:\s*"(h1|h2|h3|p|blockquote|li|hr)"(?:\s*,\s*"text"\s*:\s*"((?:\\.|[^"\\])*)")?\s*\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = blkRe.exec(stripped)) !== null) {
+      const bType = m[1] as ContentBlock['type'];
+      const bText = m[2] ? m[2].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\') : undefined;
+      salvaged.push(bType === 'hr' ? { type: 'hr' } : { type: bType, text: bText });
+    }
+    const descM = stripped.match(/"description"\s*:\s*"((?:\\.|[^"\\])*)"/);
+    if (salvaged.length > 0) {
+      parsed = {
+        description: descM ? descM[1].replace(/\\"/g, '"') : undefined,
+        blocks: salvaged,
+      };
+    }
   }
-  if (origTables.length > 0 && !cleaned.some((b) => b.type === 'table')) {
-    cleaned.push(...origTables);
+
+  if (!parsed || !Array.isArray(parsed.blocks) || parsed.blocks.length === 0) {
+    throw new Error('AI model did not return valid formatted blocks. Try ✦ Quick Format ($0) or switch your Formatting model in Yantra Kosh.');
   }
-  return { blocks: cleaned, description: parsed.description?.trim() };
+
+  const usedImgs = new Set<string>();
+  const usedTables = new Set<string>();
+  const validTypes = new Set<ContentBlock['type']>(['h1', 'h2', 'h3', 'p', 'blockquote', 'li', 'hr']);
+
+  const restored: ContentBlock[] = [];
+  for (const b of parsed.blocks) {
+    if (!b) continue;
+    const rawTxt = (b.text || '').trim();
+    const imgTok = rawTxt.match(/^\[(IMG_\d+)\]$/);
+    if (imgTok && imgMap.has(imgTok[1])) {
+      usedImgs.add(imgTok[1]);
+      restored.push(imgMap.get(imgTok[1])!);
+      continue;
+    }
+    const tblTok = rawTxt.match(/^\[(TABLE_\d+)\]$/);
+    if (tblTok && tableMap.has(tblTok[1])) {
+      usedTables.add(tblTok[1]);
+      restored.push(tableMap.get(tblTok[1])!);
+      continue;
+    }
+    if (b.type === 'hr' || rawTxt === '[hr]') {
+      restored.push({ type: 'hr' });
+      continue;
+    }
+    if (!rawTxt) continue;
+    const safeType: ContentBlock['type'] = validTypes.has(b.type) ? b.type : 'p';
+    restored.push({ type: safeType, text: rawTxt });
+  }
+
+  // Re-attach any original images or tables the model omitted so ZERO visual assets are ever lost
+  const missingImgs = Array.from(imgMap.entries()).filter(([k]) => !usedImgs.has(k)).map(([, v]) => v);
+  if (missingImgs.length > 0) {
+    restored.splice(Math.min(1, restored.length), 0, ...missingImgs);
+  }
+  const missingTables = Array.from(tableMap.entries()).filter(([k]) => !usedTables.has(k)).map(([, v]) => v);
+  if (missingTables.length > 0) {
+    restored.push(...missingTables);
+  }
+
+  return { blocks: restored, description: parsed.description?.trim() };
 }
 
 /**

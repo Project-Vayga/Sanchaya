@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import type { ContentBlock, KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
 import { koshCleanFormatBlocks } from '../lib/koshRouter';
-import { cacheClippedImagesOffline, reclipArticleBlocks } from '../lib/importer';
+import { cacheClippedImagesOffline, quickCleanBlocks, reclipArticleBlocks } from '../lib/importer';
 
 interface FormatterModalProps {
   item: SanchayaItem;
@@ -111,6 +111,14 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
     setBusy(false);
   };
 
+  const handleQuickLocalFormat = () => {
+    const cleaned = quickCleanBlocks(blocks, title);
+    setBlocks(cleaned);
+    setDirty(true);
+    setFormattedReady(true);
+    setStatus(`Instant format applied (${cleaned.length} clean blocks, all diagrams & tables kept). Tap ✓ Save Format & Sync above.`);
+  };
+
   const handleKoshCleanFormat = async () => {
     setBusy(true);
     setStatus('Formatting via Yantra Kosh (stripping clutter & structuring headings)…');
@@ -170,6 +178,16 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
                 </button>
               )
             )}
+
+            <button
+              type="button"
+              className="pill"
+              onClick={handleQuickLocalFormat}
+              disabled={busy}
+              title="Instant offline clutter removal & heading/bullet formatting ($0)"
+            >
+              ✦ Quick Format ($0)
+            </button>
 
             {item.sourceUrl && (
               <button type="button" className="pill" onClick={handleReclipStructure} disabled={busy}>
