@@ -36,7 +36,13 @@ jobs:
             echo "::error::Starter archive '$ZIP_FILE' not found in repository root."
             exit 1
           fi
-
+          
+      - name: Unpack starter files into repository
+        run: |
+          rm -rf src
+          unzip -o "${{ steps.resolve.outputs.zip_file }}" -d . -x ".github/workflows/*" "__MACOSX/*" "*.DS_Store"
+          ls -la
+          
       - name: Unpack starter files into repository
         run: |
           unzip -o "${{ steps.resolve.outputs.zip_file }}" -d . -x ".github/workflows/*" "__MACOSX/*" "*.DS_Store"
