@@ -12,7 +12,7 @@ const config = {
   },
   plugins: {
     CapacitorHttp: {
-      enabled: true,
+      enabled: false,
     },
   },
   ios: {

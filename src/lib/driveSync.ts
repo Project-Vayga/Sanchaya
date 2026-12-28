@@ -73,49 +73,89 @@ async function findFileInFolder(
   return data.files?.[0] || null;
 }
 
-export async function uploadDriveBlobMultipart(params: {
+async function createEmptyDriveFile(
+  accessToken: string,
+  folderId: string,
+  fileName: string,
+  mimeType: string
+): Promise<string> {
+  const res = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+    },
+    body: JSON.stringify({
+      name: fileName,
+      mimeType,
+      parents: [folderId],
+    }),
+  });
+  if (res.status === 401) throw new Error('AUTH_EXPIRED');
+  const raw = await res.text().catch(() => '');
+  let parsed: { id?: string; error?: { message?: string } } = {};
+  try { parsed = JSON.parse(raw); } catch {}
+  if (!res.ok || !parsed.id) {
+    throw new Error(parsed.error?.message || `Drive file create failed for ${fileName} (HTTP ${res.status}).`);
+  }
+  return parsed.id;
+}
+
+/**
+ * Clean 2-step Drive API v3 `uploadType=media` upload (works reliably in Chrome, Safari & Android WebView
+ * without multipart boundary or Blob serialization issues).
+ */
+export async function uploadDriveMedia(params: {
   accessToken: string;
   fileId?: string;
   folderId: string;
   fileName: string;
-  blob: Blob;
+  body: string | Blob;
   mimeType: string;
 }): Promise<string> {
-  const boundary = `sanchaya_sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const metadata = params.fileId
-    ? { name: params.fileName, mimeType: params.mimeType }
-    : { name: params.fileName, mimeType: params.mimeType, parents: [params.folderId] };
+  const uploadToId = async (targetId: string) => {
+    const res = await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(targetId)}?uploadType=media&fields=id`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          'Content-Type': params.mimeType,
+        },
+        body: params.body,
+      }
+    );
+    if (res.status === 401) throw new Error('AUTH_EXPIRED');
+    const raw = await res.text().catch(() => '');
+    let parsed: { id?: string; error?: { message?: string } } = {};
+    try { parsed = JSON.parse(raw); } catch {}
+    return { ok: res.ok, status: res.status, id: parsed.id, errMsg: parsed.error?.message || raw.slice(0, 140) };
+  };
 
-  const headerPart =
-    `--${boundary}\r\n` +
-    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-    `${JSON.stringify(metadata)}\r\n` +
-    `--${boundary}\r\n` +
-    `Content-Type: ${params.mimeType}\r\n\r\n`;
-  const footerPart = `\r\n--${boundary}--`;
+  if (params.fileId) {
+    const firstTry = await uploadToId(params.fileId);
+    if (firstTry.ok && firstTry.id) return firstTry.id;
+    // If existing file isn't writable under drive.file (403/404), create a fresh writable copy in the folder
+    if (firstTry.status !== 403 && firstTry.status !== 404) {
+      throw new Error(firstTry.errMsg || `Drive upload failed for ${params.fileName} (HTTP ${firstTry.status}).`);
+    }
+  }
 
-  const multipartBody = new Blob([headerPart, params.blob, footerPart], {
-    type: `multipart/related; boundary=${boundary}`,
-  });
+  const newId = await createEmptyDriveFile(params.accessToken, params.folderId, params.fileName, params.mimeType);
+  const secondTry = await uploadToId(newId);
+  if (!secondTry.ok || !secondTry.id) {
+    throw new Error(secondTry.errMsg || `Drive upload failed for ${params.fileName} (HTTP ${secondTry.status}).`);
+  }
+  return secondTry.id;
+}
 
-  const url = params.fileId
-    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(params.fileId)}?uploadType=multipart&fields=id`
-    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id';
-
-  const res = await fetch(url, {
-    method: params.fileId ? 'PATCH' : 'POST',
-    headers: {
-      Authorization: `Bearer ${params.accessToken}`,
-      'Content-Type': `multipart/related; boundary=${boundary}`,
-    },
-    body: multipartBody,
+export async function downloadDriveFileText(accessToken: string, fileId: string): Promise<string> {
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (res.status === 401) throw new Error('AUTH_EXPIRED');
-  const data = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
-  if (!res.ok || !data.id) {
-    throw new Error(data.error?.message || `Drive upload failed for ${params.fileName} (HTTP ${res.status}).`);
-  }
-  return data.id;
+  if (!res.ok) throw new Error(`Could not download library from Google Drive (HTTP ${res.status}).`);
+  return await res.text();
 }
 
 export async function downloadDriveFileBlob(accessToken: string, fileId: string): Promise<Blob> {
@@ -339,8 +379,7 @@ export async function syncVaultWithGoogleDrive(params: {
 
   if (libraryFileId) {
     try {
-      const blob = await downloadDriveFileBlob(accessToken, libraryFileId);
-      const txt = await blob.text();
+      const txt = await downloadDriveFileText(accessToken, libraryFileId);
       remoteVault = JSON.parse(txt) as Partial<VaultState>;
     } catch (err) {
       if (err instanceof Error && err.message === 'AUTH_EXPIRED') throw err;
@@ -348,8 +387,8 @@ export async function syncVaultWithGoogleDrive(params: {
       const refound = await findFileInFolder(accessToken, folderId, LIBRARY_FILENAME);
       if (refound?.id) {
         libraryFileId = refound.id;
-        const blob = await downloadDriveFileBlob(accessToken, libraryFileId);
-        remoteVault = JSON.parse(await blob.text()) as Partial<VaultState>;
+        const txt = await downloadDriveFileText(accessToken, libraryFileId);
+        remoteVault = JSON.parse(txt) as Partial<VaultState>;
       } else {
         libraryFileId = undefined;
       }
@@ -371,11 +410,11 @@ export async function syncVaultWithGoogleDrive(params: {
         const existingRemote = await findFileInFolder(accessToken, filesFolderId, driveName);
         const uploadedId =
           existingRemote?.id ||
-          (await uploadDriveBlobMultipart({
+          (await uploadDriveMedia({
             accessToken,
             folderId: filesFolderId,
             fileName: driveName,
-            blob: binBlob,
+            body: binBlob,
             mimeType: binBlob.type || it.mimeType || 'application/octet-stream',
           }));
         uploadedBlobs++;
@@ -428,14 +467,13 @@ export async function syncVaultWithGoogleDrive(params: {
     manthanCards: finalVault.manthanCards,
   };
 
-  const jsonBlob = new Blob([JSON.stringify(cloudPayload)], { type: 'application/json' });
-  const savedLibraryFileId = await uploadDriveBlobMultipart({
+  const savedLibraryFileId = await uploadDriveMedia({
     accessToken,
     fileId: libraryFileId,
     folderId,
     fileName: LIBRARY_FILENAME,
-    blob: jsonBlob,
-    mimeType: 'application/json',
+    body: JSON.stringify(cloudPayload),
+    mimeType: 'application/json; charset=UTF-8',
   });
 
   finalVault.vaultConfig.driveLibraryFileId = savedLibraryFileId;
