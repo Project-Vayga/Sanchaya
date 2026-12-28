@@ -617,11 +617,61 @@ interface ExtractedXPost {
   handle: string;
   text: string;
   articleTitle?: string;
+  articleCover?: string;
+  articleBlocks?: ContentBlock[];
   articleBody?: string;
   externalUrl?: string;
   images: string[];
   quoteText?: string;
   quoteAuthor?: string;
+}
+
+function normalizeTitleCompare(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function enhanceStructuredBlocks(rawBlocks: ContentBlock[], articleTitle = ''): ContentBlock[] {
+  const normTitle = normalizeTitleCompare(articleTitle);
+  const out: ContentBlock[] = [];
+  const hasExplicitHeadings = rawBlocks.some((b) => b.type === 'h1' || b.type === 'h2' || b.type === 'h3');
+
+  for (let i = 0; i < rawBlocks.length; i++) {
+    const blk = rawBlocks[i];
+    if (blk.type === 'img' || blk.type === 'hr') {
+      out.push(blk);
+      continue;
+    }
+    const text = (blk.text || '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+
+    // Strip redundant first block if it just duplicates the article title
+    if (out.length === 0 && normTitle.length > 8 && normalizeTitleCompare(text) === normTitle) {
+      continue;
+    }
+
+    // If source had no explicit heading markup (plain X post / prose), promote crisp standalone section headers
+    if (!hasExplicitHeadings && blk.type === 'p' && out.length > 0) {
+      const next = rawBlocks[i + 1];
+      const nextIsBody = next && next.type === 'p' && (next.text || '').trim().length > 55;
+      const isNumberedHeading = /^(?:\d+[.)]|Step\s+\d+|Part\s+\d+|Phase\s+\d+|Chapter\s+\d+)\s+[A-Z]/i.test(text) && text.length <= 84;
+      const isShortSectionTitle =
+        text.length >= 6 &&
+        text.length <= 68 &&
+        !/[.!?,;]$/.test(text) &&
+        text.split(' ').length <= 10 &&
+        /^[A-Z0-9"“]/.test(text) &&
+        nextIsBody;
+
+      if (isNumberedHeading || isShortSectionTitle) {
+        out.push({ type: 'h2', text });
+        continue;
+      }
+    }
+
+    out.push({ ...blk, text });
+  }
+
+  return out;
 }
 
 async function fetchXPostMetadata(handle: string, statusId: string): Promise<ExtractedXPost> {
@@ -634,7 +684,17 @@ async function fetchXPostMetadata(handle: string, statusId: string): Promise<Ext
           author?: { name?: string; screen_name?: string };
           media?: { photos?: Array<{ url?: string }> };
           quote?: { text?: string; author?: { name?: string; screen_name?: string } };
-          article?: { title?: string; preview_text?: string; content?: { blocks?: Array<{ text?: string }> } };
+          article?: {
+            title?: string;
+            preview_text?: string;
+            cover_media?: { media_info?: { original_img_url?: string } };
+            content?: {
+              blocks?: Array<{
+                type?: string;
+                text?: string;
+              }>;
+            };
+          };
           raw_text?: { facets?: Array<{ replacement?: string; original?: string }> };
         };
       };
@@ -654,18 +714,39 @@ async function fetchXPostMetadata(handle: string, statusId: string): Promise<Ext
           externalUrl = urlMatches.find((u) => !/(?:x\.com|twitter\.com|t\.co)/i.test(u));
         }
 
+        // Preserve native Draft.js block types (header-one, header-two, header-three, blockquote, lists)
+        let articleBlocks: ContentBlock[] | undefined;
         let articleBody = '';
         if (tw.article?.content?.blocks && Array.isArray(tw.article.content.blocks)) {
-          articleBody = tw.article.content.blocks.map((b) => b.text || '').filter(Boolean).join('\n\n');
+          const mapped: ContentBlock[] = [];
+          for (const b of tw.article.content.blocks) {
+            const txt = (b.text || '').replace(/\s+/g, ' ').trim();
+            if (!txt) continue;
+            const t = (b.type || 'unstyled').toLowerCase();
+            if (t === 'header-one') mapped.push({ type: 'h1', text: txt });
+            else if (t === 'header-two') mapped.push({ type: 'h2', text: txt });
+            else if (t === 'header-three' || t === 'header-four') mapped.push({ type: 'h3', text: txt });
+            else if (t === 'blockquote') mapped.push({ type: 'blockquote', text: txt });
+            else if (t === 'unordered-list-item' || t === 'ordered-list-item') mapped.push({ type: 'li', text: txt });
+            else if (t !== 'atomic') mapped.push({ type: 'p', text: txt });
+          }
+          if (mapped.length > 0) {
+            articleBlocks = enhanceStructuredBlocks(mapped, tw.article.title || '');
+            articleBody = mapped.map((b) => b.text || '').join('\n\n');
+          }
         } else if (tw.article?.preview_text) {
           articleBody = tw.article.preview_text;
         }
+
+        const articleCover = tw.article?.cover_media?.media_info?.original_img_url || undefined;
 
         return {
           authorName: tw.author?.name || `@${handle}`,
           handle: tw.author?.screen_name || handle,
           text: (tw.text || '').trim(),
           articleTitle: tw.article?.title?.trim(),
+          articleCover,
+          articleBlocks,
           articleBody: articleBody.trim() || undefined,
           externalUrl,
           images,
@@ -726,7 +807,8 @@ async function fetchJinaArticle(
   if (mdIdx !== -1) bodyMd = rawMd.slice(mdIdx + 'Markdown Content:'.length).trim();
 
   const { blocks, leadImage } = markdownToBlocks(bodyMd);
-  const safeBlocks = blocks.length > 0 ? blocks : [{ type: 'p' as const, text: bodyMd.slice(0, 4000) }];
+  const enhanced = enhanceStructuredBlocks(blocks, title);
+  const safeBlocks = enhanced.length > 0 ? enhanced : [{ type: 'p' as const, text: bodyMd.slice(0, 4000) }];
   return { title, blocks: safeBlocks, leadImage, rawLength: new TextEncoder().encode(bodyMd).byteLength };
 }
 
@@ -804,19 +886,26 @@ export async function clipWebOrYouTubeUrl(
       }
     }
 
-    const blocks: ContentBlock[] = [];
-    if (post.articleBody) blocks.push(...markdownToBlocks(post.articleBody).blocks);
-    else if (post.text) blocks.push(...markdownToBlocks(post.text).blocks);
-    post.images.forEach((imgUrl) => blocks.push({ type: 'img', src: imgUrl, alt: `Image by @${post.handle}` }));
+    const cleanLead = (post.articleTitle || post.text.split(/\n/)[0] || `Post by @${post.handle}`).replace(/https?:\/\/\S+/g, '').trim();
+    const title = cleanLead.length > 86 ? `${cleanLead.slice(0, 83).trim()}…` : cleanLead;
+
+    const rawBlocks: ContentBlock[] = [];
+    if (post.articleBlocks && post.articleBlocks.length > 0) {
+      rawBlocks.push(...post.articleBlocks);
+    } else if (post.articleBody) {
+      rawBlocks.push(...markdownToBlocks(post.articleBody).blocks);
+    } else if (post.text) {
+      rawBlocks.push(...markdownToBlocks(post.text).blocks);
+    }
+    post.images.forEach((imgUrl) => rawBlocks.push({ type: 'img', src: imgUrl, alt: `Image by @${post.handle}` }));
     if (post.quoteText) {
-      blocks.push({
+      rawBlocks.push({
         type: 'blockquote',
         text: `${post.quoteAuthor ? `${post.quoteAuthor}: ` : ''}${post.quoteText}`,
       });
     }
-    const safeBlocks = blocks.length > 0 ? blocks : [{ type: 'p' as const, text: post.text || 'X post saved to Sanchaya.' }];
-    const cleanLead = (post.articleTitle || post.text || `Post by @${post.handle}`).replace(/https?:\/\/\S+/g, '').trim();
-    const title = cleanLead.length > 82 ? `${cleanLead.slice(0, 79).trim()}…` : cleanLead;
+    const structured = enhanceStructuredBlocks(rawBlocks, title);
+    const safeBlocks = structured.length > 0 ? structured : [{ type: 'p' as const, text: post.text || 'X post saved to Sanchaya.' }];
 
     const item: SanchayaItem = {
       id,
@@ -835,10 +924,10 @@ export async function clipWebOrYouTubeUrl(
       lastOpenedAt: now,
       language: 'en',
       coverSeed: Math.floor(Math.random() * 900) + 100,
-      coverDataUrl: post.images[0],
-      nativeCoverDataUrl: post.images[0],
-      activeCoverMode: post.images[0] ? 'native' : 'procedural',
-      coverSource: post.images[0] ? 'native' : 'procedural',
+      coverDataUrl: post.articleCover || post.images[0],
+      nativeCoverDataUrl: post.articleCover || post.images[0],
+      activeCoverMode: (post.articleCover || post.images[0]) ? 'native' : 'procedural',
+      coverSource: (post.articleCover || post.images[0]) ? 'native' : 'procedural',
       notes: [],
       sourceUrl: cleanUrl,
       paragraphs: blocksToParagraphs(safeBlocks),
@@ -1185,4 +1274,17 @@ export async function importLocalFile(
   };
 
   return { item, rawBlob: storeBlob ? file : undefined };
+}
+
+
+export async function reclipArticleBlocks(
+  sourceUrl: string,
+  jinaApiKey?: string
+): Promise<{ title?: string; description?: string; blocks: ContentBlock[] }> {
+  const res = await clipWebOrYouTubeUrl(sourceUrl, { tags: [], shelfId: 'all', jinaApiKey });
+  return {
+    title: res.item.title,
+    description: res.item.description,
+    blocks: res.item.blocks || res.item.paragraphs.map((text) => ({ type: 'p', text })),
+  };
 }

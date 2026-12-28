@@ -3,7 +3,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { SanchayaItem } from '../types/sanchaya';
 import { loadFileBlob } from './storage';
 
-export type ExportFormat = 'pdf' | 'epub' | 'docx';
+export type ExportFormat = 'pdf' | 'epub' | 'docx' | 'mandala';
 
 export interface CompileExportOptions {
   format: ExportFormat;
@@ -176,7 +176,37 @@ async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
           const srcPdf = await PDFDocument.load(await blob.arrayBuffer(), { ignoreEncryption: true });
           const copied = await pdfDoc.copyPages(srcPdf, srcPdf.getPageIndices());
           copied.forEach((p) => pdfDoc.addPage(p));
-          if (opts.includeHighlights && item.highlights.length > 0) {
+          if (opts.includeHighlights && (item.sketchNotes || []).length > 0) {
+      for (const sk of item.sketchNotes || []) {
+        if (!sk.dataUrl.startsWith('data:image/')) continue;
+        try {
+          const skPage = pdfDoc.addPage([pageW, pageH]);
+          skPage.drawText(sanitizeWinAnsi(`HANDWRITTEN SKETCH -- ${item.title}${sk.pageNumber ? ` (Page ${sk.pageNumber})` : ''}`), {
+            x: margin,
+            y: pageH - 64,
+            size: 9.5,
+            font: mono,
+            color: terracotta,
+          });
+          const b64 = sk.dataUrl.split(',')[1];
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+          const emb = sk.dataUrl.includes('image/png') ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+          const maxW = pageW - margin * 2;
+          const maxH = pageH - 160;
+          const sc = Math.min(maxW / emb.width, maxH / emb.height, 1);
+          skPage.drawImage(emb, {
+            x: margin,
+            y: pageH - 96 - emb.height * sc,
+            width: emb.width * sc,
+            height: emb.height * sc,
+          });
+        } catch {
+          // Skip unembeddable sketch gracefully
+        }
+      }
+    }
+
+    if (opts.includeHighlights && item.highlights.length > 0) {
             const notePage = pdfDoc.addPage([pageW, pageH]);
             notePage.drawText(sanitizeWinAnsi(`HIGHLIGHTS & NOTES -- ${item.title}`), {
               x: margin,
@@ -506,8 +536,96 @@ async function exportAsDocx(opts: CompileExportOptions): Promise<void> {
   triggerBlobDownload(blob, `${slugify(opts.coverTitle)}.docx`);
 }
 
+
+async function exportAsMandalaJson(opts: CompileExportOptions): Promise<void> {
+  const rootId = `mandala-root-${Date.now()}`;
+  const nodes: Array<{
+    id: string;
+    parentId: string | null;
+    label: string;
+    kind: 'root' | 'material' | 'quote' | 'note' | 'sketch';
+    materialType?: string;
+    sourceUrl?: string;
+    note?: string;
+    pageNumber?: number;
+    sketchDataUrl?: string;
+    tags?: string[];
+  }> = [
+    {
+      id: rootId,
+      parentId: null,
+      label: opts.coverTitle || 'Sanchaya Study Export',
+      kind: 'root',
+      note: opts.coverSubtitle || undefined,
+    },
+  ];
+
+  opts.items.forEach((item) => {
+    const matNodeId = `mat-${item.id}`;
+    nodes.push({
+      id: matNodeId,
+      parentId: rootId,
+      label: item.title,
+      kind: 'material',
+      materialType: item.materialType,
+      sourceUrl: item.sourceUrl,
+      note: item.description,
+      tags: item.tags,
+    });
+
+    if (opts.includeHighlights) {
+      item.highlights.forEach((h) => {
+        nodes.push({
+          id: h.id,
+          parentId: matNodeId,
+          label: h.quote.slice(0, 140),
+          kind: 'quote',
+          note: h.note,
+          pageNumber: h.pageNumber,
+        });
+      });
+
+      (item.notes || []).forEach((n) => {
+        nodes.push({
+          id: n.id,
+          parentId: matNodeId,
+          label: n.text.slice(0, 140),
+          kind: 'note',
+          note: n.text,
+          pageNumber: n.pageNumber,
+        });
+      });
+
+      (item.sketchNotes || []).forEach((sk) => {
+        nodes.push({
+          id: sk.id,
+          parentId: matNodeId,
+          label: sk.title || (sk.pageNumber ? `Handwritten Note (Page ${sk.pageNumber})` : 'Handwritten Sketch'),
+          kind: 'sketch',
+          pageNumber: sk.pageNumber,
+          sketchDataUrl: sk.dataUrl,
+        });
+      });
+    }
+  });
+
+  const payload = {
+    format: 'sutra-mandala-handoff',
+    version: '1.0',
+    exportedAt: new Date().toISOString(),
+    sourceApp: 'Sanchaya (VAYGA-006)',
+    title: opts.coverTitle || 'Sanchaya Study Export',
+    author: opts.coverAuthor || 'Sanchaya Studio',
+    nodes,
+  };
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  triggerBlobDownload(blob, `${slugify(opts.coverTitle)}.mandala.json`);
+}
+
 export async function compileAndExportMaterials(opts: CompileExportOptions): Promise<void> {
   if (opts.items.length === 0) throw new Error('Select at least one material to export.');
+  if (opts.format === 'mandala') return exportAsMandalaJson(opts);
   if (opts.format === 'pdf') return exportAsPdf(opts);
   if (opts.format === 'epub') return exportAsEpub(opts);
   return exportAsDocx(opts);

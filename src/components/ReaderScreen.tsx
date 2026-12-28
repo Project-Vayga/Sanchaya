@@ -3,7 +3,9 @@ import * as pdfjsLib from 'pdfjs-dist';
 import type {
   FontFamilyKey,
   HighlightColor,
+  HighlightItem,
   HighlightRect,
+  HighlightStyle,
   KoshCatalog,
   KoshPrefs,
   KoshRuntimeSession,
@@ -20,6 +22,7 @@ import { loadFileBlob } from '../lib/storage';
 import { koshLookupTerm, koshTranslatePassage } from '../lib/koshRouter';
 import { extractYouTubeVideoId } from '../lib/importer';
 import { PdfPageCanvas, type PdfDocHandle } from './PdfPageCanvas';
+import { SketchpadCanvas } from './SketchpadCanvas';
 
 interface ReaderScreenProps {
   item: SanchayaItem;
@@ -32,14 +35,28 @@ interface ReaderScreenProps {
   onUpdateProgress: (page: number, totalPages: number) => void;
   onBack: () => void;
   onToggleBookmark: () => void;
-  onAddHighlight: (paragraphIndex: number, quote: string, color: HighlightColor, note?: string, pageNumber?: number, rects?: HighlightRect[]) => void;
+  onAddHighlight: (
+    paragraphIndex: number,
+    quote: string,
+    color: HighlightColor,
+    style: HighlightStyle,
+    note?: string,
+    pageNumber?: number,
+    rects?: HighlightRect[]
+  ) => string;
+  onUpdateHighlight: (
+    highlightId: string,
+    patch: { color?: HighlightColor; style?: HighlightStyle; note?: string }
+  ) => void;
+  onDeleteHighlight: (highlightId: string) => void;
   onAddNote: (text: string, pageNumber?: number) => void;
   onDeleteNote: (noteId: string) => void;
+  onAddSketchNote: (dataUrl: string, pageNumber?: number, title?: string) => void;
+  onDeleteSketchNote: (sketchNoteId: string) => void;
   onAddSketchStroke: (stroke: SketchStroke) => void;
   onUndoSketch: (pageNumber?: number) => void;
   onEraseSketch: (strokeId: string) => void;
   onClearSketches: (pageNumber?: number) => void;
-  onGraftToMandala: (quote: string) => void;
   onUpdateTags: (tags: string[]) => void;
   onAutoTag: () => Promise<void>;
   onGenerateSvgCover: () => Promise<void>;
@@ -50,18 +67,89 @@ interface ReaderScreenProps {
   onOpenKosh: () => void;
 }
 
-const HL_COLORS: Array<{ key: HighlightColor; hex: string }> = [
-  { key: 'amber', hex: '#E8B84B' },
-  { key: 'sage', hex: '#88A47C' },
-  { key: 'indigo', hex: '#6C84B8' },
-  { key: 'terracotta', hex: '#D8522B' },
+const HL_COLORS: Array<{ key: HighlightColor; hex: string; label: string }> = [
+  { key: 'amber', hex: '#E8B84B', label: 'Amber' },
+  { key: 'sage', hex: '#7DA070', label: 'Sage' },
+  { key: 'indigo', hex: '#637EB8', label: 'Indigo' },
+  { key: 'terracotta', hex: '#D8522B', label: 'Terracotta' },
+];
+
+const SERIF_FONTS: Array<{ key: FontFamilyKey; short: string }> = [
+  { key: 'EB Garamond', short: 'Garamond' },
+  { key: 'Literata', short: 'Literata' },
+  { key: 'Source Serif 4', short: 'Source Serif' },
+  { key: 'Lora', short: 'Lora' },
+  { key: 'Crimson Pro', short: 'Crimson' },
+  { key: 'Merriweather', short: 'Merri' },
+];
+
+const SANS_FONTS: Array<{ key: FontFamilyKey; short: string }> = [
+  { key: 'Inter', short: 'Inter' },
+  { key: 'IBM Plex Sans', short: 'IBM Plex' },
+  { key: 'DM Sans', short: 'DM Sans' },
+  { key: 'Lexend', short: 'Lexend' },
 ];
 
 interface CurlState {
   active: boolean;
   dir: 'next' | 'prev';
-  progress: number; // 0 (flat) -> 1 (fully turned)
+  progress: number;
   animating: boolean;
+}
+
+/** Renders exact inline <mark> highlights & underlines inside a reflowed paragraph (never colors the whole block!) */
+function renderInlineHighlights(
+  text: string,
+  highlights: HighlightItem[],
+  onTapHighlight: (h: HighlightItem) => void
+): React.ReactNode {
+  if (!text || highlights.length === 0) return text;
+  const lower = text.toLowerCase();
+
+  const matches: Array<{ start: number; end: number; hl: HighlightItem }> = [];
+  for (const hl of highlights) {
+    const needle = hl.quote.trim().toLowerCase();
+    if (needle.length < 2) continue;
+    const idx = lower.indexOf(needle);
+    if (idx !== -1) {
+      matches.push({ start: idx, end: idx + needle.length, hl });
+    }
+  }
+  if (matches.length === 0) return text;
+
+  matches.sort((a, b) => a.start - b.start || b.end - a.end);
+  const nonOverlapping: typeof matches = [];
+  let cursor = 0;
+  for (const m of matches) {
+    if (m.start >= cursor) {
+      nonOverlapping.push(m);
+      cursor = m.end;
+    }
+  }
+
+  const out: React.ReactNode[] = [];
+  let pos = 0;
+  nonOverlapping.forEach((m, i) => {
+    if (m.start > pos) out.push(text.slice(pos, m.start));
+    const st = m.hl.style === 'underline' ? 'style-underline' : 'style-highlight';
+    out.push(
+      <mark
+        key={`${m.hl.id}-${i}`}
+        className={`inline-hl hl-${m.hl.color} ${st}`}
+        onClick={(e) => {
+          const sel = window.getSelection()?.toString().trim();
+          if (sel && sel.length > 1) return;
+          e.stopPropagation();
+          onTapHighlight(m.hl);
+        }}
+      >
+        {text.slice(m.start, m.end)}
+      </mark>
+    );
+    pos = m.end;
+  });
+  if (pos < text.length) out.push(text.slice(pos));
+  return out;
 }
 
 export const ReaderScreen: React.FC<ReaderScreenProps> = ({
@@ -76,13 +164,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onBack,
   onToggleBookmark,
   onAddHighlight,
+  onUpdateHighlight,
+  onDeleteHighlight,
   onAddNote,
   onDeleteNote,
+  onAddSketchNote,
+  onDeleteSketchNote,
   onAddSketchStroke,
   onUndoSketch,
   onEraseSketch,
   onClearSketches,
-  onGraftToMandala,
   onUpdateTags,
   onAutoTag,
   onGenerateSvgCover,
@@ -96,17 +187,31 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [railOpen, setRailOpen] = useState(false);
   const [activePanel, setActivePanel] = useState<'none' | 'aa' | 'notes' | 'voice' | 'search' | 'tags'>('none');
   const [aaTab, setAaTab] = useState<'text' | 'lighting'>('text');
+
+  // On-Page Annotation (Pen / Marker Highlight / Eraser)
   const [sketchMode, setSketchMode] = useState(false);
   const [markupTool, setMarkupTool] = useState<'pen' | 'highlighter' | 'eraser'>('pen');
   const [markupColor, setMarkupColor] = useState<string>('#D8522B');
   const [markupSize, setMarkupSize] = useState<'fine' | 'med' | 'broad'>('med');
   const [liveStroke, setLiveStroke] = useState<SketchStroke | null>(null);
-  const [notesTab, setNotesTab] = useState<'notes' | 'highlights' | 'sketches'>('notes');
+
+  // Notes, Dedicated Sketchpad & Highlights Panel
+  const [notesTab, setNotesTab] = useState<'notes' | 'sketchpad' | 'highlights' | 'ink'>('notes');
   const [noteDraft, setNoteDraft] = useState('');
   const [noteAttachPage, setNoteAttachPage] = useState(true);
+  const [previewSketchUrl, setPreviewSketchUrl] = useState<string | null>(null);
+
+  // Unified Progressive Selection & Highlight Style Box
+  const [selectionState, setSelectionState] = useState<{
+    text: string;
+    pIdx: number;
+    pageNum?: number;
+    rects?: HighlightRect[];
+  } | null>(null);
+  const [editingHighlightId, setEditingHighlightId] = useState<string | null>(null);
+
   const [speaking, setSpeaking] = useState(false);
   const [inDocQuery, setInDocQuery] = useState('');
-  const [selectionState, setSelectionState] = useState<{ text: string; pIdx: number; pageNum?: number; rects?: HighlightRect[] } | null>(null);
   const [infoCard, setInfoCard] = useState<{ title: string; body: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState(item.tags.join(', '));
@@ -123,8 +228,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [reflowPage, setReflowPage] = useState<number>(0);
   const [reflowTotalPages, setReflowTotalPages] = useState<number>(1);
   const [stageDims, setStageDims] = useState<{ w: number; h: number }>({ w: 800, h: 640 });
-
-  // Apple Books-style interactive Page Curl state
   const [curl, setCurl] = useState<CurlState>({ active: false, dir: 'next', progress: 0, animating: false });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -136,7 +239,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const lastTapAtRef = useRef<number>(0);
   const curlRafRef = useRef<number>(0);
 
-  // Gesture tracking (strict separation between vertical scroll, horizontal Apple Page Curl, and pinch zoom)
   const gestureRef = useRef<{
     startX: number;
     startY: number;
@@ -158,10 +260,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const isPdfMaterial = item.materialType === 'PDF' && Boolean(item.hasLocalBlob);
   const showOriginalPdf = isPdfMaterial && prefs.pdfViewMode === 'original' && !pdfError;
   const isMediaOnly = item.kind === 'video' || item.kind === 'image';
-  // Device-aware default: Pixel Fold (cover & unfolded) = 1-page, iPad Portrait = 1-page, iPad Landscape = 2-page!
   const useTwoCol = !isMediaOnly && (prefs.layout === '2-page' || (prefs.layout === 'auto' && isLandscapeTablet));
   const isPaginatedReflow = !showOriginalPdf && !isMediaOnly && prefs.readingFlow === 'paginated';
   const curlEnabled = showOriginalPdf || isPaginatedReflow;
+
+  const editingHighlight = useMemo(
+    () => (editingHighlightId ? item.highlights.find((h) => h.id === editingHighlightId) || null : null),
+    [editingHighlightId, item.highlights]
+  );
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -171,6 +277,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   useEffect(() => {
     setTagDraft(item.tags.join(', '));
     setPdfZoom(1.0);
+    setEditingHighlightId(null);
+    setSelectionState(null);
   }, [item.id, item.tags]);
 
   useEffect(() => {
@@ -179,7 +287,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     };
   }, []);
 
-  // Measure reader stage cleanly
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -281,7 +388,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     reflowStride,
   ]);
 
-  // Persist real reading progress
   useEffect(() => {
     if (showOriginalPdf && pdfDoc) {
       onUpdateProgress(pdfPage, pdfDoc.numPages);
@@ -325,7 +431,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
   };
 
-  // Smooth Apple Books-style animated curl (used for edge taps, keyboard arrows, and drag completion)
   const animateCurl = (dir: 'next' | 'prev', fromProgress: number, toProgress: number, commitOnDone: boolean) => {
     if (curlRafRef.current) window.cancelAnimationFrame(curlRafRef.current);
     const start = performance.now();
@@ -333,7 +438,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / duration);
-      // Smooth cubic ease-out
       const eased = 1 - Math.pow(1 - t, 3);
       const val = fromProgress + (toProgress - fromProgress) * eased;
       setCurl({ active: true, dir, progress: val, animating: true });
@@ -351,10 +455,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     if (!canTurn(dir) || curl.animating) return;
     setHudVisible(false);
     setSelectionState(null);
+    setEditingHighlightId(null);
     animateCurl(dir, 0.04, 1, true);
   };
 
-  // Keyboard arrows
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -365,19 +469,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         e.preventDefault();
         triggerCurlTurn('prev');
       } else if (e.key === 'Escape') {
-        if (railOpen) {
-          setRailOpen(false);
-          setActivePanel('none');
-        } else if (hudVisible) {
-          setHudVisible(false);
-        }
+        if (editingHighlightId) setEditingHighlightId(null);
+        else if (selectionState) setSelectionState(null);
+        else if (railOpen) { setRailOpen(false); setActivePanel('none'); }
+        else if (hudVisible) setHudVisible(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // Compute visible PDF spread pages: Cover (1) solo, then [2,3], [4,5]...
   const getSpreadFor = (p: number): number[] => {
     if (!pdfDoc) return [1];
     const total = pdfDoc.numPages;
@@ -395,12 +496,107 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     return getSpreadFor(targetP);
   }, [curl.active, curl.dir, pdfDoc, pdfPage, useTwoCol]);
 
-  // Tap zones + double-tap smart PDF zoom
+  const currentLogicalPage = showOriginalPdf ? pdfPage : isPaginatedReflow ? reflowPage + 1 : 1;
+
+  // Clear OS selection immediately when entering On-Page Annotation mode
+  useEffect(() => {
+    if (sketchMode) {
+      setSelectionState(null);
+      setEditingHighlightId(null);
+      try { window.getSelection()?.removeAllRanges(); } catch {}
+    }
+  }, [sketchMode]);
+
+  // Mobile-proof selectionchange listener (Android Chrome & iPad Safari)
+  useEffect(() => {
+    if (sketchMode) return;
+    let timer: number | undefined;
+
+    const readSelection = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const txt = sel.toString().trim();
+      if (txt.length < 2) return;
+
+      const stage = stageRef.current;
+      const anchorNode = sel.anchorNode;
+      if (!stage || !anchorNode || !stage.contains(anchorNode)) return;
+
+      const anchorEl = anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement;
+      const pdfFrame = anchorEl?.closest('.pdf-page-frame') as HTMLElement | null;
+
+      // Check if user re-selected already-highlighted text -> open Highlight Style Box directly!
+      const cleanSel = txt.toLowerCase().replace(/\s+/g, ' ');
+      if (pdfFrame) {
+        const pageAttr = Number(pdfFrame.getAttribute('data-pdf-page') || currentLogicalPage);
+        const existing = item.highlights.find(
+          (h) =>
+            h.pageNumber === pageAttr &&
+            (h.quote.toLowerCase().includes(cleanSel) || cleanSel.includes(h.quote.toLowerCase()))
+        );
+        if (existing) {
+          setSelectionState(null);
+          setEditingHighlightId(existing.id);
+          return;
+        }
+
+        const frameRect = pdfFrame.getBoundingClientRect();
+        const range = sel.getRangeAt(0);
+        const clientRects = Array.from(range.getClientRects());
+        const rects: HighlightRect[] = [];
+        for (const cr of clientRects) {
+          if (cr.width < 2 || cr.height < 2) continue;
+          const x = ((cr.left - frameRect.left) / Math.max(1, frameRect.width)) * 100;
+          const y = ((cr.top - frameRect.top) / Math.max(1, frameRect.height)) * 100;
+          const w = (cr.width / Math.max(1, frameRect.width)) * 100;
+          const h = (cr.height / Math.max(1, frameRect.height)) * 100;
+          if (x >= -2 && y >= -2 && x <= 102 && y <= 102) {
+            rects.push({ x: Math.max(0, x), y: Math.max(0, y), w: Math.min(100, w), h: Math.min(100, h) });
+          }
+        }
+        setEditingHighlightId(null);
+        setSelectionState({ text: txt, pIdx: 0, pageNum: pageAttr, rects });
+        return;
+      }
+
+      const docBlk = anchorEl?.closest('[data-block-idx]') as HTMLElement | null;
+      const pIdx = docBlk ? Number(docBlk.getAttribute('data-block-idx') || 0) : 0;
+      const existing = item.highlights.find(
+        (h) =>
+          h.paragraphIndex === pIdx &&
+          (h.quote.toLowerCase().includes(cleanSel) || cleanSel.includes(h.quote.toLowerCase()))
+      );
+      if (existing) {
+        setSelectionState(null);
+        setEditingHighlightId(existing.id);
+        return;
+      }
+
+      setEditingHighlightId(null);
+      setSelectionState({ text: txt, pIdx, pageNum: currentLogicalPage });
+    };
+
+    const onSelChange = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(readSelection, 140);
+    };
+
+    document.addEventListener('selectionchange', onSelChange);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelChange);
+    };
+  }, [sketchMode, currentLogicalPage, item.highlights]);
+
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (sketchMode || curl.active) return;
     const sel = window.getSelection()?.toString().trim();
     if (sel && sel.length > 0) return;
 
+    if (editingHighlightId) {
+      setEditingHighlightId(null);
+      return;
+    }
     if (railOpen) {
       setRailOpen(false);
       setActivePanel('none');
@@ -408,7 +604,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
 
     const target = e.target as HTMLElement;
-    if (target.closest('button, input, video, iframe, a, .selection-popup, .lookup-card')) return;
+    if (target.closest('button, input, video, iframe, a, mark, .pdf-hl-rect, .selection-popup, .lookup-card')) return;
 
     const now = Date.now();
     if (showOriginalPdf && now - lastTapAtRef.current < 300) {
@@ -430,7 +626,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
   };
 
-  // Interactive Apple Books Page Curl + Pinch-to-Zoom Touch Handlers
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (sketchMode) return;
     if (e.touches.length === 2 && showOriginalPdf) {
@@ -439,26 +634,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         e.touches[0].clientY - e.touches[1].clientY
       );
       gestureRef.current = {
-        startX: 0,
-        startY: 0,
-        mode: 'pinch',
-        pinchStartDist: Math.max(10, dist),
-        pinchStartZoom: pdfZoom,
-        curlDir: 'next',
-        curlProgress: 0,
+        startX: 0, startY: 0, mode: 'pinch', pinchStartDist: Math.max(10, dist), pinchStartZoom: pdfZoom, curlDir: 'next', curlProgress: 0,
       };
       return;
     }
-
     if (e.touches.length === 1 && curlEnabled) {
       gestureRef.current = {
-        startX: e.touches[0].clientX,
-        startY: e.touches[0].clientY,
-        mode: 'idle',
-        pinchStartDist: 0,
-        pinchStartZoom: pdfZoom,
-        curlDir: 'next',
-        curlProgress: 0,
+        startX: e.touches[0].clientX, startY: e.touches[0].clientY, mode: 'idle', pinchStartDist: 0, pinchStartZoom: pdfZoom, curlDir: 'next', curlProgress: 0,
       };
     }
   };
@@ -472,8 +654,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY
       );
-      const ratio = dist / Math.max(10, g.pinchStartDist);
-      setPdfZoom(Math.min(2.6, Math.max(1.0, Number((g.pinchStartZoom * ratio).toFixed(2)))));
+      setPdfZoom(Math.min(2.6, Math.max(1.0, Number((g.pinchStartZoom * (dist / Math.max(10, g.pinchStartDist))).toFixed(2)))));
       return;
     }
 
@@ -488,14 +669,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       }
       if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.25) {
         const dir: 'next' | 'prev' = dx < 0 ? 'next' : 'prev';
-        if (!canTurn(dir)) {
-          g.mode = 'scroll';
-          return;
-        }
+        if (!canTurn(dir)) { g.mode = 'scroll'; return; }
         g.mode = 'curl';
         g.curlDir = dir;
         setHudVisible(false);
         setSelectionState(null);
+        setEditingHighlightId(null);
       }
     }
 
@@ -517,13 +696,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     g.mode = 'idle';
   };
 
-  const handleTextMouseUp = (pIdx: number) => {
-    if (sketchMode) return;
-    const sel = window.getSelection()?.toString().trim();
-    if (sel && sel.length > 1) setSelectionState({ text: sel, pIdx });
-  };
-
-  const currentLogicalPage = showOriginalPdf ? pdfPage : isPaginatedReflow ? reflowPage + 1 : 1;
+  // Reflow-stage SVG ink handlers (PDF uses page-anchored ink inside PdfPageCanvas!)
+  const pageSketches = useMemo(
+    () => item.sketches.filter((s) => (s.pageNumber || 1) === currentLogicalPage),
+    [item.sketches, currentLogicalPage]
+  );
 
   const eraseNearPoint = (px: number, py: number) => {
     for (const st of pageSketches) {
@@ -534,81 +711,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
   };
 
-  // Clear native OS text selection immediately when entering Pen/Highlighter markup mode
-  useEffect(() => {
-    if (sketchMode) {
-      setSelectionState(null);
-      try {
-        window.getSelection()?.removeAllRanges();
-      } catch {
-        // Ignore
-      }
-    }
-  }, [sketchMode]);
-
-  // Mobile-proof selectionchange listener (Android Chrome & iPad Safari long-press + handle drags)
-  useEffect(() => {
-    if (sketchMode) return;
-    let timer: number | undefined;
-
-    const readSelection = () => {
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-        return;
-      }
-      const txt = sel.toString().trim();
-      if (txt.length < 2) return;
-
-      const stage = stageRef.current;
-      const anchorNode = sel.anchorNode;
-      if (!stage || !anchorNode || !stage.contains(anchorNode)) return;
-
-      const anchorEl = anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement;
-      const pdfFrame = anchorEl?.closest('.pdf-page-frame') as HTMLElement | null;
-
-      if (pdfFrame) {
-        const pageAttr = Number(pdfFrame.getAttribute('data-pdf-page') || currentLogicalPage);
-        const frameRect = pdfFrame.getBoundingClientRect();
-        const range = sel.getRangeAt(0);
-        const clientRects = Array.from(range.getClientRects());
-        const rects: HighlightRect[] = [];
-        for (const cr of clientRects) {
-          if (cr.width < 2 || cr.height < 2) continue;
-          const x = ((cr.left - frameRect.left) / Math.max(1, frameRect.width)) * 100;
-          const y = ((cr.top - frameRect.top) / Math.max(1, frameRect.height)) * 100;
-          const w = (cr.width / Math.max(1, frameRect.width)) * 100;
-          const h = (cr.height / Math.max(1, frameRect.height)) * 100;
-          if (x >= -2 && y >= -2 && x <= 102 && y <= 102) {
-            rects.push({
-              x: Math.max(0, x),
-              y: Math.max(0, y),
-              w: Math.min(100, w),
-              h: Math.min(100, h),
-            });
-          }
-        }
-        setSelectionState({ text: txt, pIdx: 0, pageNum: pageAttr, rects });
-        return;
-      }
-
-      const docBlk = anchorEl?.closest('[data-block-idx]') as HTMLElement | null;
-      const pIdx = docBlk ? Number(docBlk.getAttribute('data-block-idx') || 0) : 0;
-      setSelectionState({ text: txt, pIdx, pageNum: currentLogicalPage });
-    };
-
-    const onSelChange = () => {
-      if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(readSelection, 140);
-    };
-
-    document.addEventListener('selectionchange', onSelChange);
-    return () => {
-      if (timer) window.clearTimeout(timer);
-      document.removeEventListener('selectionchange', onSelChange);
-    };
-  }, [sketchMode, currentLogicalPage]);
-
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleReflowPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.pointerType === 'pen' && !sketchMode) setSketchMode(true);
     if (!sketchMode && e.pointerType !== 'pen') return;
     e.preventDefault();
@@ -643,7 +746,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setLiveStroke({ ...stroke, points: [...stroke.points] });
   };
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleReflowPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!drawingRef.current || !svgRef.current) return;
     e.preventDefault();
     const rect = svgRef.current.getBoundingClientRect();
@@ -657,7 +760,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setLiveStroke({ ...drawingRef.current, points: [...drawingRef.current.points] });
   };
 
-  const handlePointerUp = () => {
+  const handleReflowPointerUp = () => {
     if (drawingRef.current && drawingRef.current.id !== 'eraser' && drawingRef.current.points.length > 1) {
       onAddSketchStroke(drawingRef.current);
     }
@@ -707,11 +810,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     return item.paragraphs.map((text) => ({ type: 'p' as const, text }));
   }, [item.blocks, item.paragraphs]);
 
-  const pageSketches = useMemo(
-    () => item.sketches.filter((s) => (s.pageNumber || 1) === currentLogicalPage),
-    [item.sketches, currentLogicalPage]
-  );
-
   const totalPagesDisplay = showOriginalPdf && pdfDoc ? pdfDoc.numPages : isPaginatedReflow ? reflowTotalPages : 1;
   const pctDisplay = totalPagesDisplay > 0 ? Math.min(100, Math.round((currentLogicalPage / totalPagesDisplay) * 100)) : item.progress;
   const pageLabel =
@@ -719,8 +817,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       ? `Pages ${visiblePdfPages[0]}–${visiblePdfPages[1]} of ${totalPagesDisplay}`
       : `Page ${currentLogicalPage} of ${totalPagesDisplay}`;
 
+  const isSans = SANS_FONTS.some((f) => f.key === prefs.fontFamily);
   const paperStyle: React.CSSProperties = {
-    fontFamily: `'${prefs.fontFamily}', Georgia, serif`,
+    fontFamily: `'${prefs.fontFamily}', ${isSans ? 'system-ui, sans-serif' : 'Georgia, serif'}`,
     fontSize: `${(17 * prefs.fontSizePct) / 100}px`,
     lineHeight: prefs.lineHeight,
     textAlign: prefs.justify ? 'justify' : 'left',
@@ -733,7 +832,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       ? Math.max(160, Math.floor((stageDims.w - 48) / 2))
       : Math.max(220, stageDims.w - 20);
 
-  // Dynamic Apple Books Page-Curl Geometry (diagonal peel clip-path + cream underside flap + soft shadow)
   const curlP = curl.progress;
   const peelX = curl.dir === 'next' ? 100 - curlP * 112 : curlP * 112;
   const peelTipX = curl.dir === 'next' ? Math.max(0, 100 - curlP * 130) : Math.min(100, curlP * 130);
@@ -743,7 +841,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     <>
       <header className="doc-header">
         <div className="doc-kicker">
-          {item.materialType} · {item.tags.join(' · ')}
+          {item.materialType} · {item.tags.length > 0 ? item.tags.join(' · ') : 'Library'}
         </div>
         <h2 className="doc-title">{item.title}</h2>
         <div className="doc-author">{item.author}</div>
@@ -755,32 +853,37 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           return <img key={idx} src={blk.src} alt={blk.alt || ''} className="doc-inline-img" />;
         }
         const txt = blk.text || '';
-        const hl = item.highlights.find((h) => h.paragraphIndex === idx);
+        const blockHls = item.highlights.filter((h) => h.paragraphIndex === idx);
         const hasHit = inDocQuery.trim() && txt.toLowerCase().includes(inDocQuery.toLowerCase());
-        const cls = `doc-block doc-${blk.type} ${hl ? `hl-${hl.color}` : ''} ${hasHit ? 'search-hit-p' : ''}`;
+        const cls = `doc-block doc-${blk.type} ${hasHit ? 'search-hit-p' : ''}`;
         return (
-          <div key={idx} data-block-idx={idx} className={cls} onMouseUp={() => handleTextMouseUp(idx)} onTouchEnd={() => handleTextMouseUp(idx)}>
-            {blk.type === 'li' ? `• ${txt}` : txt}
+          <div key={idx} data-block-idx={idx} className={cls}>
+            {blk.type === 'li' ? '• ' : ''}
+            {renderInlineHighlights(txt, blockHls, (h) => {
+              setSelectionState(null);
+              setEditingHighlightId(h.id);
+            })}
           </div>
         );
       })}
     </>
   );
 
+  const jumpToPage = (targetPage?: number) => {
+    if (!targetPage) return;
+    if (showOriginalPdf && pdfDoc) {
+      setPdfPage(Math.min(Math.max(1, targetPage), pdfDoc.numPages));
+    } else if (isPaginatedReflow) {
+      setReflowPage(Math.min(Math.max(0, targetPage - 1), reflowTotalPages - 1));
+    }
+    setRailOpen(false);
+    setActivePanel('none');
+  };
+
   return (
     <div className={`reader-shell theme-${prefs.theme} ${isPaginatedReflow || showOriginalPdf ? 'locked-viewport' : ''} ${sketchMode ? 'sketch-active' : ''}`}>
-      {/* Quiet top-left exit button (proper top clearance above content) */}
-      <button className={`corner-back-btn ${hudVisible ? 'hud-active' : ''}`} onClick={onBack} title="Back" aria-label="Back">
-        ←
-      </button>
-
-      {/* Top-right quiet bookmark ribbon */}
-      <button
-        className={`bookmark-ribbon ${item.bookmarked ? 'active' : ''}`}
-        onClick={onToggleBookmark}
-        title="Bookmark Page"
-        aria-label="Bookmark Page"
-      >
+      <button className={`corner-back-btn ${hudVisible ? 'hud-active' : ''}`} onClick={onBack} title="Back" aria-label="Back">←</button>
+      <button className={`bookmark-ribbon ${item.bookmarked ? 'active' : ''}`} onClick={onToggleBookmark} title="Bookmark Page" aria-label="Bookmark Page">
         {item.bookmarked ? '🔖' : '▯'}
       </button>
 
@@ -820,7 +923,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         {showOriginalPdf ? (
           pdfDoc ? (
             <div className="curl-host">
-              {/* Underlying Next/Prev PDF spread revealed as the corner peels back */}
               {curl.active && targetCurlPdfPages.length > 0 && (
                 <div className="curl-under-layer">
                   <div className={`pdf-spread-wrap ${targetCurlPdfPages.length === 2 ? 'duplex' : 'single'}`}>
@@ -836,7 +938,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                         zoomScale={1.0}
                         theme={prefs.theme}
                         brightness={prefs.brightness}
-                        sketchMode={true}
+                        sketchMode={false}
+                        pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
                         highlights={item.highlights}
                         highlightQuery={inDocQuery}
                       />
@@ -845,7 +948,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 </div>
               )}
 
-              {/* Active Current PDF spread (supports Fit-Width vertical scroll & pinch zoom, peels during curl) */}
               <div
                 ref={pdfScrollRef}
                 className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'}`}
@@ -874,14 +976,29 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                       theme={prefs.theme}
                       brightness={prefs.brightness}
                       sketchMode={sketchMode}
+                      markupTool={markupTool}
+                      markupColor={markupColor}
+                      markupSize={markupSize}
+                      pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
+                      onAddSketchStroke={onAddSketchStroke}
+                      onEraseSketch={onEraseSketch}
+                      onAutoActivateSketch={() => {
+                        setSketchMode(true);
+                        setActivePanel('none');
+                        setRailOpen(false);
+                        setHudVisible(false);
+                      }}
                       highlights={item.highlights}
+                      onTapHighlight={(h) => {
+                        setSelectionState(null);
+                        setEditingHighlightId(h.id);
+                      }}
                       highlightQuery={inDocQuery}
                     />
                   ))}
                 </div>
               </div>
 
-              {/* Apple Books Curl Backside Crease & Dynamic Drop Shadow */}
               {curl.active && (
                 <div
                   className={`apple-curl-flap dir-${curl.dir} theme-${prefs.theme}`}
@@ -898,12 +1015,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           )
         ) : isPaginatedReflow ? (
           <div className="curl-host centered-curl">
-            {/* Underlying Next/Prev Reflow Spread revealed during Apple Page Curl */}
             {curl.active && (
-              <div
-                className="paginated-clip curl-under-layer"
-                style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
-              >
+              <div className="paginated-clip curl-under-layer" style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}>
                 <div
                   className="paginated-columns"
                   style={{
@@ -919,7 +1032,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               </div>
             )}
 
-            {/* Current Active Reflow Spread */}
             <div
               className="paginated-clip"
               style={{
@@ -947,7 +1059,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               </div>
             </div>
 
-            {/* Apple Books Curl Backside Crease & Dynamic Drop Shadow */}
             {curl.active && (
               <div
                 className={`apple-curl-flap dir-${curl.dir} theme-${prefs.theme}`}
@@ -962,24 +1073,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         ) : (
           <div className="reader-scroll-inner" style={{ paddingInline: `${padX}px` }}>
             <div className={`reader-flow ${useTwoCol ? 'two-col' : 'one-col'}`} style={paperStyle}>
-              <header className="doc-header">
-                <div className="doc-kicker">{item.materialType} · {item.tags.join(' · ')}</div>
-                <h2 className="doc-title">{item.title}</h2>
-                <div className="doc-author">{item.author}</div>
-              </header>
-
               {item.kind === 'video' && (
                 <div className="media-stage">
                   {localMediaUrl ? (
                     <video src={localMediaUrl} controls className="media-video" />
                   ) : ytEmbed ? (
-                    <iframe
-                      src={ytEmbed}
-                      title={item.title}
-                      className="media-iframe"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
+                    <iframe src={ytEmbed} title={item.title} className="media-iframe" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen />
                   ) : null}
                   {item.materialType === 'YT' && (
                     <div className="yt-offline-bar">
@@ -991,10 +1090,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                         style={{ display: 'none' }}
                         onChange={async (e) => {
                           const f = e.target.files?.[0];
-                          if (f) {
-                            await onAttachOfflineVideo(f);
-                            notify('Offline video attached to this material');
-                          }
+                          if (f) { await onAttachOfflineVideo(f); notify('Offline video attached'); }
                           e.target.value = '';
                         }}
                       />
@@ -1007,9 +1103,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               )}
 
               {item.kind === 'image' && (localMediaUrl || item.coverDataUrl) && (
-                <div className="media-stage">
-                  <img src={localMediaUrl || item.coverDataUrl} alt={item.title} className="media-image" />
-                </div>
+                <div className="media-stage"><img src={localMediaUrl || item.coverDataUrl} alt={item.title} className="media-image" /></div>
               )}
 
               {item.kind === 'package' && item.packageFiles && (
@@ -1024,55 +1118,45 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 </div>
               )}
 
-              {contentBlocks.map((blk, idx) => {
-                if (blk.type === 'hr') return <hr key={idx} className="doc-hr" />;
-                if (blk.type === 'img' && blk.src) return <img key={idx} src={blk.src} alt={blk.alt || ''} className="doc-inline-img" />;
-                const txt = blk.text || '';
-                const hl = item.highlights.find((h) => h.paragraphIndex === idx);
-                const hasHit = inDocQuery.trim() && txt.toLowerCase().includes(inDocQuery.toLowerCase());
-                const cls = `doc-block doc-${blk.type} ${hl ? `hl-${hl.color}` : ''} ${hasHit ? 'search-hit-p' : ''}`;
-                return (
-                  <div key={idx} data-block-idx={idx} className={cls} onMouseUp={() => handleTextMouseUp(idx)} onTouchEnd={() => handleTextMouseUp(idx)}>
-                    {blk.type === 'li' ? `• ${txt}` : txt}
-                  </div>
-                );
-              })}
+              {renderBlocksMarkup()}
             </div>
           </div>
         )}
 
-        {/* YantraSketch SVG ink overlay anchored per page */}
-        <svg
-          ref={svgRef}
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-        >
-          {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
-            const isHl = st.tool === 'highlighter';
-            const sw = st.width ? (st.width > 4 ? 0.5 : st.width) : 0.48;
-            return (
-              <polyline
-                key={st.id}
-                fill="none"
-                stroke={st.color}
-                strokeWidth={sw}
-                strokeOpacity={st.opacity ?? (isHl ? 0.36 : 0.94)}
-                strokeLinecap={isHl ? 'butt' : 'round'}
-                strokeLinejoin="round"
-                style={isHl ? { mixBlendMode: 'multiply' } : undefined}
-                points={st.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
-              />
-            );
-          })}
-        </svg>
+        {/* Stage Ink Overlay ONLY for non-PDF materials (PDF ink is page-anchored inside PdfPageCanvas!) */}
+        {!showOriginalPdf && (
+          <svg
+            ref={svgRef}
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
+            onPointerDown={handleReflowPointerDown}
+            onPointerMove={handleReflowPointerMove}
+            onPointerUp={handleReflowPointerUp}
+            onPointerCancel={handleReflowPointerUp}
+          >
+            {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
+              const isHl = st.tool === 'highlighter';
+              const sw = st.width ? (st.width > 4 ? 0.5 : st.width) : 0.48;
+              return (
+                <polyline
+                  key={st.id}
+                  fill="none"
+                  stroke={st.color}
+                  strokeWidth={sw}
+                  strokeOpacity={st.opacity ?? (isHl ? 0.36 : 0.94)}
+                  strokeLinecap={isHl ? 'butt' : 'round'}
+                  strokeLinejoin="round"
+                  style={isHl ? { mixBlendMode: 'multiply' } : undefined}
+                  points={st.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                />
+              );
+            })}
+          </svg>
+        )}
       </div>
 
-      {/* Dedicated Safe-Area Bottom Telemetry & Scrubber */}
+      {/* Bottom Safe-Area Telemetry / Scrubber */}
       <footer className={`reader-telemetry-bar ${hudVisible ? 'hud-scrubber' : ''}`}>
         {hudVisible && curlEnabled && totalPagesDisplay > 1 ? (
           <div className="scrubber-wrap" onClick={(e) => e.stopPropagation()}>
@@ -1098,69 +1182,62 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               {curlEnabled ? pageLabel : `${item.paragraphs.length} passages`}
               {showOriginalPdf && pdfZoom > 1.05 ? ` · ${Math.round(pdfZoom * 100)}%` : ''}
             </span>
-            <span>{sketchMode ? '✎ SKETCHING · ' : ''}{pctDisplay}%</span>
+            <span>{sketchMode ? '✎ ANNOTATING · ' : ''}{pctDisplay}%</span>
           </>
         )}
       </footer>
 
-      {/* Two-Row Word Selection Popup */}
-      {selectionState && (
+      {/* STEP 1: Unified Clean Selection Bar (Single Row — NO Graft!) */}
+      {selectionState && !editingHighlight && (
         <div className="selection-popup" onClick={(e) => e.stopPropagation()}>
           <div className="sel-row">
-            {HL_COLORS.map((c) => (
-              <button
-                key={c.key}
-                className="color-dot"
-                style={{ background: c.hex }}
-                title={`Highlight ${c.key}`}
-                onClick={() => {
-                  onAddHighlight(selectionState.pIdx, selectionState.text, c.key, undefined, selectionState.pageNum || currentLogicalPage, selectionState.rects);
-                  setSelectionState(null);
-                  try { window.getSelection()?.removeAllRanges(); } catch {}
-                  notify('Highlighted on page');
-                }}
-              />
-            ))}
+            <button
+              className="sel-btn accent"
+              onClick={() => {
+                const newId = onAddHighlight(
+                  selectionState.pIdx,
+                  selectionState.text,
+                  'amber',
+                  'highlight',
+                  undefined,
+                  selectionState.pageNum || currentLogicalPage,
+                  selectionState.rects
+                );
+                setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
+                setEditingHighlightId(newId);
+              }}
+            >
+              🖍 Highlight
+            </button>
             <button
               className="sel-btn"
               onClick={() => {
-                const note = window.prompt('Add margin note:');
-                onAddHighlight(selectionState.pIdx, selectionState.text, 'amber', note || undefined, selectionState.pageNum || currentLogicalPage, selectionState.rects);
-                setSelectionState(null);
-                try { window.getSelection()?.removeAllRanges(); } catch {}
-                notify('Highlight & note saved');
+                const note = window.prompt('Attach note to selected passage:');
+                if (note !== null) {
+                  onAddHighlight(
+                    selectionState.pIdx,
+                    selectionState.text,
+                    'amber',
+                    'highlight',
+                    note.trim() || undefined,
+                    selectionState.pageNum || currentLogicalPage,
+                    selectionState.rects
+                  );
+                  setSelectionState(null);
+                  try { window.getSelection()?.removeAllRanges(); } catch {}
+                  notify('Highlight & note saved');
+                }
               }}
             >
               🗒 Note
             </button>
             <button
-              className="sel-btn accent"
-              onClick={() => {
-                onGraftToMandala(selectionState.text);
-                setSelectionState(null);
-                try { window.getSelection()?.removeAllRanges(); } catch {}
-                notify('Grafted to Mandala');
-              }}
-            >
-              ✦ Graft
-            </button>
-            <button
-              className="sel-btn"
-              title="Close"
-              onClick={() => {
-                setSelectionState(null);
-                try { window.getSelection()?.removeAllRanges(); } catch {}
-              }}
-            >
-              ✕
-            </button>
-          </div>
-          <div className="sel-row secondary">
-            <button
               className="sel-btn"
               onClick={() => {
                 navigator.clipboard?.writeText(`“${selectionState.text}” — ${item.title}`);
                 setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
                 notify('Copied with citation');
               }}
             >
@@ -1172,6 +1249,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 const term = selectionState.text.slice(0, 64);
                 const ctx = item.paragraphs[selectionState.pIdx] || selectionState.text;
                 setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
                 setInfoCard({ title: `Lookup · ${term}`, body: 'Consulting Yantra Kosh…' });
                 try {
                   const ans = await koshLookupTerm(term, ctx, catalog, koshPrefs, koshSession);
@@ -1185,21 +1263,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             </button>
             <button
               className="sel-btn"
-              onClick={() => {
-                setInDocQuery(selectionState.text.slice(0, 32));
-                setRailOpen(true);
-                setActivePanel('search');
-                setSelectionState(null);
-              }}
-            >
-              Search
-            </button>
-            <button
-              className="sel-btn"
               onClick={async () => {
                 const text = selectionState.text;
                 const target = prefs.voiceLang === 'hi' ? 'hi' : 'en';
                 setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
                 setInfoCard({ title: `Translate (${target.toUpperCase()})`, body: 'Translating via Yantra Kosh…' });
                 try {
                   const ans = await koshTranslatePassage(text, target, catalog, koshPrefs, koshSession);
@@ -1210,6 +1278,88 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               }}
             >
               Translate
+            </button>
+            <button
+              className="sel-btn"
+              onClick={() => {
+                setInDocQuery(selectionState.text.slice(0, 32));
+                setRailOpen(true);
+                setActivePanel('search');
+                setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
+              }}
+            >
+              Search
+            </button>
+            <button
+              className="sel-btn"
+              title="Close"
+              onClick={() => {
+                setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* STEP 2 & 3: Highlight Style Box (Color, Highlight/Underline Toggle, Edit Note, Delete!) */}
+      {editingHighlight && (
+        <div className="selection-popup" onClick={(e) => e.stopPropagation()}>
+          <div className="sel-row">
+            {HL_COLORS.map((c) => (
+              <button
+                key={c.key}
+                className={`color-dot ${editingHighlight.color === c.key ? 'selected-dot' : ''}`}
+                style={{ background: c.hex }}
+                title={c.label}
+                onClick={() => onUpdateHighlight(editingHighlight.id, { color: c.key })}
+              />
+            ))}
+            <span className="dock-sep" />
+            <button
+              className={`sel-btn ${(editingHighlight.style || 'highlight') === 'highlight' ? 'accent' : ''}`}
+              onClick={() => onUpdateHighlight(editingHighlight.id, { style: 'highlight' })}
+            >
+              Highlight
+            </button>
+            <button
+              className={`sel-btn ${editingHighlight.style === 'underline' ? 'accent' : ''}`}
+              onClick={() => onUpdateHighlight(editingHighlight.id, { style: 'underline' })}
+            >
+              Underline
+            </button>
+          </div>
+          <div className="sel-row secondary">
+            <button
+              className="sel-btn"
+              onClick={() => {
+                const nextNote = window.prompt('Edit margin note:', editingHighlight.note || '');
+                if (nextNote !== null) {
+                  onUpdateHighlight(editingHighlight.id, { note: nextNote.trim() || undefined });
+                  notify('Note updated');
+                }
+              }}
+            >
+              🗒 {editingHighlight.note ? 'Edit Note' : '+ Note'}
+            </button>
+            <button
+              className="sel-btn danger-sel"
+              onClick={() => {
+                onDeleteHighlight(editingHighlight.id);
+                setEditingHighlightId(null);
+                notify('Highlight deleted');
+              }}
+            >
+              🗑 Delete
+            </button>
+            <button
+              className="sel-btn"
+              onClick={() => setEditingHighlightId(null)}
+            >
+              ✓ Done
             </button>
           </div>
         </div>
@@ -1242,23 +1392,35 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       {/* Slide-Over Utility Rail */}
       {railOpen && (
         <aside className="floating-rail" onClick={(e) => e.stopPropagation()}>
-          <button className="rail-btn" onClick={onBack} title="Back to Folder">←</button>
-          <button className={`rail-btn ${activePanel === 'aa' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'aa' ? 'none' : 'aa')} title="Text, Zoom & Lighting">Aa</button>
+          <button className="rail-btn" onClick={onBack} title="Back">←</button>
+          <button className={`rail-btn ${activePanel === 'aa' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'aa' ? 'none' : 'aa')} title="Fonts, Zoom & Lighting">Aa</button>
           {!showOriginalPdf && !isMediaOnly && (
             <button className="rail-btn" onClick={() => { setRailOpen(false); onOpenFormatter(); }} title="Sanchaya Formatter & Editor">▤</button>
           )}
-          <button className={`rail-btn ${sketchMode ? 'active' : ''}`} onClick={() => { setSketchMode((v) => { const next = !v; if (next) { setActivePanel('none'); setRailOpen(false); setHudVisible(false); } return next; }); }} title="Pen & Highlighter Markup">✎</button>
-          <button className={`rail-btn ${activePanel === 'notes' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'notes' ? 'none' : 'notes')} title="Highlights & Notes">🗒</button>
+          <button
+            className={`rail-btn ${sketchMode ? 'active' : ''}`}
+            onClick={() => {
+              setSketchMode((v) => {
+                const next = !v;
+                if (next) { setActivePanel('none'); setRailOpen(false); setHudVisible(false); }
+                return next;
+              });
+            }}
+            title="Annotate Page (Underline / Circle / Highlight)"
+          >
+            ✎
+          </button>
+          <button className={`rail-btn ${activePanel === 'notes' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'notes' ? 'none' : 'notes')} title="Notes, Sketchpad & Highlights">🗒</button>
           <button className={`rail-btn ${activePanel === 'voice' || speaking ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'voice' ? 'none' : 'voice')} title="Voice Narration">🎧</button>
           <button className={`rail-btn ${activePanel === 'search' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'search' ? 'none' : 'search')} title="Search in Material">⌕</button>
           <button className={`rail-btn ${activePanel === 'tags' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'tags' ? 'none' : 'tags')} title="Tags, Cover & Kosh">🏷</button>
-          <button className="rail-btn" onClick={onOpenExport} title="Export / Combine">↗</button>
+          <button className="rail-btn" onClick={onOpenExport} title="Export / Send to Mandala">↗</button>
         </aside>
       )}
 
-      {/* Aa Text, PDF Fit/Auto-Crop & Lighting Popover */}
+      {/* Aa 10-Font Editorial Reading Suite, PDF Fit/Auto-Crop & Lighting Popover */}
       {railOpen && activePanel === 'aa' && (
-        <div className="aa-popover" onClick={(e) => e.stopPropagation()}>
+        <div className="aa-popover aa-wide-popover" onClick={(e) => e.stopPropagation()}>
           {isPdfMaterial && (
             <>
               <div className="stepper-row" style={{ marginBottom: 8 }}>
@@ -1272,28 +1434,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 <>
                   <div className="stepper-row" style={{ marginBottom: 8 }}>
                     {(['fit-width', 'fit-page'] as PdfFitMode[]).map((fm) => (
-                      <button
-                        key={fm}
-                        className={prefs.pdfFitMode === fm ? 'active' : ''}
-                        onClick={() => {
-                          setPdfZoom(1.0);
-                          onUpdatePrefs({ pdfFitMode: fm });
-                        }}
-                      >
+                      <button key={fm} className={prefs.pdfFitMode === fm ? 'active' : ''} onClick={() => { setPdfZoom(1.0); onUpdatePrefs({ pdfFitMode: fm }); }}>
                         {fm === 'fit-width' ? 'Fit Width' : 'Fit Page'}
                       </button>
                     ))}
                   </div>
                   <div className="stepper-row" style={{ marginBottom: 10 }}>
-                    <button
-                      className={prefs.pdfAutoCrop ? 'active' : ''}
-                      onClick={() => onUpdatePrefs({ pdfAutoCrop: !prefs.pdfAutoCrop })}
-                    >
+                    <button className={prefs.pdfAutoCrop ? 'active' : ''} onClick={() => onUpdatePrefs({ pdfAutoCrop: !prefs.pdfAutoCrop })}>
                       {prefs.pdfAutoCrop ? '✓ Auto-Crop Margins' : 'Auto-Crop Margins'}
                     </button>
-                    {pdfZoom > 1.05 && (
-                      <button onClick={() => setPdfZoom(1.0)}>Reset {Math.round(pdfZoom * 100)}%</button>
-                    )}
+                    {pdfZoom > 1.05 && <button onClick={() => setPdfZoom(1.0)}>Reset {Math.round(pdfZoom * 100)}%</button>}
                   </div>
                 </>
               )}
@@ -1301,25 +1451,42 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           )}
 
           <div className="aa-tabs">
-            <button className={aaTab === 'text' ? 'active' : ''} onClick={() => setAaTab('text')}>Text</button>
+            <button className={aaTab === 'text' ? 'active' : ''} onClick={() => setAaTab('text')}>Fonts &amp; Layout</button>
             <button className={aaTab === 'lighting' ? 'active' : ''} onClick={() => setAaTab('lighting')}>Lighting</button>
           </div>
 
           {aaTab === 'text' ? (
             <div className="aa-body">
-              <div className="font-circles">
-                {(['EB Garamond', 'Literata', 'Merriweather', 'Inter'] as FontFamilyKey[]).map((f) => (
+              <div className="font-group-label">SERIF BOOK FONTS</div>
+              <div className="font-grid-10">
+                {SERIF_FONTS.map((f) => (
                   <button
-                    key={f}
-                    className={`font-circle ${prefs.fontFamily === f ? 'active' : ''}`}
-                    style={{ fontFamily: `'${f}', serif` }}
-                    onClick={() => handleTypoPrefChange({ fontFamily: f })}
+                    key={f.key}
+                    className={`font-tile ${prefs.fontFamily === f.key ? 'active' : ''}`}
+                    style={{ fontFamily: `'${f.key}', Georgia, serif` }}
+                    onClick={() => handleTypoPrefChange({ fontFamily: f.key })}
                   >
-                    <span>A</span>
-                    <small>{f.split(' ')[0]}</small>
+                    <span className="font-tile-aa">Aa</span>
+                    <small>{f.short}</small>
                   </button>
                 ))}
               </div>
+
+              <div className="font-group-label" style={{ marginTop: 4 }}>MODERN &amp; LOW-FATIGUE SANS</div>
+              <div className="font-grid-10">
+                {SANS_FONTS.map((f) => (
+                  <button
+                    key={f.key}
+                    className={`font-tile ${prefs.fontFamily === f.key ? 'active' : ''}`}
+                    style={{ fontFamily: `'${f.key}', system-ui, sans-serif` }}
+                    onClick={() => handleTypoPrefChange({ fontFamily: f.key })}
+                  >
+                    <span className="font-tile-aa">Aa</span>
+                    <small>{f.short}</small>
+                  </button>
+                ))}
+              </div>
+
               <div className="stepper-row">
                 <button onClick={() => handleTypoPrefChange({ fontSizePct: Math.max(85, prefs.fontSizePct - 10) })}>t</button>
                 <span>{prefs.fontSizePct}%</span>
@@ -1369,10 +1536,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
+      {/* Notes, Dedicated Handwritten Sketchpad & Deletable Highlights Popover */}
       {railOpen && activePanel === 'notes' && (
         <div className="aa-popover notes-popover" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head">
-            <strong>Notes &amp; Markup</strong>
+            <strong>Notes &amp; Sketches</strong>
             <button
               type="button"
               className="pill"
@@ -1382,18 +1550,21 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 setRailOpen(false);
               }}
             >
-              ✎ Open Pen / Highlighter
+              ✎ Annotate Page
             </button>
           </div>
 
-          <div className="aa-tabs" style={{ marginBottom: 10 }}>
+          <div className="notes-tab-bar">
             <button className={notesTab === 'notes' ? 'active' : ''} onClick={() => setNotesTab('notes')}>
-              Notes ({(item.notes || []).length})
+              Typed ({(item.notes || []).length})
+            </button>
+            <button className={notesTab === 'sketchpad' ? 'active' : ''} onClick={() => setNotesTab('sketchpad')}>
+              Sketch ({(item.sketchNotes || []).length})
             </button>
             <button className={notesTab === 'highlights' ? 'active' : ''} onClick={() => setNotesTab('highlights')}>
               Highlights ({item.highlights.length})
             </button>
-            <button className={notesTab === 'sketches' ? 'active' : ''} onClick={() => setNotesTab('sketches')}>
+            <button className={notesTab === 'ink' ? 'active' : ''} onClick={() => setNotesTab('ink')}>
               Ink ({pageSketches.length})
             </button>
           </div>
@@ -1405,12 +1576,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 className="note-composer-input"
                 value={noteDraft}
                 onChange={(e) => setNoteDraft(e.target.value)}
-                placeholder={`Write a thought for ${noteAttachPage ? `Page ${currentLogicalPage}` : 'this material'}…`}
+                placeholder={`Type a note for ${noteAttachPage ? `Page ${currentLogicalPage}` : 'this material'}…`}
               />
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <label className="checkbox-row" style={{ fontSize: 11.5, color: '#d8d2c6' }}>
                   <input type="checkbox" checked={noteAttachPage} onChange={(e) => setNoteAttachPage(e.target.checked)} />
-                  <span>Attach to Page {currentLogicalPage}</span>
+                  <span>Page {currentLogicalPage}</span>
                 </label>
                 <button
                   type="button"
@@ -1420,7 +1591,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                   onClick={() => {
                     onAddNote(noteDraft.trim(), noteAttachPage ? currentLogicalPage : undefined);
                     setNoteDraft('');
-                    notify('Note saved');
+                    notify('Typed note saved');
                   }}
                 >
                   Save Note
@@ -1431,9 +1602,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                   {(item.notes || []).map((n) => (
                     <div key={n.id} className="note-item">
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
-                        <span className="row-meta" style={{ color: '#e8b84b' }}>
-                          {n.pageNumber ? `Page ${n.pageNumber}` : 'Material Note'}
-                        </span>
+                        <button
+                          type="button"
+                          className="text-btn"
+                          style={{ color: '#e8b84b', padding: 0, fontSize: 11 }}
+                          onClick={() => jumpToPage(n.pageNumber)}
+                        >
+                          {n.pageNumber ? `Page ${n.pageNumber} ↗` : 'Material Note'}
+                        </button>
                         <button type="button" className="text-btn" style={{ color: '#c8c2b8' }} onClick={() => onDeleteNote(n.id)}>✕</button>
                       </div>
                       <div className="note-comment" style={{ color: '#faf8f3' }}>{n.text}</div>
@@ -1444,15 +1620,69 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             </div>
           )}
 
+          {notesTab === 'sketchpad' && (
+            <div className="aa-body">
+              <SketchpadCanvas
+                currentPage={currentLogicalPage}
+                onSaveSketchNote={(dataUrl, pageNum, title) => {
+                  onAddSketchNote(dataUrl, pageNum, title);
+                  notify('Handwritten sketch saved');
+                }}
+              />
+              {(item.sketchNotes || []).length > 0 && (
+                <div className="sketch-gallery">
+                  {(item.sketchNotes || []).map((sk) => (
+                    <div key={sk.id} className="sketch-thumb-card">
+                      <img
+                        src={sk.dataUrl}
+                        alt={sk.title || 'Sketch'}
+                        className="sketch-thumb-img"
+                        onClick={() => setPreviewSketchUrl(sk.dataUrl)}
+                      />
+                      <div className="sketch-thumb-foot">
+                        <span onClick={() => jumpToPage(sk.pageNumber)}>
+                          {sk.title || (sk.pageNumber ? `Page ${sk.pageNumber}` : 'Sketch')}
+                        </span>
+                        <button type="button" className="text-btn" style={{ color: '#f87171' }} onClick={() => onDeleteSketchNote(sk.id)}>✕</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {notesTab === 'highlights' && (
             item.highlights.length === 0 ? (
               <p className="modal-desc no-select" style={{ color: '#c8c2b8' }}>
-                Use ✎ Highlighter to draw directly over PDFs/articles, or select text to save a quoted highlight.
+                Select any text and tap 🖍 Highlight, or tap any existing highlight on the page to edit or delete it.
               </p>
             ) : (
               <div className="notes-list">
                 {item.highlights.map((h) => (
                   <div key={h.id} className="note-item">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <button
+                        type="button"
+                        className="text-btn"
+                        style={{ color: '#e8b84b', padding: 0, fontSize: 11 }}
+                        onClick={() => jumpToPage(h.pageNumber)}
+                      >
+                        <span className={`mini-hl-dot dot-${h.color}`} />{' '}
+                        {h.pageNumber ? `Page ${h.pageNumber} ↗` : 'Jump'} · {h.style === 'underline' ? 'Underline' : 'Highlight'}
+                      </button>
+                      <button
+                        type="button"
+                        className="text-btn"
+                        style={{ color: '#f87171', fontSize: 11.5 }}
+                        onClick={() => {
+                          onDeleteHighlight(h.id);
+                          notify('Highlight deleted');
+                        }}
+                      >
+                        🗑 Delete
+                      </button>
+                    </div>
                     <div className="note-quote">“{h.quote}”</div>
                     {h.note && <div className="note-comment">{h.note}</div>}
                   </div>
@@ -1461,10 +1691,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             )
           )}
 
-          {notesTab === 'sketches' && (
+          {notesTab === 'ink' && (
             <div className="aa-body">
               <p className="modal-desc no-select" style={{ color: '#c8c2b8', margin: 0 }}>
-                {pageSketches.length} pen/highlighter stroke(s) on Page {currentLogicalPage}.
+                {pageSketches.length} on-page annotation stroke(s) anchored to Page {currentLogicalPage}.
               </p>
               <div className="stepper-row">
                 <button onClick={() => onUndoSketch(currentLogicalPage)} disabled={pageSketches.length === 0}>↶ Undo</button>
@@ -1472,6 +1702,19 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Fullscreen Preview for Saved Handwritten Sketch */}
+      {previewSketchUrl && (
+        <div className="modal-backdrop" onClick={() => setPreviewSketchUrl(null)}>
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>Handwritten Sketch Note</h2>
+              <button className="icon-btn" onClick={() => setPreviewSketchUrl(null)}>✕</button>
+            </div>
+            <img src={previewSketchUrl} alt="Saved sketch" style={{ width: '100%', borderRadius: 10, border: '1px solid var(--border)' }} />
+          </div>
         </div>
       )}
 
@@ -1515,19 +1758,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               className="primary-btn"
               onClick={() => {
                 const parsed = tagDraft.split(',').map((t) => t.trim()).filter(Boolean);
-                if (parsed.length > 0) {
-                  onUpdateTags(parsed);
-                  notify('Tags updated');
-                }
+                if (parsed.length > 0) { onUpdateTags(parsed); notify('Tags updated'); }
               }}
             >
               Save Tags
             </button>
-            <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onAutoTag(); setAiBusy(false); }}>
-              {aiBusy ? 'Asking Yantra Kosh…' : '✦ Kosh Auto-Tag & Describe'}
-            </button>
             <button className="pill active" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenEditMaterial(); }}>
               ✎ Full Edit (Shelves, Blurb &amp; Cover)
+            </button>
+            <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onAutoTag(); setAiBusy(false); }}>
+              {aiBusy ? 'Asking Yantra Kosh…' : '✦ Kosh Auto-Tag & Describe'}
             </button>
             <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onGenerateSvgCover(); setAiBusy(false); }}>
               {aiBusy ? 'Designing SVG…' : '✦ Free AI SVG Cover ($0)'}
@@ -1536,7 +1776,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
-            {/* Floating Pen, Highlighter & Eraser Markup Dock */}
+      {/* Floating On-Page Annotation Dock (Underlining, Circling, Marker Highlighting — Finger + Stylus) */}
       {sketchMode && (
         <div className="markup-dock" onClick={(e) => e.stopPropagation()}>
           <div className="markup-row">
@@ -1548,7 +1788,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 if (markupColor === '#E8B84B') setMarkupColor('#D8522B');
               }}
             >
-              ✎ Pen
+              ✎ Pen / Underline
             </button>
             <button
               type="button"
@@ -1558,23 +1798,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 if (markupColor === '#1C1E21') setMarkupColor('#E8B84B');
               }}
             >
-              🖍 Highlight
+              🖍 Marker
             </button>
-            <button
-              type="button"
-              className={`dock-btn ${markupTool === 'eraser' ? 'active' : ''}`}
-              onClick={() => setMarkupTool('eraser')}
-            >
+            <button type="button" className={`dock-btn ${markupTool === 'eraser' ? 'active' : ''}`} onClick={() => setMarkupTool('eraser')}>
               ⌫ Erase
             </button>
             <span className="dock-sep" />
             {(['fine', 'med', 'broad'] as const).map((sz) => (
-              <button
-                key={sz}
-                type="button"
-                className={`dock-mini ${markupSize === sz ? 'active' : ''}`}
-                onClick={() => setMarkupSize(sz)}
-              >
+              <button key={sz} type="button" className={`dock-mini ${markupSize === sz ? 'active' : ''}`} onClick={() => setMarkupSize(sz)}>
                 {sz === 'fine' ? 'S' : sz === 'med' ? 'M' : 'L'}
               </button>
             ))}
@@ -1600,15 +1831,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               />
             ))}
             <span className="dock-sep" />
-            <button type="button" className="dock-mini" onClick={() => onUndoSketch(currentLogicalPage)} disabled={pageSketches.length === 0}>
-              ↶ Undo
-            </button>
-            <button type="button" className="dock-mini" onClick={() => onClearSketches(currentLogicalPage)} disabled={pageSketches.length === 0}>
-              Clear
-            </button>
-            <button type="button" className="dock-btn done-btn" onClick={() => setSketchMode(false)}>
-              ✓ Done
-            </button>
+            <button type="button" className="dock-mini" onClick={() => onUndoSketch(currentLogicalPage)} disabled={pageSketches.length === 0}>↶ Undo</button>
+            <button type="button" className="dock-mini" onClick={() => onClearSketches(currentLogicalPage)} disabled={pageSketches.length === 0}>Clear</button>
+            <button type="button" className="dock-btn done-btn" onClick={() => setSketchMode(false)}>✓ Done</button>
           </div>
         </div>
       )}

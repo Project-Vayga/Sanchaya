@@ -22,7 +22,6 @@ interface TopBarProps {
   onOpenBookmarks?: () => void;
   bookmarkCount: number;
   inBookmarks?: boolean;
-  onOpenMandala?: () => void;
   koshAccessMode: KoshAccessMode;
   koshKeyCount: number;
   onOpenKosh: () => void;
@@ -52,7 +51,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenBookmarks,
   bookmarkCount,
   inBookmarks,
-  onOpenMandala,
   koshAccessMode,
   koshKeyCount,
   onOpenKosh,
@@ -95,16 +93,13 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           )}
           {onOpenTags && (
-            <button className="icon-btn" onClick={onOpenTags} title="Tags & Reorganize" aria-label="Tags">🏷</button>
+            <button className="icon-btn" onClick={onOpenTags} title="Manage Shelves & Tags" aria-label="Shelves">🏷</button>
           )}
           {onCycleSort && (
             <button className="icon-btn" onClick={onCycleSort} title={`Sort: ${sortLabel}`} aria-label="Sort">⇅</button>
           )}
           {onOpenExport && (
-            <button className="icon-btn" onClick={onOpenExport} title="Combine & Export (PDF / EPUB / DOCX)" aria-label="Export">↗</button>
-          )}
-          {onOpenMandala && (
-            <button className="icon-btn" onClick={onOpenMandala} title="Mandala & Manthan Studio" aria-label="Mandala">✦</button>
+            <button className="icon-btn" onClick={onOpenExport} title="Export (PDF / EPUB / DOCX / Mandala)" aria-label="Export">↗</button>
           )}
           <button
             className={`icon-btn icon-badge-btn ${koshAccessMode !== 'locked' ? 'key-ready' : ''}`}

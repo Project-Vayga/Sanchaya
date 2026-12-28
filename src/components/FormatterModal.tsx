@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { ContentBlock, KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
 import { koshCleanFormatBlocks } from '../lib/koshRouter';
+import { reclipArticleBlocks } from '../lib/importer';
 
 interface FormatterModalProps {
   item: SanchayaItem;
@@ -58,6 +59,21 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
     });
   };
 
+  const handleReclipStructure = async () => {
+    if (!item.sourceUrl) return;
+    setBusy(true);
+    setStatus('Re-fetching original source to restore headings, quotes & lists…');
+    try {
+      const res = await reclipArticleBlocks(item.sourceUrl, koshPrefs.jinaApiKey);
+      setBlocks(res.blocks);
+      if (res.description) setDescription(res.description);
+      setStatus('Restored structured headings & paragraphs cleanly. Tap Save Formatted Material.');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Re-clip failed.');
+    }
+    setBusy(false);
+  };
+
   const handleKoshCleanFormat = async () => {
     setBusy(true);
     setStatus('Formatting via Yantra Kosh (stripping web clutter & repairing structure)…');
@@ -101,6 +117,11 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
           <span className="section-kicker">CONTENT BLOCKS ({blocks.length})</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="pill" onClick={() => setBlocks((prev) => [...prev, { type: 'p', text: '' }])}>+ Add Paragraph</button>
+            {item.sourceUrl && (
+              <button type="button" className="pill" onClick={handleReclipStructure} disabled={busy}>
+                ↻ Re-clip Structure
+              </button>
+            )}
             {koshSession.accessMode !== 'locked' && (
               <button type="button" className="pill active" onClick={handleKoshCleanFormat} disabled={busy}>
                 {busy ? 'Formatting…' : '✦ Kosh Clean Format'}

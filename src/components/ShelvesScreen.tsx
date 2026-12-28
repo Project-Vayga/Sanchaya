@@ -1,7 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { FolderMeta, SanchayaItem, SortMode, ViewMode } from '../types/sanchaya';
 import { SMART_SHELF_UNSORTED, SMART_SHELF_VIDEOS } from '../data/seedVault';
-import { generateShelfArtDataUri, resolveActiveCover } from '../lib/coverGenerator';
+import {
+  compressImageDataUrl,
+  generateIndependentShelfCoverUri,
+  resolveActiveCover,
+} from '../lib/coverGenerator';
 
 interface ShelvesScreenProps {
   folders: FolderMeta[];
@@ -11,9 +15,13 @@ interface ShelvesScreenProps {
   searchQuery: string;
   koshUnlocked: boolean;
   busyItemId: string | null;
+  busyShelfName: string | null;
   onCreateShelf: (name: string) => void;
   onRenameShelf: (oldName: string, newName: string) => void;
   onDeleteShelf: (name: string) => void;
+  onGenerateShelfCover: (shelfName: string) => void;
+  onUploadShelfCover: (shelfName: string, dataUrl: string) => void;
+  onResetShelfCover: (shelfName: string) => void;
   onOpenShelf: (shelfKey: string) => void;
   onOpenItem: (itemId: string) => void;
   onEditItem: (itemId: string) => void;
@@ -35,6 +43,7 @@ interface ShelfCardModel {
   pinned: boolean;
   usageCount: number;
   lastActiveAt: string;
+  customCoverDataUrl?: string;
   items: SanchayaItem[];
 }
 
@@ -46,9 +55,13 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   searchQuery,
   koshUnlocked,
   busyItemId,
+  busyShelfName,
   onCreateShelf,
   onRenameShelf,
   onDeleteShelf,
+  onGenerateShelfCover,
+  onUploadShelfCover,
+  onResetShelfCover,
   onOpenShelf,
   onOpenItem,
   onEditItem,
@@ -67,6 +80,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   const [itemMenuId, setItemMenuId] = useState<string | null>(null);
   const [mergeSource, setMergeSource] = useState('');
   const [mergeTarget, setMergeTarget] = useState('');
+  const uploadTargetShelfRef = useRef<string>('');
+  const shelfImgInputRef = useRef<HTMLInputElement | null>(null);
 
   const videoItems = useMemo(() => items.filter((it) => it.kind === 'video'), [items]);
   const unsortedItems = useMemo(() => items.filter((it) => it.tags.length === 0 && it.kind !== 'video'), [items]);
@@ -75,7 +90,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
     const q = searchQuery.trim().toLowerCase();
     const list: ShelfCardModel[] = [];
 
-    // 1. Default smart Videos Shelf (always shown when videos exist)
     if (videoItems.length > 0) {
       const sortedVids = [...videoItems].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
       if (!q || 'videos'.includes(q) || sortedVids.some((v) => v.title.toLowerCase().includes(q))) {
@@ -91,7 +105,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
       }
     }
 
-    // 2. Conditional Unsorted Inbox Shelf (shown ONLY when untagged non-video materials exist)
     if (unsortedItems.length > 0) {
       const sortedUn = [...unsortedItems].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
       if (!q || 'unsorted'.includes(q) || sortedUn.some((u) => u.title.toLowerCase().includes(q))) {
@@ -107,7 +120,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
       }
     }
 
-    // 3. User / Tag-based Shelves
     const customList: ShelfCardModel[] = folders
       .map((f) => {
         const tagged = items
@@ -120,6 +132,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           pinned: f.pinned,
           usageCount: f.usageCount,
           lastActiveAt: tagged[0]?.lastOpenedAt || f.lastActiveAt,
+          customCoverDataUrl: f.customCoverDataUrl,
           items: tagged,
         };
       })
@@ -163,8 +176,26 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
   return (
     <main className="screen-content">
-      {/* Clean Top Library Switcher: Shelves | All Materials | + New Shelf */}
-      <div className="shelf-pills">
+      <input
+        ref={shelfImgInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          const targetShelf = uploadTargetShelfRef.current;
+          e.target.value = '';
+          if (!f || !targetShelf) return;
+          const reader = new FileReader();
+          reader.onload = async () => {
+            const compressed = await compressImageDataUrl(String(reader.result || ''), 520);
+            onUploadShelfCover(targetShelf, compressed);
+          };
+          reader.readAsDataURL(f);
+        }}
+      />
+
+      <div className="shelf-pills library-nav-pills">
         <button className={`pill ${libraryTab === 'shelves' ? 'active' : ''}`} onClick={() => setLibraryTab('shelves')}>
           Shelves ({visibleShelves.length})
         </button>
@@ -199,7 +230,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           <div className="section-kicker">YOUR SANCHAYA LIBRARY IS CLEAN</div>
           <h2 className="empty-vault-title">Add your first Material — PDF, EPUB, X Post, Web Article, or Video</h2>
           <p className="modal-desc" style={{ maxWidth: 500, margin: '8px auto 18px' }}>
-            Organize Materials across topic Shelves (one Material can live on multiple Shelves without duplicating storage). Keep tentative links in 🔖 Bookmarks until you are ready to download them.
+            Organize Materials across topic Shelves (one Material can live on multiple Shelves with zero duplicate storage). Keep tentative links in 🔖 Bookmarks until you are ready to download them.
           </p>
           <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
             <button className="primary-btn" onClick={onOpenImport}>+ Add Material</button>
@@ -216,9 +247,10 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           {viewMode === 'grid' ? (
             <div className="folder-grid">
               {visibleShelves.map((shelf) => {
-                const previewItems = shelf.items.slice(0, 4);
                 const latest = shelf.items[0];
-                const seed = shelf.name.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 17);
+                const shelfCoverSrc =
+                  shelf.customCoverDataUrl || generateIndependentShelfCoverUri(shelf.name, shelf.kind);
+                const isBusyShelf = busyShelfName === shelf.name;
                 const kickerLabel =
                   shelf.kind === 'smart-videos'
                     ? 'SMART SHELF · VIDEOS'
@@ -234,23 +266,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                     </div>
 
                     <div className="shelf-preview-stage">
-                      {previewItems.length >= 2 ? (
-                        <div className="shelf-mosaic">
-                          {previewItems.map((it) => {
-                            const cov = resolveActiveCover(it, shelf.name);
-                            return <img key={it.id} src={cov.src} alt="" className="shelf-mosaic-tile" />;
-                          })}
-                        </div>
-                      ) : previewItems.length === 1 ? (
-                        <img
-                          src={resolveActiveCover(previewItems[0], shelf.name).src}
-                          alt={shelf.name}
-                          className="folder-cover-img"
-                        />
-                      ) : (
-                        <img src={generateShelfArtDataUri(seed, shelf.name)} alt={shelf.name} className="folder-cover-img" />
-                      )}
-
+                      <img src={shelfCoverSrc} alt={shelf.name} className="folder-cover-img" />
+                      {isBusyShelf && <div className="busy-overlay">Designing…</div>}
                       {shelf.kind === 'custom' && (
                         <button
                           className={`pin-badge ${shelf.pinned ? 'pinned' : ''}`}
@@ -305,6 +322,33 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                           ✎ Rename Shelf
                         </button>
                         <button
+                          onClick={() => {
+                            onGenerateShelfCover(shelf.name);
+                            setShelfMenuKey(null);
+                          }}
+                        >
+                          {koshUnlocked ? '✦ AI Shelf Cover ($0 SVG)' : '🔑 Unlock Kosh for AI Shelf Cover'}
+                        </button>
+                        <button
+                          onClick={() => {
+                            uploadTargetShelfRef.current = shelf.name;
+                            shelfImgInputRef.current?.click();
+                            setShelfMenuKey(null);
+                          }}
+                        >
+                          🖼 Upload Shelf Image
+                        </button>
+                        {shelf.customCoverDataUrl && (
+                          <button
+                            onClick={() => {
+                              onResetShelfCover(shelf.name);
+                              setShelfMenuKey(null);
+                            }}
+                          >
+                            ↺ Reset Shelf Banner
+                          </button>
+                        )}
+                        <button
                           className="danger"
                           onClick={() => {
                             if (window.confirm(`Remove Shelf "${shelf.name}"? (Materials inside will NOT be deleted.)`)) {
@@ -342,7 +386,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           )}
         </>
       ) : (
-        /* ALL MATERIALS TAB */
         <>
           <div className="section-head">
             <span className="section-kicker">ALL LIBRARY MATERIALS ({filteredAllItems.length})</span>
@@ -357,7 +400,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                 return (
                   <article key={it.id} className="item-cover-card editorial-card" onClick={() => onOpenItem(it.id)}>
                     <div className={cov.isNativeBook ? 'cover-art-box' : 'editorial-art-box'}>
-                      <img src={cov.src} alt={it.title} className="cover-art-img" onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = "0"; }} />
+                      <img src={cov.src} alt={it.title} className="cover-art-img" onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = '0'; }} />
                       <span className="card-type-badge">{it.materialType}</span>
                       {isBusy && <div className="busy-overlay">Working…</div>}
                     </div>
@@ -392,7 +435,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                         {(it.nativeCoverDataUrl || it.materialType === 'PDF' || it.materialType === 'YT') && (
                           <button onClick={() => { onRestoreOriginalCover(it.id); setItemMenuId(null); }}>↺ Restore Original Cover</button>
                         )}
-                        <button onClick={() => { onExportItem(it.id); setItemMenuId(null); }}>↗ Export / Combine</button>
+                        <button onClick={() => { onExportItem(it.id); setItemMenuId(null); }}>↗ Export / Mandala</button>
                         <button className="danger" onClick={() => { onDeleteItem(it.id); setItemMenuId(null); }}>✕ Delete Material</button>
                       </div>
                     )}

@@ -31,6 +31,7 @@ import type {
   GateStatus,
   HighlightColor,
   HighlightRect,
+  HighlightStyle,
   KoshCatalog,
   KoshCatalogModel,
   KoshPrefs,
@@ -108,6 +109,7 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [busyShelfName, setBusyShelfName] = useState<string | null>(null);
   const [downloadingBmId, setDownloadingBmId] = useState<string | null>(null);
   const [globalToast, setGlobalToast] = useState<string | null>(null);
 
@@ -294,6 +296,95 @@ export const App: React.FC = () => {
     if (activeShelfKey === name) pushSnapshot({ screen: 'shelves', folderTag: '' });
     notify(`Removed Shelf "${name}" (materials kept safe)`);
   };
+
+  const handleGenerateShelfCover = async (shelfName: string) => {
+    if (!koshUnlocked) {
+      notify('Unlock Yantra Kosh (🔑) to generate $0 AI Shelf Cover.');
+      pushSnapshot({ modal: 'kosh' });
+      return;
+    }
+    setBusyShelfName(shelfName);
+    try {
+      const taggedTitles = vault.items.filter((i) => i.tags.includes(shelfName)).map((i) => i.title).slice(0, 4).join('; ');
+      const svgUri = await koshGenerateBespokeSvgCover(
+        `Shelf: ${shelfName}`,
+        taggedTitles ? `Curated shelf containing: ${taggedTitles}` : `Curated study shelf for ${shelfName}`,
+        [shelfName],
+        koshCatalog,
+        koshPrefs,
+        koshSession
+      );
+      setVault((prev) => ({
+        ...prev,
+        folders: prev.folders.map((f) =>
+          f.tag === shelfName ? { ...f, customCoverDataUrl: svgUri, coverSource: 'ai-svg' } : f
+        ),
+      }));
+      notify(`AI Shelf cover saved for "${shelfName}"`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Shelf cover generation failed.');
+    }
+    setBusyShelfName(null);
+  };
+
+  const handleUploadShelfCover = (shelfName: string, dataUrl: string) => {
+    setVault((prev) => ({
+      ...prev,
+      folders: prev.folders.map((f) =>
+        f.tag === shelfName ? { ...f, customCoverDataUrl: dataUrl, coverSource: 'upload' } : f
+      ),
+    }));
+    notify(`Uploaded custom Shelf cover for "${shelfName}"`);
+  };
+
+  const handleResetShelfCover = (shelfName: string) => {
+    setVault((prev) => ({
+      ...prev,
+      folders: prev.folders.map((f) =>
+        f.tag === shelfName ? { ...f, customCoverDataUrl: undefined, coverSource: 'procedural' } : f
+      ),
+    }));
+    notify(`Reset Shelf banner for "${shelfName}"`);
+  };
+
+  const handleSendToBuiltInMandala = (selectedItems: SanchayaItem[]) => {
+    setVault((prev) => {
+      const existingLabels = new Set(prev.mandalaNodes.map((n) => n.label));
+      const newNodes = [...prev.mandalaNodes];
+      selectedItems.forEach((it) => {
+        const titleLabel = it.title.slice(0, 38) + (it.title.length > 38 ? '…' : '');
+        if (!existingLabels.has(titleLabel)) {
+          existingLabels.add(titleLabel);
+          newNodes.push({
+            id: `n-mat-${it.id}-${Date.now()}`,
+            label: titleLabel,
+            sourceItemId: it.id,
+            x: 14 + ((newNodes.length * 19) % 60),
+            y: 16 + ((newNodes.length * 21) % 58),
+            kind: 'idea',
+          });
+        }
+        it.highlights.slice(0, 6).forEach((h) => {
+          const qLabel = h.quote.slice(0, 36) + (h.quote.length > 36 ? '…' : '');
+          if (!existingLabels.has(qLabel)) {
+            existingLabels.add(qLabel);
+            newNodes.push({
+              id: `n-hl-${h.id}`,
+              label: qLabel,
+              sourceItemId: it.id,
+              x: 14 + ((newNodes.length * 17) % 62),
+              y: 18 + ((newNodes.length * 23) % 58),
+              kind: 'quote',
+            });
+          }
+        });
+      });
+      return { ...prev, mandalaNodes: newNodes };
+    });
+    pushSnapshot({ screen: 'mandala', modal: 'none' });
+    notify(`Loaded ${selectedItems.length} material(s) into Mandala Studio`);
+  };
+
 
   const applyMaterialPatch = (
     itemId: string,
@@ -721,6 +812,7 @@ export const App: React.FC = () => {
           koshPrefs={koshPrefs}
           koshSession={koshSession}
           onClose={stepBack}
+          onSendToBuiltInMandala={handleSendToBuiltInMandala}
         />
       )}
 
@@ -780,7 +872,8 @@ export const App: React.FC = () => {
               items: prev.items.map((it) => (it.id === activeItem.id ? { ...it, bookmarked: !it.bookmarked } : it)),
             }))
           }
-          onAddHighlight={(paragraphIndex: number, quote: string, color: HighlightColor, note?: string, pageNumber?: number, rects?: HighlightRect[]) =>
+          onAddHighlight={(paragraphIndex: number, quote: string, color: HighlightColor, style: HighlightStyle, note?: string, pageNumber?: number, rects?: HighlightRect[]) => {
+            const newId = `hl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) =>
@@ -789,9 +882,33 @@ export const App: React.FC = () => {
                       ...it,
                       highlights: [
                         ...it.highlights,
-                        { id: `hl-${Date.now()}`, paragraphIndex, pageNumber, rects, quote, color, note, createdAt: new Date().toISOString() },
+                        { id: newId, paragraphIndex, pageNumber, rects, quote, color, style, note, createdAt: new Date().toISOString() },
                       ],
                     }
+                  : it
+              ),
+            }));
+            return newId;
+          }}
+          onUpdateHighlight={(highlightId: string, patch) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? {
+                      ...it,
+                      highlights: it.highlights.map((h) => (h.id === highlightId ? { ...h, ...patch } : h)),
+                    }
+                  : it
+              ),
+            }))
+          }
+          onDeleteHighlight={(highlightId: string) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? { ...it, highlights: it.highlights.filter((h) => h.id !== highlightId) }
                   : it
               ),
             }))
@@ -862,20 +979,30 @@ export const App: React.FC = () => {
               ),
             }))
           }
-          onGraftToMandala={(quote: string) =>
+          onAddSketchNote={(dataUrl: string, pageNumber?: number, title?: string) =>
             setVault((prev) => ({
               ...prev,
-              mandalaNodes: [
-                ...prev.mandalaNodes,
-                {
-                  id: `n-${Date.now()}`,
-                  label: quote.slice(0, 34) + (quote.length > 34 ? '…' : ''),
-                  sourceItemId: activeItem.id,
-                  x: 16 + ((prev.mandalaNodes.length * 19) % 58),
-                  y: 18 + ((prev.mandalaNodes.length * 21) % 56),
-                  kind: 'quote',
-                },
-              ],
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? {
+                      ...it,
+                      sketchNotes: [
+                        { id: `skn-${Date.now()}`, pageNumber, title, dataUrl, createdAt: new Date().toISOString() },
+                        ...(it.sketchNotes || []),
+                      ],
+                    }
+                  : it
+              ),
+            }))
+          }
+          onDeleteSketchNote={(sketchNoteId: string) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? { ...it, sketchNotes: (it.sketchNotes || []).filter((s) => s.id !== sketchNoteId) }
+                  : it
+              ),
             }))
           }
           onUpdateTags={(tags) => applyMaterialPatch(activeItem.id, { tags })}
@@ -974,7 +1101,6 @@ export const App: React.FC = () => {
               }
             : undefined
         }
-        onOpenMandala={screen !== 'mandala' ? () => pushSnapshot({ screen: 'mandala', modal: 'none' }) : undefined}
         koshAccessMode={koshSession.accessMode}
         koshKeyCount={koshKeyCount}
         onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
@@ -993,9 +1119,13 @@ export const App: React.FC = () => {
           searchQuery={searchQuery}
           koshUnlocked={koshUnlocked}
           busyItemId={busyItemId}
+          busyShelfName={busyShelfName}
           onCreateShelf={handleCreateShelf}
           onRenameShelf={handleRenameShelf}
           onDeleteShelf={handleDeleteShelf}
+          onGenerateShelfCover={handleGenerateShelfCover}
+          onUploadShelfCover={handleUploadShelfCover}
+          onResetShelfCover={handleResetShelfCover}
           onOpenShelf={(key) => {
             setSearchOpen(false);
             setSearchQuery('');

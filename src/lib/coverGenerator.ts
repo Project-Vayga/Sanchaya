@@ -203,3 +203,72 @@ export async function compressImageDataUrl(srcUrl: string, maxWidth = 420): Prom
     img.src = srcUrl;
   });
 }
+
+
+const SHELF_PALETTES = [
+  { bg: '#2B2420', band: '#3A302A', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+  { bg: '#1F2C2A', band: '#2A3C39', accent: '#D89B32', gold: '#88A47C', ink: '#FAF8F3' },
+  { bg: '#262835', band: '#333648', accent: '#E07A5F', gold: '#D89B32', ink: '#FAF8F3' },
+  { bg: '#352624', band: '#46322F', accent: '#D89B32', gold: '#E8A87C', ink: '#FAF8F3' },
+  { bg: '#242F28', band: '#304036', accent: '#D8522B', gold: '#C5B06B', ink: '#FAF8F3' },
+  { bg: '#2E2A25', band: '#3E3831', accent: '#C46838', gold: '#D89B32', ink: '#FAF8F3' },
+];
+
+export function generateIndependentShelfCoverUri(
+  shelfName: string,
+  kind: 'custom' | 'smart-videos' | 'smart-unsorted'
+): string {
+  const hash = shelfName.split('').reduce((acc, ch, i) => acc + ch.charCodeAt(0) * (i + 7), 31);
+  const pal =
+    kind === 'smart-videos'
+      ? { bg: '#232026', band: '#312D36', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' }
+      : kind === 'smart-unsorted'
+      ? { bg: '#3B342D', band: '#4B433B', accent: '#D89B32', gold: '#E6D5B8', ink: '#FAF8F3' }
+      : SHELF_PALETTES[Math.abs(hash) % SHELF_PALETTES.length];
+
+  const motifIdx = Math.abs(hash) % 4;
+  let motif = '';
+  if (kind === 'smart-videos') {
+    motif = `<circle cx="246" cy="96" r="38" fill="none" stroke="${pal.gold}" stroke-opacity="0.55" stroke-width="1.5"/>
+      <polygon points="236,78 266,96 236,114" fill="${pal.accent}" fill-opacity="0.9"/>
+      <line x1="26" y1="154" x2="184" y2="154" stroke="${pal.gold}" stroke-opacity="0.45" stroke-width="1.4"/>`;
+  } else if (motifIdx === 0) {
+    motif = `<circle cx="248" cy="96" r="44" fill="none" stroke="${pal.gold}" stroke-opacity="0.45" stroke-width="1.4"/>
+      <circle cx="248" cy="96" r="26" fill="none" stroke="${pal.accent}" stroke-opacity="0.7" stroke-width="1.4"/>
+      <circle cx="248" cy="96" r="7" fill="${pal.accent}"/>`;
+  } else if (motifIdx === 1) {
+    motif = `<rect x="206" y="54" width="76" height="76" rx="8" fill="none" stroke="${pal.gold}" stroke-opacity="0.45" stroke-width="1.4" transform="rotate(12 244 92)"/>
+      <rect x="218" y="66" width="52" height="52" rx="4" fill="${pal.accent}" fill-opacity="0.22" stroke="${pal.accent}" stroke-width="1.3"/>`;
+  } else if (motifIdx === 2) {
+    motif = `<path d="M 192 128 Q 222 52 252 128 T 308 128" fill="none" stroke="${pal.gold}" stroke-opacity="0.65" stroke-width="1.6"/>
+      <path d="M 192 104 Q 222 38 252 104 T 308 104" fill="none" stroke="${pal.accent}" stroke-opacity="0.75" stroke-width="1.4"/>`;
+  } else {
+    motif = `<polygon points="246,48 286,124 206,124" fill="none" stroke="${pal.gold}" stroke-opacity="0.55" stroke-width="1.5"/>
+      <polygon points="246,72 272,118 220,118" fill="${pal.accent}" fill-opacity="0.24" stroke="${pal.accent}" stroke-width="1.2"/>`;
+  }
+
+  const monogram = escapeSvg(
+    shelfName
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0] || '')
+      .join('')
+      .toUpperCase() || 'SH'
+  );
+  const subtitle = escapeSvg(
+    kind === 'smart-videos' ? 'VIDEO COLLECTION' : kind === 'smart-unsorted' ? 'INBOX QUEUE' : 'CURATED SHELF'
+  );
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">
+    <rect width="320" height="180" fill="${pal.bg}"/>
+    <rect x="0" y="0" width="12" height="180" fill="${pal.accent}"/>
+    <rect x="12" y="0" width="156" height="180" fill="${pal.band}" fill-opacity="0.55"/>
+    <rect x="24" y="20" width="276" height="140" rx="6" fill="none" stroke="${pal.ink}" stroke-opacity="0.12" stroke-width="1"/>
+    ${motif}
+    <text x="36" y="106" font-family="Georgia, serif" font-size="42" font-weight="700" fill="${pal.ink}" fill-opacity="0.92">${monogram}</text>
+    <text x="36" y="136" font-family="monospace" font-size="9" letter-spacing="1.8" fill="${pal.gold}">${subtitle}</text>
+  </svg>`;
+
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}

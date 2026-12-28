@@ -20,12 +20,23 @@ export type CloudProvider = 'local' | 'google' | 'microsoft' | 'apple';
 export type ViewMode = 'grid' | 'list';
 export type SortMode = 'recent' | 'frequent' | 'alpha' | 'pinned';
 export type PaperTheme = 'white' | 'ivory' | 'sepia' | 'dark';
-export type FontFamilyKey = 'EB Garamond' | 'Literata' | 'Merriweather' | 'Inter';
+export type FontFamilyKey =
+  | 'EB Garamond'
+  | 'Literata'
+  | 'Source Serif 4'
+  | 'Lora'
+  | 'Crimson Pro'
+  | 'Merriweather'
+  | 'Inter'
+  | 'IBM Plex Sans'
+  | 'DM Sans'
+  | 'Lexend';
 export type PageLayoutMode = 'auto' | '1-page' | '2-page';
 export type ReadingFlowMode = 'paginated' | 'scroll';
 export type PdfViewMode = 'original' | 'reflow';
 export type PdfFitMode = 'fit-width' | 'fit-page';
 export type HighlightColor = 'amber' | 'sage' | 'indigo' | 'terracotta';
+export type HighlightStyle = 'highlight' | 'underline';
 export type GateStatus = 'pending' | 'accepted' | 'held' | 'rejected';
 
 export interface ContentBlock {
@@ -49,6 +60,7 @@ export interface HighlightItem {
   rects?: HighlightRect[];
   quote: string;
   color: HighlightColor;
+  style?: HighlightStyle;
   note?: string;
   createdAt: string;
 }
@@ -57,6 +69,14 @@ export interface NoteItem {
   id: string;
   pageNumber?: number;
   text: string;
+  createdAt: string;
+}
+
+export interface SketchNoteItem {
+  id: string;
+  pageNumber?: number;
+  title?: string;
+  dataUrl: string;
   createdAt: string;
 }
 
@@ -95,9 +115,7 @@ export interface SanchayaItem {
   lastOpenedAt: string;
   language: string;
   coverSeed: number;
-  /** Legacy / active resolved cover data URL (kept in sync for exports & backwards compatibility) */
   coverDataUrl?: string;
-  /** Non-destructive 3-tier cover slots */
   nativeCoverDataUrl?: string;
   aiSvgCoverDataUrl?: string;
   aiRasterCoverDataUrl?: string;
@@ -111,6 +129,7 @@ export interface SanchayaItem {
   blocks?: ContentBlock[];
   highlights: HighlightItem[];
   notes?: NoteItem[];
+  sketchNotes?: SketchNoteItem[];
   sketches: SketchStroke[];
   videoUrl?: string;
   packageFiles?: PackageEntry[];
@@ -140,6 +159,8 @@ export interface FolderMeta {
   pinned: boolean;
   usageCount: number;
   lastActiveAt: string;
+  customCoverDataUrl?: string;
+  coverSource?: 'procedural' | 'ai-svg' | 'upload';
 }
 
 export interface ReaderPrefs {

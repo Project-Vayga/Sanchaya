@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
-import type { HighlightColor, HighlightItem, HighlightRect, PaperTheme, PdfFitMode } from '../types/sanchaya';
+import type {
+  HighlightColor,
+  HighlightItem,
+  HighlightRect,
+  PaperTheme,
+  PdfFitMode,
+  SketchStroke,
+} from '../types/sanchaya';
 
 export type PdfDocHandle = Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']>;
 type PdfRenderTask = ReturnType<Awaited<ReturnType<PdfDocHandle['getPage']>>['render']>;
@@ -16,7 +23,15 @@ interface PdfPageCanvasProps {
   theme: PaperTheme;
   brightness: number;
   sketchMode?: boolean;
+  markupTool?: 'pen' | 'highlighter' | 'eraser';
+  markupColor?: string;
+  markupSize?: 'fine' | 'med' | 'broad';
+  pageSketches?: SketchStroke[];
+  onAddSketchStroke?: (stroke: SketchStroke) => void;
+  onEraseSketch?: (strokeId: string) => void;
+  onAutoActivateSketch?: () => void;
   highlights?: HighlightItem[];
+  onTapHighlight?: (highlight: HighlightItem) => void;
   highlightQuery?: string;
 }
 
@@ -41,6 +56,13 @@ const HL_RGBA: Record<HighlightColor, string> = {
   sage: 'rgba(110, 155, 99, 0.38)',
   indigo: 'rgba(91, 118, 178, 0.34)',
   terracotta: 'rgba(216, 82, 43, 0.34)',
+};
+
+const HL_BORDER: Record<HighlightColor, string> = {
+  amber: '#D89B32',
+  sage: '#5E8A54',
+  indigo: '#4F6BA8',
+  terracotta: '#D8522B',
 };
 
 function multiplyTransform(m1: number[], m2: number[]): number[] {
@@ -105,14 +127,25 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   zoomScale,
   theme,
   brightness,
-  sketchMode,
+  sketchMode = false,
+  markupTool = 'pen',
+  markupColor = '#D8522B',
+  markupSize = 'med',
+  pageSketches = [],
+  onAddSketchStroke,
+  onEraseSketch,
+  onAutoActivateSketch,
   highlights = [],
+  onTapHighlight,
   highlightQuery,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const inkSvgRef = useRef<SVGSVGElement | null>(null);
+  const activeStrokeRef = useRef<SketchStroke | null>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
   const [dims, setDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [spans, setSpans] = useState<TextSpanBox[]>([]);
+  const [liveStroke, setLiveStroke] = useState<SketchStroke | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -237,17 +270,87 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     };
   }, [pdfDoc, pageNumber, maxWidth, maxHeight, fitMode, autoCrop, zoomScale, highlightQuery]);
 
-  // Compute rendered highlight rectangles for this page (supports exact saved rects + legacy quote fallback!)
+  // Page-anchored drawing handlers (scroll & zoom locked directly to the PDF page!)
+  const eraseNear = (px: number, py: number) => {
+    if (!onEraseSketch) return;
+    for (const st of pageSketches) {
+      if (st.points.some((pt) => Math.hypot(pt.x - px, pt.y - py) < 3.4)) {
+        onEraseSketch(st.id);
+        return;
+      }
+    }
+  };
+
+  const startPageStroke = (e: React.PointerEvent<Element>) => {
+    const isApplePencil = e.pointerType === 'pen';
+    if (!sketchMode && !isApplePencil) return;
+    if (isApplePencil && !sketchMode && onAutoActivateSketch) {
+      onAutoActivateSketch();
+    }
+    const svg = inkSvgRef.current;
+    if (!svg) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch {}
+
+    const rect = svg.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+
+    if (markupTool === 'eraser') {
+      eraseNear(x, y);
+      activeStrokeRef.current = { id: 'eraser', pageNumber, color: '', width: 0, points: [{ x, y }] };
+      return;
+    }
+
+    const isHl = markupTool === 'highlighter';
+    const sw = isHl
+      ? markupSize === 'fine' ? 1.8 : markupSize === 'broad' ? 3.8 : 2.6
+      : markupSize === 'fine' ? 0.28 : markupSize === 'broad' ? 0.82 : 0.48;
+
+    const stroke: SketchStroke = {
+      id: `sk-${Date.now()}`,
+      pageNumber,
+      tool: markupTool,
+      color: markupColor,
+      width: sw,
+      opacity: isHl ? 0.36 : 0.94,
+      points: [{ x, y }],
+    };
+    activeStrokeRef.current = stroke;
+    setLiveStroke({ ...stroke, points: [{ x, y }] });
+  };
+
+  const movePageStroke = (e: React.PointerEvent<Element>) => {
+    if (!activeStrokeRef.current || !inkSvgRef.current) return;
+    e.preventDefault();
+    const rect = inkSvgRef.current.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+    if (activeStrokeRef.current.id === 'eraser') {
+      eraseNear(x, y);
+      return;
+    }
+    activeStrokeRef.current.points.push({ x, y });
+    setLiveStroke({ ...activeStrokeRef.current, points: [...activeStrokeRef.current.points] });
+  };
+
+  const endPageStroke = () => {
+    if (activeStrokeRef.current && activeStrokeRef.current.id !== 'eraser' && activeStrokeRef.current.points.length > 1) {
+      onAddSketchStroke?.({ ...activeStrokeRef.current, points: [...activeStrokeRef.current.points] });
+    }
+    activeStrokeRef.current = null;
+    setLiveStroke(null);
+  };
+
+  // Saved highlight overlays (supports both Color Highlight & Underline + tappable for edit/delete)
   const pageHighlightOverlays = useMemo(() => {
-    const pageHls = highlights.filter((h) => !h.pageNumber || h.pageNumber === pageNumber);
-    const rendered: Array<{ key: string; color: string; rect: HighlightRect }> = [];
+    const pageHls = highlights.filter((h) => h.pageNumber === pageNumber);
+    const rendered: Array<{ key: string; highlight: HighlightItem; rect: HighlightRect }> = [];
 
     for (const h of pageHls) {
-      const color = HL_RGBA[h.color] || HL_RGBA.amber;
-      if (h.rects && h.rects.length > 0 && h.pageNumber === pageNumber) {
-        h.rects.forEach((r, idx) => {
-          rendered.push({ key: `${h.id}-${idx}`, color, rect: r });
-        });
+      if (h.rects && h.rects.length > 0) {
+        h.rects.forEach((r, idx) => rendered.push({ key: `${h.id}-${idx}`, highlight: h, rect: r }));
       } else if (dims.w > 10 && dims.h > 10 && spans.length > 0 && h.quote.trim().length > 2) {
         const needle = h.quote.trim().toLowerCase().replace(/\s+/g, ' ');
         const words = needle.split(' ').filter((w) => w.length >= 3);
@@ -258,7 +361,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           if (hit) {
             rendered.push({
               key: `${h.id}-fb-${sIdx}`,
-              color,
+              highlight: h,
               rect: {
                 x: (sp.left / dims.w) * 100,
                 y: (sp.top / dims.h) * 100,
@@ -273,6 +376,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     return rendered;
   }, [highlights, pageNumber, spans, dims.w, dims.h]);
 
+  const allStrokes = [...pageSketches, ...(liveStroke ? [liveStroke] : [])];
+
   return (
     <div
       className={`pdf-page-frame pdf-theme-${theme}`}
@@ -282,30 +387,17 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         height: dims.h || undefined,
         filter: `brightness(${brightness}%)`,
       }}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'pen' && !sketchMode) startPageStroke(e);
+      }}
     >
       <canvas
         ref={canvasRef}
         className="pdf-canvas"
         style={{ width: dims.w || '100%', height: dims.h || '100%' }}
       />
-      {/* Visual Saved Highlights Layer (renders directly over PDF pages!) */}
-      {pageHighlightOverlays.length > 0 && (
-        <div className="pdf-highlight-layer" aria-hidden="true">
-          {pageHighlightOverlays.map((hl) => (
-            <div
-              key={hl.key}
-              className="pdf-hl-rect"
-              style={{
-                left: `${hl.rect.x}%`,
-                top: `${hl.rect.y}%`,
-                width: `${hl.rect.w}%`,
-                height: `${hl.rect.h}%`,
-                background: hl.color,
-              }}
-            />
-          ))}
-        </div>
-      )}
+
+      {/* Text Layer */}
       <div
         className={`pdf-text-layer ${sketchMode ? 'sketch-disabled' : ''}`}
         aria-label={`Page ${pageNumber} text layer`}
@@ -325,6 +417,68 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           </span>
         ))}
       </div>
+
+      {/* Saved Highlights & Underlines Layer (tappable to change color or delete!) */}
+      {pageHighlightOverlays.length > 0 && (
+        <div className="pdf-highlight-layer">
+          {pageHighlightOverlays.map((hl) => {
+            const isUnderline = hl.highlight.style === 'underline';
+            const fill = HL_RGBA[hl.highlight.color] || HL_RGBA.amber;
+            const border = HL_BORDER[hl.highlight.color] || HL_BORDER.amber;
+            return (
+              <div
+                key={hl.key}
+                className={`pdf-hl-rect ${isUnderline ? 'is-underline' : ''} ${!sketchMode && onTapHighlight ? 'tappable' : ''}`}
+                style={{
+                  left: `${hl.rect.x}%`,
+                  top: `${hl.rect.y}%`,
+                  width: `${hl.rect.w}%`,
+                  height: `${hl.rect.h}%`,
+                  background: isUnderline ? 'transparent' : fill,
+                  borderBottom: isUnderline ? `2.5px solid ${border}` : undefined,
+                }}
+                onClick={(e) => {
+                  if (sketchMode || !onTapHighlight) return;
+                  const sel = window.getSelection()?.toString().trim();
+                  if (sel && sel.length > 1) return;
+                  e.stopPropagation();
+                  onTapHighlight(hl.highlight);
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {/* Page-Anchored Ink Overlay (underlines, circles, marker sweeps lock to PDF page!) */}
+      <svg
+        ref={inkSvgRef}
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className={`pdf-page-ink-svg ${sketchMode ? 'drawing' : ''}`}
+        onPointerDown={startPageStroke}
+        onPointerMove={movePageStroke}
+        onPointerUp={endPageStroke}
+        onPointerCancel={endPageStroke}
+      >
+        {allStrokes.map((st) => {
+          const isHl = st.tool === 'highlighter';
+          const sw = st.width ? (st.width > 4 ? 0.5 : st.width) : 0.48;
+          return (
+            <polyline
+              key={st.id}
+              fill="none"
+              stroke={st.color}
+              strokeWidth={sw}
+              strokeOpacity={st.opacity ?? (isHl ? 0.36 : 0.94)}
+              strokeLinecap={isHl ? 'butt' : 'round'}
+              strokeLinejoin="round"
+              style={isHl ? { mixBlendMode: 'multiply' } : undefined}
+              points={st.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+            />
+          );
+        })}
+      </svg>
     </div>
   );
 };
