@@ -3,8 +3,10 @@ import { DEFAULT_GOOGLE_CLIENT_ID, DEFAULT_KOSH_PREFS } from '../data/seedVault'
 import { canonicalProviderId } from './koshCatalog';
 
 export const DESIGNATED_VAULT_FOLDER = 'YantraVault';
-const KOSH_PREFS_KEY = 'sanchaya_kosh_prefs_v1';
+const KOSH_PREFS_KEY = 'sanchaya_kosh_prefs_v2';
+const LEGACY_KOSH_PREFS_KEY = 'sanchaya_kosh_prefs_v1';
 const LOCAL_VAULT_ENVELOPE_KEY = 'sanchaya_local_yantra_vault_v2';
+const LOCAL_INVITE_CACHE_KEY = 'sanchaya_local_yantra_invite_v1';
 const SAVED_VAULT_PASSPHRASES_KEY = 'sutra_saved_vault_passphrases_v2';
 const LEGACY_V3_KEY_VAULT = 'sanchaya_keys_v1';
 const GOOGLE_DRIVE_SCOPES =
@@ -192,7 +194,8 @@ export async function createSharedInvitation(params: {
 
 export async function redeemSharedInvitation(
   rawCodeOrJson: string,
-  sharePassphrase: string
+  sharePassphrase: string,
+  remember: 'none' | 'session' | 'device' = 'device'
 ): Promise<KoshRuntimeSession> {
   const trimmed = rawCodeOrJson.trim();
   const env: YantraInviteEnvelope = trimmed.startsWith('YKINV1:')
@@ -211,6 +214,16 @@ export async function redeemSharedInvitation(
     throw new Error('This shared invitation has expired.');
   }
 
+  // Persist encrypted invite + remembered passphrase so page refresh stays unlocked
+  if (remember !== 'none') {
+    try {
+      window.localStorage.setItem(LOCAL_INVITE_CACHE_KEY, JSON.stringify({ code: trimmed, label: env.label }));
+      writeSharedPassphrase(sharePassphrase, remember, '__invite__');
+    } catch {
+      // Ignore
+    }
+  }
+
   return {
     accessMode: 'shared',
     vaultName: env.label || 'Shared Access',
@@ -222,15 +235,35 @@ export async function redeemSharedInvitation(
   };
 }
 
+export function clearCachedInvite(): void {
+  try {
+    window.localStorage.removeItem(LOCAL_INVITE_CACHE_KEY);
+    writeSharedPassphrase('', 'none', '__invite__');
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadKoshPrefs(): KoshPrefs {
   try {
-    const raw = window.localStorage.getItem(KOSH_PREFS_KEY);
+    const raw = window.localStorage.getItem(KOSH_PREFS_KEY) || window.localStorage.getItem(LEGACY_KOSH_PREFS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<KoshPrefs>;
+      const parsed = JSON.parse(raw) as Partial<KoshPrefs> & { autoCoverWhenMissing?: boolean };
+      const bindings = { ...DEFAULT_KOSH_PREFS.bindings, ...(parsed.bindings || {}) };
+      // Clean out broken :batch models automatically on load
+      (Object.keys(bindings) as KoshProcessId[]).forEach((proc) => {
+        if (bindings[proc]?.modelId && /:batch$/i.test(bindings[proc].modelId)) {
+          bindings[proc] = { ...DEFAULT_KOSH_PREFS.bindings[proc] };
+        }
+      });
       return {
         ...DEFAULT_KOSH_PREFS,
         ...parsed,
-        bindings: { ...DEFAULT_KOSH_PREFS.bindings, ...(parsed.bindings || {}) },
+        bindings,
+        autoSvgCoverWhenMissing:
+          typeof parsed.autoSvgCoverWhenMissing === 'boolean'
+            ? parsed.autoSvgCoverWhenMissing
+            : DEFAULT_KOSH_PREFS.autoSvgCoverWhenMissing,
         googleClientId: parsed.googleClientId || DEFAULT_GOOGLE_CLIENT_ID,
       };
     }
@@ -259,21 +292,45 @@ export function loadLegacyOpenRouterKey(): string {
   }
 }
 
-export function saveLocalEncryptedVault(fileName: string, envelope: YantraVaultEnvelope): void {
+export interface CachedLocalVault {
+  fileName: string;
+  envelope: YantraVaultEnvelope;
+  source?: 'drive' | 'local';
+  driveFileId?: string;
+}
+
+export function saveLocalEncryptedVault(
+  fileName: string,
+  envelope: YantraVaultEnvelope,
+  meta?: { source?: 'drive' | 'local'; driveFileId?: string }
+): void {
   try {
-    window.localStorage.setItem(LOCAL_VAULT_ENVELOPE_KEY, JSON.stringify({ fileName, envelope }));
+    window.localStorage.setItem(
+      LOCAL_VAULT_ENVELOPE_KEY,
+      JSON.stringify({
+        fileName,
+        envelope,
+        source: meta?.source || 'local',
+        driveFileId: meta?.driveFileId,
+      })
+    );
   } catch {
     // Ignore
   }
 }
 
-export function loadLocalEncryptedVault(): { fileName: string; envelope: YantraVaultEnvelope } | null {
+export function loadLocalEncryptedVault(): CachedLocalVault | null {
   try {
     const raw = window.localStorage.getItem(LOCAL_VAULT_ENVELOPE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { fileName?: string; envelope?: YantraVaultEnvelope };
+    const parsed = JSON.parse(raw) as Partial<CachedLocalVault>;
     if (parsed?.envelope?.ciphertext) {
-      return { fileName: parsed.fileName || 'my-key-vault.yantra-vault', envelope: parsed.envelope };
+      return {
+        fileName: parsed.fileName || 'my-key-vault.yantra-vault',
+        envelope: parsed.envelope,
+        source: parsed.source || 'local',
+        driveFileId: parsed.driveFileId,
+      };
     }
   } catch {
     // Ignore
@@ -287,7 +344,7 @@ export function readSharedPassphrase(fileName = 'default'): string {
     try {
       const map = JSON.parse(store.getItem(SAVED_VAULT_PASSPHRASES_KEY) || '{}') as Record<string, string>;
       if (map[clean]) return map[clean];
-      if (map.default) return map.default;
+      if (clean !== '__invite__' && map.default) return map.default;
     } catch {
       // Ignore
     }
@@ -301,6 +358,7 @@ export function writeSharedPassphrase(passphrase: string, remember: 'none' | 'se
     try {
       const map = JSON.parse(store.getItem(SAVED_VAULT_PASSPHRASES_KEY) || '{}') as Record<string, string>;
       delete map[clean];
+      if (clean !== '__invite__' && remember === 'none') delete map.default;
       if (Object.keys(map).length === 0) store.removeItem(SAVED_VAULT_PASSPHRASES_KEY);
       else store.setItem(SAVED_VAULT_PASSPHRASES_KEY, JSON.stringify(map));
     } catch {
@@ -312,11 +370,72 @@ export function writeSharedPassphrase(passphrase: string, remember: 'none' | 'se
   try {
     const map = JSON.parse(target.getItem(SAVED_VAULT_PASSPHRASES_KEY) || '{}') as Record<string, string>;
     map[clean] = passphrase.trim();
-    map.default = passphrase.trim();
+    if (clean !== '__invite__') map.default = passphrase.trim();
     target.setItem(SAVED_VAULT_PASSPHRASES_KEY, JSON.stringify(map));
   } catch {
     // Ignore
   }
+}
+
+export function clearAllRememberedPassphrases(): void {
+  for (const store of [window.sessionStorage, window.localStorage]) {
+    try {
+      store.removeItem(SAVED_VAULT_PASSPHRASES_KEY);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+/**
+ * Automatically restores an unlocked Yantra Kosh session on page reload whenever:
+ * 1) An encrypted .yantra-vault envelope (cached from Drive or Local) + remembered passphrase exist, OR
+ * 2) A redeemed shared invitation + remembered invite passphrase exist.
+ */
+export async function tryAutoUnlockSavedSession(): Promise<KoshRuntimeSession | null> {
+  // 1. Owned cached .yantra-vault (local or Drive-synced)
+  const cachedVault = loadLocalEncryptedVault();
+  if (cachedVault) {
+    const pass = readSharedPassphrase(cachedVault.fileName) || readSharedPassphrase('default');
+    if (pass) {
+      try {
+        const payload = await decryptYantraEnvelope(
+          cachedVault.envelope as unknown as Record<string, unknown>,
+          pass
+        );
+        const keys = extractKeysFromPayload(payload);
+        if (Object.keys(keys).length > 0) {
+          return {
+            accessMode: 'owned',
+            vaultName: cachedVault.fileName,
+            vaultSource: cachedVault.source || 'local',
+            driveFileId: cachedVault.driveFileId,
+            keys,
+            rawPayload: payload,
+            passphrase: pass,
+          };
+        }
+      } catch {
+        // Passphrase changed or invalid; stay safely locked
+      }
+    }
+  }
+
+  // 2. Shared invite cached session
+  try {
+    const rawInv = window.localStorage.getItem(LOCAL_INVITE_CACHE_KEY);
+    const invPass = readSharedPassphrase('__invite__');
+    if (rawInv && invPass) {
+      const parsed = JSON.parse(rawInv) as { code?: string };
+      if (parsed.code) {
+        return await redeemSharedInvitation(parsed.code, invPass, 'none');
+      }
+    }
+  } catch {
+    // Expired or invalid invite
+  }
+
+  return null;
 }
 
 declare global {

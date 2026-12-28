@@ -9,23 +9,21 @@ import {
 } from '../lib/importer';
 
 interface ImportModalProps {
-  existingTags: string[];
+  existingShelves: string[];
   defaultTag?: string;
   defaultMode?: 'file' | 'url' | 'manual';
-  activeShelfId: string;
   koshAccessMode: KoshAccessMode;
   koshPrefs: KoshPrefs;
   prefillShare?: { url?: string; title?: string; text?: string } | null;
   onClose: () => void;
-  onImportedFiles: (results: ParsedImportResult[], runAutoTag: boolean) => void;
+  onImportedFiles: (results: ParsedImportResult[], autoEnrichTags: boolean) => void;
   onSavedBookmark: (bookmark: BookmarkItem) => void;
 }
 
 export const ImportModal: React.FC<ImportModalProps> = ({
-  existingTags,
+  existingShelves,
   defaultTag,
   defaultMode,
-  activeShelfId,
   koshAccessMode,
   koshPrefs,
   prefillShare,
@@ -36,7 +34,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [mode, setMode] = useState<'file' | 'url' | 'manual'>(
     prefillShare?.url ? 'url' : prefillShare?.text ? 'manual' : defaultMode || 'file'
   );
-  const [tagInput, setTagInput] = useState(defaultTag || existingTags[0] || '');
+  const [tagInput, setTagInput] = useState(defaultTag || '');
   const [useAiTags, setUseAiTags] = useState(koshAccessMode !== 'locked' && koshPrefs.autoTagOnImport);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -79,10 +77,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     for (const file of files) {
       try {
         setStatusMsg(`Reading ${file.name}…`);
-        const parsed = await importLocalFile(file, {
-          tags: tags.length > 0 ? tags : ['Reading Room'],
-          shelfId: activeShelfId,
-        });
+        const parsed = await importLocalFile(file, { tags, shelfId: 'all' });
         results.push(parsed);
       } catch (err) {
         errors.push(`${file.name}: ${err instanceof Error ? err.message : 'Unable to read file'}`);
@@ -107,8 +102,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     try {
       const tags = parseTagList();
       const parsed = await clipWebOrYouTubeUrl(urlInput.trim(), {
-        tags: tags.length > 0 ? tags : ['Reading Room'],
-        shelfId: activeShelfId,
+        tags,
+        shelfId: 'all',
         jinaApiKey: koshPrefs.jinaApiKey,
       });
       setBusy(false);
@@ -123,7 +118,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const handleSaveBookmark = async () => {
     if (!urlInput.trim()) return;
     setBusy(true);
-    setStatusMsg('Saving lightweight bookmark…');
+    setStatusMsg('Saving lightweight bookmark (0 AI calls)…');
     try {
       const bm = await createBookmarkFromUrl(urlInput.trim(), {
         tags: parseTagList(),
@@ -145,7 +140,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const tags = parseTagList();
     const { blocks, leadImage } = markdownToBlocks(manualBody.trim() || 'Saved into Sanchaya.');
     const paragraphs = blocks.filter((b) => b.text).map((b) => b.text!);
-    const desc = paragraphs[0] ? (paragraphs[0].length > 115 ? `${paragraphs[0].slice(0, 112)}…` : paragraphs[0]) : 'Saved reading note';
+    const desc =
+      paragraphs.find((p) => !p.toLowerCase().startsWith(manualTitle.trim().toLowerCase().slice(0, 20)))?.slice(0, 115) ||
+      'Saved reading note';
     const item: SanchayaItem = {
       id: `mat-${Date.now()}`,
       title: manualTitle.trim(),
@@ -153,8 +150,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       author: 'Pasted Article / Note',
       kind: 'document',
       materialType: 'MD',
-      tags: tags.length > 0 ? tags : ['Reading Room'],
-      shelfId: activeShelfId === 'all' ? 'study' : activeShelfId,
+      tags,
+      shelfId: 'all',
       storage: 'local',
       sizeLabel: '0.1 MB',
       progress: 0,
@@ -164,10 +161,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       language: 'en',
       coverSeed: Math.floor(Math.random() * 900) + 100,
       coverDataUrl: leadImage,
+      nativeCoverDataUrl: leadImage,
+      activeCoverMode: leadImage ? 'native' : 'procedural',
       coverSource: leadImage ? 'native' : 'procedural',
       paragraphs,
       blocks,
       highlights: [],
+      notes: [],
       sketches: [],
     };
     onImportedFiles([{ item }], useAiTags && tags.length === 0);
@@ -189,18 +189,18 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         </div>
 
         <label className="form-stack" style={{ marginBottom: 10 }}>
-          <span>Category Folder Tag(s) {koshAccessMode !== 'locked' ? '(blank = Kosh auto-tag)' : ''}</span>
+          <span>Shelf Tag(s) {koshAccessMode !== 'locked' ? '(blank = Kosh auto-tag or Unsorted)' : '(blank = Unsorted / Videos)'}</span>
           <input
             value={tagInput}
             onChange={(e) => setTagInput(e.target.value)}
-            placeholder={koshAccessMode !== 'locked' ? 'Auto-tag via Yantra Kosh or type tags…' : 'e.g., AI Models, Research'}
+            placeholder={koshAccessMode !== 'locked' ? 'Leave blank for Kosh auto-tag, or type Shelf names…' : 'e.g., AI Strategy, Yantra OS'}
             disabled={busy}
           />
         </label>
 
-        {existingTags.length > 0 && (
+        {existingShelves.length > 0 && (
           <div className="tag-cloud" style={{ marginTop: 0, marginBottom: 10 }}>
-            {existingTags.map((t) => (
+            {existingShelves.map((t) => (
               <button
                 key={t}
                 type="button"
@@ -219,7 +219,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         {koshAccessMode !== 'locked' && (
           <label className="checkbox-row" style={{ marginBottom: 12 }}>
             <input type="checkbox" checked={useAiTags} onChange={(e) => setUseAiTags(e.target.checked)} />
-            <span>✦ Auto-tag &amp; describe with Yantra Kosh when tag box is empty</span>
+            <span>✦ Auto-tag &amp; describe via Yantra Kosh when Shelf tag box is blank</span>
           </label>
         )}
 
@@ -283,14 +283,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               <input value={bmNote} onChange={(e) => setBmNote(e.target.value)} placeholder="Why I saved this link…" disabled={busy} />
             </label>
             <p className="modal-desc" style={{ margin: 0 }}>
-              X links bypass the login wall and straight-clip linked articles or long-form X posts cleanly. Save as a lightweight <strong>Bookmark</strong> for later, or <strong>Clip to Reading Room</strong> now.
+              X links bypass the login wall and straight-clip linked articles or long-form X posts cleanly. Save as a lightweight <strong>Bookmark</strong>, or <strong>Clip to Library</strong> now.
             </p>
             <div className="two-inputs">
               <button type="button" className="pill" style={{ padding: '10px 14px', fontWeight: 600 }} disabled={busy || !urlInput.trim()} onClick={handleSaveBookmark}>
                 {busy ? 'Working…' : '🔖 Save Bookmark'}
               </button>
               <button type="button" className="primary-btn" disabled={busy || !urlInput.trim()} onClick={handleClipUrl}>
-                {busy ? statusMsg || 'Clipping…' : '↓ Clip to Reading Room'}
+                {busy ? statusMsg || 'Clipping…' : '↓ Clip to Library'}
               </button>
             </div>
           </div>
@@ -306,7 +306,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               <span>Text / Markdown Content</span>
               <textarea rows={6} value={manualBody} onChange={(e) => setManualBody(e.target.value)} placeholder="Paste clean text or Markdown…" />
             </label>
-            <button type="submit" className="primary-btn">Save to Reading Room</button>
+            <button type="submit" className="primary-btn">Save to Library</button>
           </form>
         )}
 

@@ -1,4 +1,4 @@
-import type { MaterialType, SanchayaItem, VaultState } from '../types/sanchaya';
+import type { CoverMode, MaterialType, SanchayaItem, VaultState } from '../types/sanchaya';
 import {
   EMPTY_VAULT,
   LEGACY_DUMMY_CARD_IDS,
@@ -11,6 +11,12 @@ const DB_VERSION = 2;
 const STATE_STORE = 'state';
 const BLOB_STORE = 'blobs';
 const KEY = 'root';
+
+function extractYtId(url?: string): string | null {
+  if (!url) return null;
+  const m = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
 
 function inferMaterialType(item: Partial<SanchayaItem>): MaterialType {
   if (item.materialType) return item.materialType;
@@ -30,14 +36,35 @@ function inferMaterialType(item: Partial<SanchayaItem>): MaterialType {
   return 'TXT';
 }
 
+function isBadDescription(desc: string, title: string): boolean {
+  const d = desc.trim().toLowerCase();
+  const t = title.trim().toLowerCase();
+  if (d.length < 6) return true;
+  if (d.startsWith('linked youtube material saved')) return true;
+  if (d.startsWith('youtube video study material')) return true;
+  if (t.length > 14 && (d === t || d.startsWith(t.slice(0, Math.min(28, t.length))))) return true;
+  // Detect jammed v0.2 PDF uppercase runs without spaces
+  if (/[A-Z]{14,}/.test(desc)) return true;
+  return false;
+}
+
 export function deriveMaterialDescription(item: Partial<SanchayaItem>): string {
-  if (item.description && item.description.trim().length > 4) return item.description.trim();
-  const firstMeaningful = (item.paragraphs || []).find((p) => p && p.trim().length > 24);
-  if (firstMeaningful) {
-    const clean = firstMeaningful.replace(/\s+/g, ' ').trim();
+  const title = item.title || '';
+  if (item.description && !isBadDescription(item.description, title)) {
+    return item.description.trim();
+  }
+  const cleanPara = (item.paragraphs || []).find((p) => {
+    const clean = (p || '').replace(/\s+/g, ' ').trim();
+    return clean.length > 28 && !isBadDescription(clean, title);
+  });
+  if (cleanPara) {
+    const clean = cleanPara.replace(/\s+/g, ' ').trim();
     return clean.length > 115 ? `${clean.slice(0, 112).trim()}…` : clean;
   }
-  return item.author || `${inferMaterialType(item)} material saved in Sanchaya`;
+  const mType = inferMaterialType(item);
+  if (mType === 'YT') return `YouTube video · ${(item.author || 'Video study material').replace(/\s*·\s*YouTube$/i, '')}`;
+  if (mType === 'PDF') return item.totalPages ? `${item.totalPages}-page PDF document` : 'PDF document in Sanchaya';
+  return item.author || `${mType} material in Sanchaya`;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -56,45 +83,76 @@ function openDb(): Promise<IDBDatabase> {
 function migrateVault(raw: VaultState | undefined): VaultState {
   if (!raw) return EMPTY_VAULT;
 
-  const cleanedItems = (raw.items || [])
+  const cleanedItems: SanchayaItem[] = (raw.items || [])
     .filter((it) => !LEGACY_DUMMY_ITEM_IDS.has(it.id))
-    .map((it) => ({
-      ...it,
-      materialType: inferMaterialType(it),
-      description: deriveMaterialDescription(it),
-      coverSource: it.coverSource || (it.coverDataUrl ? 'native' : 'procedural'),
-      blocks:
-        it.blocks && it.blocks.length > 0
-          ? it.blocks
-          : (it.paragraphs || []).map((text) => ({ type: 'p' as const, text })),
-    }));
+    .map((it) => {
+      const mType = inferMaterialType(it);
+      let nativeCover = it.nativeCoverDataUrl;
+      if (!nativeCover && it.coverDataUrl && it.coverSource !== 'ai') {
+        nativeCover = it.coverDataUrl;
+      }
+      // Auto-rescue YouTube native thumbnail if previously wiped in v0.4
+      if (!nativeCover && mType === 'YT') {
+        const ytId = extractYtId(it.videoUrl || it.sourceUrl);
+        if (ytId) nativeCover = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+      }
+      const aiRaster = it.aiRasterCoverDataUrl || (it.coverSource === 'ai' ? it.coverDataUrl : undefined);
+      const aiSvg = it.aiSvgCoverDataUrl;
+      let activeMode: CoverMode = it.activeCoverMode || (nativeCover ? 'native' : aiSvg ? 'ai-svg' : aiRaster ? 'ai-raster' : 'procedural');
+      if (activeMode === 'procedural' && nativeCover && (mType === 'YT' || mType === 'PDF' || mType === 'EPUB')) {
+        activeMode = 'native';
+      }
 
-  const usedTags = new Set<string>();
-  const usedShelves = new Set<string>();
+      return {
+        ...it,
+        materialType: mType,
+        description: deriveMaterialDescription({ ...it, materialType: mType }),
+        nativeCoverDataUrl: nativeCover,
+        aiSvgCoverDataUrl: aiSvg,
+        aiRasterCoverDataUrl: aiRaster,
+        activeCoverMode: activeMode,
+        coverDataUrl:
+          activeMode === 'native'
+            ? nativeCover
+            : activeMode === 'ai-svg'
+            ? aiSvg
+            : activeMode === 'ai-raster'
+            ? aiRaster
+            : it.coverDataUrl,
+        notes: Array.isArray(it.notes) ? it.notes : [],
+        blocks:
+          it.blocks && it.blocks.length > 0
+            ? it.blocks
+            : (it.paragraphs || []).map((text) => ({ type: 'p' as const, text })),
+      };
+    });
+
+  // Preserve explicitly created shelves/folders even when empty, and ensure every item tag has a folder record
+  const now = new Date().toISOString();
+  const folderMap = new Map((raw.folders || []).map((f) => [f.tag, f]));
   cleanedItems.forEach((it) => {
-    it.tags.forEach((t) => usedTags.add(t));
-    usedShelves.add(it.shelfId);
+    it.tags.forEach((t) => {
+      if (t && !folderMap.has(t)) {
+        folderMap.set(t, { tag: t, pinned: false, usageCount: 1, lastActiveAt: it.lastOpenedAt || now });
+      }
+    });
   });
 
-  const cleanedFolders = (raw.folders || []).filter((f) => usedTags.has(f.tag));
-  const cleanedShelves = (raw.shelves || []).filter(
-    (s) => s.id === 'all' || s.id === 'study' || usedShelves.has(s.id)
-  );
   const cleanedNodes = (raw.mandalaNodes || []).filter((n) => !LEGACY_DUMMY_NODE_IDS.has(n.id));
   const cleanedCards = (raw.manthanCards || []).filter((c) => !LEGACY_DUMMY_CARD_IDS.has(c.id));
 
   return {
     ...EMPTY_VAULT,
     ...raw,
-    schemaVersion: 4,
+    schemaVersion: 5,
     readerPrefs: {
       ...EMPTY_VAULT.readerPrefs,
       ...(raw.readerPrefs || {}),
       pdfFitMode: raw.readerPrefs?.pdfFitMode || 'fit-width',
       pdfAutoCrop: Boolean(raw.readerPrefs?.pdfAutoCrop),
     },
-    shelves: cleanedShelves.length > 0 ? cleanedShelves : EMPTY_VAULT.shelves,
-    folders: cleanedFolders,
+    shelves: [{ id: 'all', name: 'Library' }],
+    folders: Array.from(folderMap.values()),
     items: cleanedItems,
     bookmarks: Array.isArray(raw.bookmarks) ? raw.bookmarks : [],
     mandalaNodes: cleanedNodes,
@@ -113,7 +171,7 @@ export async function loadVault(): Promise<VaultState> {
       req.onerror = () => resolve(undefined);
     });
     const migrated = migrateVault(raw);
-    if (!raw || (raw.schemaVersion || 1) < 4) await saveVault(migrated);
+    if (!raw || (raw.schemaVersion || 1) < 5) await saveVault(migrated);
     return migrated;
   } catch {
     return EMPTY_VAULT;
@@ -125,7 +183,7 @@ export async function saveVault(state: VaultState): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STATE_STORE, 'readwrite');
-      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 4 }, KEY);
+      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 5 }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

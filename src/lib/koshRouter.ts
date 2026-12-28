@@ -6,7 +6,45 @@ import type {
   KoshRuntimeSession,
 } from '../types/sanchaya';
 import { canonicalProviderId, findProviderInCatalog } from './koshCatalog';
-import { compressImageDataUrl } from './coverGenerator';
+import { compressImageDataUrl, sanitizeAiSvgToDataUri } from './coverGenerator';
+
+const BANNED_GENERIC_TAGS = new Set([
+  'reading room',
+  'technical specification',
+  'technical specifications',
+  'document',
+  'documents',
+  'pdf',
+  'epub',
+  'docx',
+  'article',
+  'articles',
+  'web clip',
+  'web clips',
+  'general',
+  'misc',
+  'miscellaneous',
+  'note',
+  'notes',
+  'video',
+  'videos',
+  'youtube',
+  'unsorted',
+  'saved links',
+  'link',
+]);
+
+function filterDomainTags(rawTags: unknown): string[] {
+  if (!Array.isArray(rawTags)) return [];
+  const clean: string[] = [];
+  for (const x of rawTags) {
+    const t = String(x || '').replace(/[#*`"]/g, '').trim();
+    if (!t || t.length > 28) continue;
+    if (BANNED_GENERIC_TAGS.has(t.toLowerCase())) continue;
+    if (!clean.some((c) => c.toLowerCase() === t.toLowerCase())) clean.push(t);
+  }
+  return clean.slice(0, 3);
+}
 
 function resolveBinding(
   processId: KoshProcessId,
@@ -16,7 +54,7 @@ function resolveBinding(
 ): { providerId: string; modelId: string; apiKey: string; protocol: string; baseUrl: string } {
   const configured = prefs.bindings[processId];
   let providerId = canonicalProviderId(configured?.providerId || 'openrouter');
-  let modelId = configured?.modelId || 'google/gemini-2.5-flash';
+  let modelId = configured?.modelId || 'openrouter/free';
   let apiKey = session.keys[providerId] || '';
 
   if (!apiKey) {
@@ -68,7 +106,7 @@ async function runTextProcess(
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.2 },
+          generationConfig: { temperature: 0.25 },
         }),
       }
     );
@@ -91,7 +129,7 @@ async function runTextProcess(
       },
       body: JSON.stringify({
         model: cleanModel,
-        max_tokens: 1800,
+        max_tokens: 2200,
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
@@ -107,7 +145,7 @@ async function runTextProcess(
       headers: { 'Content-Type': 'application/json', 'api-subscription-key': apiKey },
       body: JSON.stringify({
         model: modelId,
-        temperature: 0.2,
+        temperature: 0.25,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
@@ -133,7 +171,7 @@ async function runTextProcess(
     headers,
     body: JSON.stringify({
       model: modelId,
-      temperature: 0.2,
+      temperature: 0.25,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -148,22 +186,34 @@ async function runTextProcess(
   return data.choices?.[0]?.message?.content?.trim() || '';
 }
 
+const SVG_ART_INSTRUCTIONS = [
+  'Create a unique, subject-specific minimalist geometric editorial illustration as a self-contained <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">.',
+  'Use ONLY the Sutra Continuum mineral palette: background #FAF8F3 or #F4EDE1, terracotta #D8522B, mineral gold #D89B32, charcoal ink #1C1E21, muted sage #6E8268.',
+  'Use 8 to 22 clean SVG vector shapes (<rect>, <circle>, <ellipse>, <path>, <line>, <polygon>) symbolizing the material’s actual topic (e.g. concentric architectural rings, neural network nodes, silicon wafers, wave patterns, abstract personas, geometric arches).',
+  'STRICT RULES: NO <text> tags, NO letters, NO numbers, NO scripts, NO external URLs.',
+].join(' ');
+
 export async function koshAutoTagAndDescribe(
   title: string,
   excerpt: string,
-  existingTags: string[],
+  existingShelves: string[],
   catalog: KoshCatalog,
   prefs: KoshPrefs,
   session: KoshRuntimeSession
 ): Promise<{ tags: string[]; description: string }> {
-  const sys =
-    'Return ONLY a strict JSON object {"tags": ["Tag1", "Tag2"], "description": "Concise 1-sentence editorial blurb (max 110 chars) explaining what this material is about."}. No markdown fences.';
+  const sys = [
+    'You categorize study materials in Sanchaya into domain/subject Shelves.',
+    'Return ONLY a strict JSON object: {"tags": ["Subject1", "Subject2"], "description": "One crisp editorial sentence (max 110 chars) explaining what this material covers — NEVER repeat the title verbatim."}.',
+    'TAG RULES: Use 1 to 3 concise Title-Case SUBJECT/TOPIC tags (e.g., "AI Strategy", "Yantra OS", "Creator Economy", "Semiconductors", "Cyber Defense").',
+    'FORBIDDEN TAGS: Never output format or generic words like "Reading Room", "Technical Specification", "PDF", "Document", "Article", "Video", "General", "Note", or "Unsorted".',
+  ].join(' ');
+
   const user = [
-    existingTags.length > 0
-      ? `Existing folder tags (reuse matching ones where suitable): ${existingTags.join(', ')}`
-      : 'No existing folder tags yet.',
+    existingShelves.length > 0
+      ? `Existing Library Shelves (reuse matching ones when accurate): ${existingShelves.join(', ')}`
+      : 'No existing Shelves yet.',
     `Title: ${title}`,
-    `Excerpt:\n${excerpt.slice(0, 2200)}`,
+    `Content / Metadata:\n${excerpt.slice(0, 2200)}`,
   ].join('\n\n');
 
   const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session);
@@ -171,16 +221,96 @@ export async function koshAutoTagAndDescribe(
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[0]) as { tags?: unknown; description?: unknown };
-      const tags = Array.isArray(parsed.tags)
-        ? parsed.tags.map((x) => String(x || '').trim()).filter((x) => x.length > 0 && x.length <= 28).slice(0, 3)
-        : [];
+      const tags = filterDomainTags(parsed.tags);
       const description = typeof parsed.description === 'string' ? parsed.description.trim().slice(0, 140) : '';
-      return { tags: tags.length > 0 ? tags : ['Reading Room'], description };
+      return { tags, description };
     } catch {
       // Fallback
     }
   }
-  return { tags: ['Reading Room'], description: '' };
+  return { tags: [], description: '' };
+}
+
+/**
+ * Free Bespoke AI SVG Editorial Cover Generator ($0 using your Kosh text model!)
+ */
+export async function koshGenerateBespokeSvgCover(
+  title: string,
+  description: string,
+  tags: string[],
+  catalog: KoshCatalog,
+  prefs: KoshPrefs,
+  session: KoshRuntimeSession
+): Promise<string> {
+  const sys = `You are a minimalist editorial printmaking illustrator for Sanchaya. ${SVG_ART_INSTRUCTIONS} Output ONLY the raw <svg>...</svg> markup with no markdown fences or commentary.`;
+  const user = `Material Title: ${title}\nTopic / Tags: ${tags.join(', ') || 'General Study'}\nSummary: ${description || title}`;
+
+  const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session);
+  const uri = sanitizeAiSvgToDataUri(raw);
+  if (!uri) {
+    throw new Error('Model did not return valid vector SVG shapes. Try again or pick another text model in Yantra Kosh.');
+  }
+  return uri;
+}
+
+/**
+ * Single-call Import Enrichment (1 API request instead of 3 — free-tier quota friendly!):
+ * Bundles domain tags + 1-line blurb + optional bespoke SVG motif when missing native cover.
+ */
+export async function koshBundleImportEnrich(params: {
+  title: string;
+  excerpt: string;
+  existingShelves: string[];
+  needsTags: boolean;
+  needsSvgCover: boolean;
+  catalog: KoshCatalog;
+  prefs: KoshPrefs;
+  session: KoshRuntimeSession;
+}): Promise<{ tags: string[]; description: string; svgDataUri?: string }> {
+  if (!params.needsTags && !params.needsSvgCover) {
+    return { tags: [], description: '' };
+  }
+
+  const fields = ['"description": "One crisp editorial sentence (max 110 chars) stating what this material covers — never repeat the title."'];
+  if (params.needsTags) {
+    fields.unshift('"tags": ["Topic1", "Topic2"]');
+  }
+  if (params.needsSvgCover) {
+    fields.push('"svg": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 320 200\\">...</svg>"');
+  }
+
+  const sys = [
+    `Return ONLY a valid JSON object with keys: { ${fields.join(', ')} }. No markdown fences.`,
+    params.needsTags
+      ? 'For tags: 1 to 3 concise Title-Case SUBJECT/DOMAIN tags (reuse existing Shelves where suitable). FORBIDDEN: "Reading Room", "Technical Specification", "PDF", "Document", "Article", "Video", "General", "Unsorted".'
+      : '',
+    params.needsSvgCover ? `For svg: ${SVG_ART_INSTRUCTIONS}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const user = [
+    params.existingShelves.length > 0 ? `Existing Shelves: ${params.existingShelves.join(', ')}` : '',
+    `Title: ${params.title}`,
+    `Excerpt:\n${params.excerpt.slice(0, 2000)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const raw = await runTextProcess('tagging', sys, user, params.catalog, params.prefs, params.session);
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return { tags: [], description: '' };
+
+  try {
+    const parsed = JSON.parse(match[0]) as { tags?: unknown; description?: unknown; svg?: unknown };
+    const tags = params.needsTags ? filterDomainTags(parsed.tags) : [];
+    const description = typeof parsed.description === 'string' ? parsed.description.trim().slice(0, 140) : '';
+    const svgDataUri =
+      params.needsSvgCover && typeof parsed.svg === 'string' ? sanitizeAiSvgToDataUri(parsed.svg) || undefined : undefined;
+    return { tags, description, svgDataUri };
+  } catch {
+    return { tags: [], description: '' };
+  }
 }
 
 export async function koshCleanFormatBlocks(
@@ -216,7 +346,10 @@ export async function koshCleanFormatBlocks(
   return { blocks: cleaned, description: parsed.description?.trim() };
 }
 
-export async function koshGenerateCoverArt(
+/**
+ * Paid Raster Cover Art Generator (Manual Only — OpenRouter POST /api/v1/images or Direct Gemini Imagen)
+ */
+export async function koshGenerateRasterCoverArt(
   title: string,
   description: string,
   tag: string,
@@ -225,12 +358,15 @@ export async function koshGenerateCoverArt(
   session: KoshRuntimeSession
 ): Promise<string> {
   const { providerId, modelId, apiKey, protocol, baseUrl } = resolveBinding('cover_gen', catalog, prefs, session);
+  if (/:batch$/i.test(modelId)) {
+    throw new Error('Batch image models cannot run live. Pick a standard synchronous model in Yantra Kosh → Process Routing, or use Free AI SVG Cover.');
+  }
 
   const artPrompt = [
     `Minimalist editorial book cover artwork inspired by "${title}" (${tag}).`,
     description ? `Theme: ${description}.` : '',
     'Sutra Continuum calm printmaking aesthetic: warm Shweta ivory paper background (#FAF8F3), subtle terracotta (#D8522B), muted mineral gold (#D89B32), and charcoal ink accents.',
-    'Symbolic abstract editorial plate, portrait 2:3 framing, absolutely NO text, NO words, NO letters, NO borders.',
+    'Symbolic abstract editorial plate, portrait 3:4 framing, absolutely NO text, NO words, NO letters, NO borders.',
   ]
     .filter(Boolean)
     .join(' ');
@@ -245,7 +381,7 @@ export async function koshGenerateCoverArt(
         body: JSON.stringify({ instances: [{ prompt: artPrompt }], parameters: { sampleCount: 1, aspectRatio: '3:4' } }),
       }
     );
-    if (!res.ok) throw new Error(`Imagen error (${res.status})`);
+    if (!res.ok) throw new Error(`Gemini Imagen error (${res.status}). Use Free AI SVG Cover for $0 artwork.`);
     const data = (await res.json()) as { predictions?: Array<{ bytesBase64Encoded?: string }> };
     const b64 = data.predictions?.[0]?.bytesBase64Encoded;
     if (b64) return compressImageDataUrl(`data:image/png;base64,${b64}`, 420);
@@ -260,18 +396,32 @@ export async function koshGenerateCoverArt(
     headers['X-Title'] = 'Sanchaya · Yantra Kosh';
   }
 
-  const isChatImageModel = /gemini|gpt-4o|gpt-5|image-preview/i.test(modelId);
-  if (!isChatImageModel) {
-    const imgRes = await fetch(`${baseUrl.replace(/\/$/, '')}/images`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ model: modelId, prompt: artPrompt, size: '512x768', response_format: 'b64_json' }),
-    });
-    if (imgRes.ok) {
-      const payload = (await imgRes.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
-      const first = payload.data?.[0];
-      if (first?.b64_json) return compressImageDataUrl(`data:image/png;base64,${first.b64_json}`, 420);
-      if (first?.url) return compressImageDataUrl(first.url, 420);
+  // Dedicated OpenRouter / OpenAI synchronous POST /api/v1/images endpoint
+  const imgRes = await fetch(`${baseUrl.replace(/\/$/, '')}/images`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: modelId,
+      prompt: artPrompt,
+      aspect_ratio: '3:4',
+      resolution: '1K',
+      n: 1,
+    }),
+  });
+
+  if (imgRes.ok) {
+    const payload = (await imgRes.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+    const first = payload.data?.[0];
+    if (first?.b64_json) return compressImageDataUrl(`data:image/png;base64,${first.b64_json}`, 420);
+    if (first?.url) return compressImageDataUrl(first.url, 420);
+  } else {
+    const errTxt = await imgRes.text().catch(() => '');
+    if (imgRes.status === 402 || /credit|balance|afford/i.test(errTxt)) {
+      throw new Error('Paid raster image models require an OpenRouter credit balance. Use "✦ Free AI SVG Cover" for $0 bespoke covers.');
+    }
+    // Fallback to multimodal chat/completions ONLY if /images returned 404/405 for a chat-only image model
+    if (imgRes.status !== 404 && imgRes.status !== 405) {
+      throw new Error(`Raster cover failed (${imgRes.status}): ${errTxt.slice(0, 120)}`);
     }
   }
 
@@ -286,7 +436,10 @@ export async function koshGenerateCoverArt(
   });
   if (!chatRes.ok) {
     const errTxt = await chatRes.text().catch(() => '');
-    throw new Error(`Cover generation failed (${chatRes.status}): ${errTxt.slice(0, 120)}`);
+    if (chatRes.status === 402 || /credit|balance/i.test(errTxt)) {
+      throw new Error('Paid raster image models require an OpenRouter balance. Use "✦ Free AI SVG Cover" for $0 artwork.');
+    }
+    throw new Error(`Raster cover failed (${chatRes.status}): ${errTxt.slice(0, 120)}`);
   }
   const chatData = (await chatRes.json()) as {
     choices?: Array<{
@@ -307,7 +460,7 @@ export async function koshGenerateCoverArt(
     const dm = msg.content.match(/data:image\/[a-zA-Z]+;base64,[A-Za-z0-9+/=]+/);
     if (dm) return compressImageDataUrl(dm[0], 420);
   }
-  throw new Error('Selected Cover Art model in Yantra Kosh did not return an image.');
+  throw new Error('Selected Raster model did not return an image. Try "✦ Free AI SVG Cover" instead.');
 }
 
 export async function koshLookupTerm(

@@ -4,12 +4,12 @@
   <img src="brand/sanchaya-lockup.png" alt="Sanchaya — Universal Reader, Review & Creation Studio" width="320" />
 </p>
 
-**Sanchaya** is a calm, offline-first **Universal Reader, Bookmarks, Research & Creation Studio** inside **Project-Vayga** under **Project Sutra**.
+**Sanchaya** is a calm, offline-first **Library, Shelves, Universal Reader, Bookmarks & Creation Studio** inside **Project-Vayga** under **Project Sutra**.
 
-## What's New in v0.4
+## What's New in v0.5
 
-- **Full Yantra Kosh Integration (`Project-Yantra/yantra-kosh`):** Live 17-provider catalog sync, `.yantra-vault` v2.0 AES-256-GCM / PBKDF2-SHA256 cloud (Google Drive `YantraVault`) and local vault decryption, **Owned vs. Shared Invitation** (`YKINV1:` / `.yantra-invite`) key sharing, and per-process `(Provider, Model)` routing.
-- **Apple Books–Style Interactive Page Curl & Device-Aware PDF Engine:** Auto-detects **Pixel Fold** (1-Page), **iPad Portrait** (1-Page), and **iPad Landscape** (2-Page Duplex Spread). Defaults to **Fit-Width** with optional **Fit-Page**, **Smart Auto-Crop Margins**, sharp **Pinch / Double-Tap Zoom**, and interactive diagonal page-curl animations across both PDFs and reflowed materials.
-- **Dedicated Straight X (Twitter) Clipper + Built-in Formatter & Editor:** Bypasses the X login wall via `fxtwitter` / `vxtwitter`, straight-clips linked external articles or X Long-Form Articles, guards against login walls, and includes an inline block editor + 1-tap Kosh Clean Formatter inside the reader.
-- **Separate Bookmarks Library (`🔖` Top-Level Icon):** Save links cleanly without cluttering your Reading Room, with identical Grid/List views, descriptive editorial covers, tags, and a 1-tap **`↓`** button that downloads and moves the bookmark into your Reading Room.
-- **Descriptive Editorial Covers & Full In-App Back Stack:** Every material and bookmark displays a crisp Title + 1–2 line description of what the material is, and Android/browser back steps cleanly through modals, reader, folders, and bookmarks without closing the app prematurely.
+- **Clean 3-Layer `Library → Shelves → Materials` Architecture:** Distinct Shelf cards with stacked-folder silhouettes, 2×2 preview mosaics, Rename / Merge / Delete controls, a built-in smart **`Videos`** shelf, a conditional **`Unsorted`** inbox shelf, and an **`All Materials`** Library toggle.
+- **Universal Editable Tags & Smart Bundled AI Tagging:** Edit Title, Description, and Tags/Shelves on *any* material (including videos). Kosh auto-tagging uses domain-only topics (banning generic format words like `Reading Room` or `Technical Specification`) and bundles Tags + Blurb + Free AI SVG Cover into a single free-tier-friendly API call when adding untagged, coverless materials.
+- **Non-Destructive 3-Tier Cover System + Free Bespoke AI SVG Covers:** Original covers (PDF Page 1, EPUB, YouTube thumbnail, Web hero image) live in their own protected slot and can never be wiped—plus 1-tap **Restore Original Cover**. Generate **$0 Bespoke AI SVG Editorial Covers** via your free Kosh text model, or optionally run paid raster art via OpenRouter's filtered synchronous `/api/v1/images` endpoint (with `:batch` models excluded).
+- **Persistent Yantra Kosh Auto-Unlock on Refresh:** Unlocked `.yantra-vault` (Google Drive or local) and redeemed `.yantra-invite` sessions cache their encrypted envelope on-device and automatically re-unlock on reload when *Remember Device* or *Remember Tab* is enabled.
+- **Real Notes Composer + Floating Pen & Highlighter Markup Dock:** Write freeform Page or Material notes directly inside `🗒` without selecting text, and tap `✎` to open a bottom markup dock with **Pen**, **Translucent Highlighter** (multiply blend over PDF/article text), **Eraser**, 5 Sutra colors, thickness presets, Undo, and Clear Page.

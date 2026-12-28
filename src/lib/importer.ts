@@ -58,10 +58,15 @@ function blocksToParagraphs(blocks: ContentBlock[]): string[] {
     .map((b) => b.text!.trim());
 }
 
-function makeShortDescription(blocks: ContentBlock[], fallback: string): string {
-  const candidate = blocks.find(
-    (b) => (b.type === 'p' || b.type === 'blockquote') && b.text && b.text.trim().length > 26
-  )?.text;
+function makeShortDescription(blocks: ContentBlock[], fallback: string, title = ''): string {
+  const cleanTitle = title.trim().toLowerCase().slice(0, 28);
+  const candidate = blocks.find((b) => {
+    if ((b.type !== 'p' && b.type !== 'blockquote') || !b.text) return false;
+    const t = b.text.replace(/\s+/g, ' ').trim();
+    if (t.length < 28) return false;
+    if (cleanTitle.length > 10 && t.toLowerCase().startsWith(cleanTitle)) return false;
+    return true;
+  })?.text;
   const raw = (candidate || fallback || '').replace(/\s+/g, ' ').trim();
   return raw.length > 118 ? `${raw.slice(0, 115).trim()}…` : raw;
 }
@@ -734,7 +739,7 @@ export async function clipWebOrYouTubeUrl(
   const id = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const now = new Date().toISOString();
   const normalizedTags = options.tags.map((t) => t.trim()).filter(Boolean);
-  const finalTags = normalizedTags.length > 0 ? normalizedTags : ['Reading Room'];
+  const finalTags = normalizedTags;
 
   // 1. Dedicated X (Twitter) Straight Clipper (Zero Login Wall)
   const xInfo = parseXStatusUrl(cleanUrl);
@@ -783,7 +788,10 @@ export async function clipWebOrYouTubeUrl(
           language: 'en',
           coverSeed: Math.floor(Math.random() * 900) + 100,
           coverDataUrl: coverUrl,
+          nativeCoverDataUrl: coverUrl,
+          activeCoverMode: coverUrl ? 'native' : 'procedural',
           coverSource: coverUrl ? 'native' : 'procedural',
+          notes: [],
           sourceUrl: post.externalUrl,
           paragraphs: blocksToParagraphs(combinedBlocks),
           blocks: combinedBlocks,
@@ -828,7 +836,10 @@ export async function clipWebOrYouTubeUrl(
       language: 'en',
       coverSeed: Math.floor(Math.random() * 900) + 100,
       coverDataUrl: post.images[0],
+      nativeCoverDataUrl: post.images[0],
+      activeCoverMode: post.images[0] ? 'native' : 'procedural',
       coverSource: post.images[0] ? 'native' : 'procedural',
+      notes: [],
       sourceUrl: cleanUrl,
       paragraphs: blocksToParagraphs(safeBlocks),
       blocks: safeBlocks,
@@ -879,7 +890,10 @@ export async function clipWebOrYouTubeUrl(
       language: 'en',
       coverSeed: Math.floor(Math.random() * 900) + 100,
       coverDataUrl: thumbUrl,
+      nativeCoverDataUrl: thumbUrl,
+      activeCoverMode: 'native',
       coverSource: 'native',
+      notes: [],
       sourceUrl: cleanUrl,
       videoUrl: cleanUrl,
       paragraphs: blocksToParagraphs(blocks),
@@ -911,7 +925,10 @@ export async function clipWebOrYouTubeUrl(
     language: 'en',
     coverSeed: Math.floor(Math.random() * 900) + 100,
     coverDataUrl: clipped.leadImage,
+    nativeCoverDataUrl: clipped.leadImage,
+    activeCoverMode: clipped.leadImage ? 'native' : 'procedural',
     coverSource: clipped.leadImage ? 'native' : 'procedural',
+    notes: [],
     sourceUrl: cleanUrl,
     paragraphs: blocksToParagraphs(clipped.blocks),
     blocks: clipped.blocks,
@@ -1045,7 +1062,7 @@ export async function importLocalFile(
   const id = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const now = new Date().toISOString();
   const normalizedTags = options.tags.map((t) => t.trim()).filter(Boolean);
-  const finalTags = normalizedTags.length > 0 ? normalizedTags : ['Reading Room'];
+  const finalTags = normalizedTags;
 
   let title = cleanTitleFromFilename(file.name);
   let author = 'Local Import';
@@ -1153,7 +1170,10 @@ export async function importLocalFile(
     language: 'en',
     coverSeed: Math.floor(Math.random() * 900) + 100,
     coverDataUrl,
+    nativeCoverDataUrl: coverDataUrl,
+    activeCoverMode: coverDataUrl ? 'native' : 'procedural',
     coverSource: coverDataUrl ? 'native' : 'procedural',
+    notes: [],
     sourceFileName: file.name,
     mimeType: file.type || undefined,
     hasLocalBlob: storeBlob,

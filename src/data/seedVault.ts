@@ -3,12 +3,12 @@ import type { KoshPrefs, KoshRuntimeSession, VaultState } from '../types/sanchay
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '776531731529-l6orhffbgb74ponplinc98gnk8q2cgmr.apps.googleusercontent.com';
 
+export const SMART_SHELF_VIDEOS = '__VIDEOS__';
+export const SMART_SHELF_UNSORTED = '__UNSORTED__';
+
 export const EMPTY_VAULT: VaultState = {
-  schemaVersion: 4,
-  shelves: [
-    { id: 'all', name: 'All Folders' },
-    { id: 'study', name: 'Active Study' },
-  ],
+  schemaVersion: 5,
+  shelves: [{ id: 'all', name: 'Library' }],
   folders: [],
   items: [],
   bookmarks: [],
@@ -40,15 +40,15 @@ export const EMPTY_VAULT: VaultState = {
 
 export const DEFAULT_KOSH_PREFS: KoshPrefs = {
   bindings: {
-    tagging: { providerId: 'openrouter', modelId: 'google/gemini-2.5-flash' },
-    formatting: { providerId: 'openrouter', modelId: 'google/gemini-2.5-flash' },
-    cover_gen: { providerId: 'openrouter', modelId: 'google/gemini-2.5-flash-image-preview' },
-    lookup_translate: { providerId: 'openrouter', modelId: 'google/gemini-2.5-flash' },
-    synthesis: { providerId: 'openrouter', modelId: 'google/gemini-2.5-flash' },
+    tagging: { providerId: 'openrouter', modelId: 'openrouter/free' },
+    formatting: { providerId: 'openrouter', modelId: 'openrouter/free' },
+    cover_gen: { providerId: 'openrouter', modelId: 'black-forest-labs/flux.1-schnell' },
+    lookup_translate: { providerId: 'openrouter', modelId: 'openrouter/free' },
+    synthesis: { providerId: 'openrouter', modelId: 'openrouter/free' },
   },
   jinaApiKey: '',
   autoTagOnImport: true,
-  autoCoverWhenMissing: false,
+  autoSvgCoverWhenMissing: true,
   googleClientId: DEFAULT_GOOGLE_CLIENT_ID,
 };
 

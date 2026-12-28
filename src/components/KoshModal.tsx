@@ -8,6 +8,8 @@ import type {
 } from '../types/sanchaya';
 import { canonicalProviderId, getModelsForProvider } from '../lib/koshCatalog';
 import {
+  clearAllRememberedPassphrases,
+  clearCachedInvite,
   createSharedInvitation,
   decryptYantraEnvelope,
   downloadDriveVaultFile,
@@ -23,12 +25,14 @@ import {
   saveVaultToDrive,
   writeSharedPassphrase,
   type DriveVaultFileInfo,
+  type YantraVaultEnvelope,
 } from '../lib/koshVault';
 
 interface KoshModalProps {
   catalog: KoshCatalog;
   catalogSource: 'live' | 'cache' | 'bundled';
   liveOpenRouterModels: KoshCatalogModel[];
+  liveOpenRouterImageModels: KoshCatalogModel[];
   prefs: KoshPrefs;
   session: KoshRuntimeSession;
   onClose: () => void;
@@ -44,17 +48,43 @@ const PROCESS_META: Array<{
   desc: string;
   cap?: 'chat' | 'image_gen' | 'translation';
 }> = [
-  { id: 'tagging', label: 'Auto-Tagging & Cover Description', desc: 'Fast SLM to tag materials and write 1-line blurbs', cap: 'chat' },
-  { id: 'formatting', label: 'Clipped Article Formatter', desc: 'Cleans web boilerplate & repairs headings/paragraphs', cap: 'chat' },
-  { id: 'cover_gen', label: 'Editorial Cover Art', desc: 'Generates Sutra printmaking cover art when missing', cap: 'image_gen' },
-  { id: 'lookup_translate', label: 'Lookup & Translation (EN / HI)', desc: 'Contextual term explanation & inline translation', cap: 'translation' },
-  { id: 'synthesis', label: 'Manthan Synthesis', desc: 'Cross-material synthesis & creation cards', cap: 'chat' },
+  {
+    id: 'tagging',
+    label: 'Tagging, Summaries & Free AI SVG Covers',
+    desc: 'Runs topic tagging, 1-line blurbs & $0 bespoke SVG editorial covers',
+    cap: 'chat',
+  },
+  {
+    id: 'formatting',
+    label: 'Clipped Article Formatter',
+    desc: 'Cleans web boilerplate & repairs headings/paragraphs',
+    cap: 'chat',
+  },
+  {
+    id: 'cover_gen',
+    label: 'Paid Raster Cover Art (Manual Only)',
+    desc: 'Optional pixel artwork via synchronous /api/v1/images (requires credits)',
+    cap: 'image_gen',
+  },
+  {
+    id: 'lookup_translate',
+    label: 'Lookup & Translation (EN / HI)',
+    desc: 'Contextual term explanation & inline translation',
+    cap: 'translation',
+  },
+  {
+    id: 'synthesis',
+    label: 'Manthan Synthesis',
+    desc: 'Cross-material synthesis & creation cards',
+    cap: 'chat',
+  },
 ];
 
 export const KoshModal: React.FC<KoshModalProps> = ({
   catalog,
   catalogSource,
   liveOpenRouterModels,
+  liveOpenRouterImageModels,
   prefs,
   session,
   onClose,
@@ -73,7 +103,8 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const [driveFiles, setDriveFiles] = useState<DriveVaultFileInfo[]>([]);
   const [selectedDriveId, setSelectedDriveId] = useState('');
   const [passphrase, setPassphrase] = useState(() => readSharedPassphrase('default'));
-  const [rememberMode, setRememberMode] = useState<'none' | 'session' | 'device'>('session');
+  // Default to 'device' so page refresh stays unlocked seamlessly!
+  const [rememberMode, setRememberMode] = useState<'none' | 'session' | 'device'>('device');
   const [showPass, setShowPass] = useState(false);
   const [newVaultName, setNewVaultName] = useState('my-key-vault.yantra-vault');
   const localVaultFileRef = useRef<HTMLInputElement | null>(null);
@@ -130,13 +161,21 @@ export const KoshModal: React.FC<KoshModalProps> = ({
     setStatus(null);
     try {
       const chosen = driveFiles.find((f) => f.id === selectedDriveId);
+      const vName = chosen?.name || 'my-key-vault.yantra-vault';
       const rawJson = await downloadDriveVaultFile(driveToken, selectedDriveId);
       const payload = await decryptYantraEnvelope(rawJson, passphrase.trim());
       const keys = extractKeysFromPayload(payload);
-      writeSharedPassphrase(passphrase.trim(), rememberMode, chosen?.name || 'default');
+
+      // Cache encrypted Drive envelope locally so page refresh stays automatically unlocked!
+      const env = (rawJson.ciphertext ? rawJson : rawJson.envelope) as YantraVaultEnvelope | undefined;
+      if (env?.ciphertext) {
+        saveLocalEncryptedVault(vName, env, { source: 'drive', driveFileId: selectedDriveId });
+      }
+      writeSharedPassphrase(passphrase.trim(), rememberMode, vName);
+
       onUpdateSession({
         accessMode: 'owned',
-        vaultName: chosen?.name || 'my-key-vault.yantra-vault',
+        vaultName: vName,
         vaultSource: 'drive',
         driveFileId: selectedDriveId,
         keys,
@@ -144,7 +183,10 @@ export const KoshModal: React.FC<KoshModalProps> = ({
         passphrase: passphrase.trim(),
       });
       setInviteProviders(Object.keys(keys));
-      setStatus({ ok: true, msg: `Unlocked ${chosen?.name || 'Drive vault'}: ${Object.keys(keys).length} provider key(s) loaded.` });
+      setStatus({
+        ok: true,
+        msg: `Unlocked ${vName} (${Object.keys(keys).length} keys) — cached encrypted for instant auto-unlock on refresh.`,
+      });
     } catch (err) {
       setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Incorrect passphrase or invalid .yantra-vault.' });
     }
@@ -168,13 +210,14 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       onUpdateSession({
         accessMode: 'owned',
         vaultName: localSavedVault.fileName,
-        vaultSource: 'local',
+        vaultSource: localSavedVault.source || 'local',
+        driveFileId: localSavedVault.driveFileId,
         keys,
         rawPayload: payload,
         passphrase: passphrase.trim(),
       });
       setInviteProviders(Object.keys(keys));
-      setStatus({ ok: true, msg: `Unlocked local ${localSavedVault.fileName}: ${Object.keys(keys).length} key(s).` });
+      setStatus({ ok: true, msg: `Unlocked ${localSavedVault.fileName}: ${Object.keys(keys).length} key(s) active.` });
     } catch {
       setStatus({ ok: false, msg: 'Could not decrypt local vault — check your passphrase.' });
     }
@@ -194,8 +237,9 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       const rawJson = JSON.parse(await file.text()) as Record<string, unknown>;
       const payload = await decryptYantraEnvelope(rawJson, passphrase.trim());
       const keys = extractKeysFromPayload(payload);
-      if (rawJson.ciphertext && rawJson.salt && rawJson.iv) {
-        saveLocalEncryptedVault(file.name, rawJson as unknown as Parameters<typeof saveLocalEncryptedVault>[1]);
+      const env = (rawJson.ciphertext ? rawJson : rawJson.envelope) as YantraVaultEnvelope | undefined;
+      if (env?.ciphertext) {
+        saveLocalEncryptedVault(file.name, env, { source: 'local' });
       }
       writeSharedPassphrase(passphrase.trim(), rememberMode, file.name);
       onUpdateSession({
@@ -226,13 +270,13 @@ export const KoshModal: React.FC<KoshModalProps> = ({
         : `${newVaultName.trim() || 'my-key-vault'}.yantra-vault`;
       const payload = mergeKeysIntoPayload(null, session.keys);
       const envelope = await encryptYantraEnvelope(payload, passphrase.trim());
-      saveLocalEncryptedVault(cleanName, envelope);
-      writeSharedPassphrase(passphrase.trim(), rememberMode, cleanName);
-
       let driveFileId: string | undefined;
       if (driveToken) {
         driveFileId = await saveVaultToDrive({ accessToken: driveToken, fileName: cleanName, envelope });
       }
+      saveLocalEncryptedVault(cleanName, envelope, { source: driveFileId ? 'drive' : 'local', driveFileId });
+      writeSharedPassphrase(passphrase.trim(), rememberMode, cleanName);
+
       onUpdateSession({
         accessMode: 'owned',
         vaultName: cleanName,
@@ -245,8 +289,8 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       setStatus({
         ok: true,
         msg: driveFileId
-          ? `Created & saved ${cleanName} to Google Drive (YantraVault). Add provider keys in tab 2.`
-          : `Created encrypted ${cleanName} on this device. Add provider keys in tab 2.`,
+          ? `Created & saved ${cleanName} to Google Drive (YantraVault). Add keys in Tab 2.`
+          : `Created encrypted ${cleanName} on this device. Add keys in Tab 2.`,
       });
       setTab('keys');
     } catch (err) {
@@ -266,7 +310,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       const nextPayload = mergeKeysIntoPayload(session.rawPayload, nextKeys);
       const envelope = await encryptYantraEnvelope(nextPayload, session.passphrase);
       const vName = session.vaultName || 'my-key-vault.yantra-vault';
-      saveLocalEncryptedVault(vName, envelope);
+      saveLocalEncryptedVault(vName, envelope, { source: session.vaultSource === 'drive' ? 'drive' : 'local', driveFileId: session.driveFileId });
       if (driveToken && session.vaultSource === 'drive') {
         await saveVaultToDrive({ accessToken: driveToken, fileId: session.driveFileId, fileName: vName, envelope });
       }
@@ -286,7 +330,10 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       const nextKeys = { ...session.keys, [canon]: editApiKey.trim() };
       await persistUpdatedKeys(nextKeys);
       setEditApiKey('');
-      setStatus({ ok: true, msg: `Saved ${canon} key${session.passphrase ? ' (encrypted into .yantra-vault)' : ' (session only — create/unlock vault in Tab 1 to persist)'}.` });
+      setStatus({
+        ok: true,
+        msg: `Saved ${canon} key${session.passphrase ? ' (encrypted into .yantra-vault)' : ' (session only — create/unlock vault in Tab 1 to persist across reloads)'}.`,
+      });
     } catch (err) {
       setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Could not save key.' });
     }
@@ -338,13 +385,13 @@ export const KoshModal: React.FC<KoshModalProps> = ({
     }
     setBusy(true);
     try {
-      const sharedSession = await redeemSharedInvitation(redeemCode, redeemPass.trim());
+      const sharedSession = await redeemSharedInvitation(redeemCode, redeemPass.trim(), rememberMode);
       onUpdateSession(sharedSession);
       setRedeemCode('');
       setRedeemPass('');
       setStatus({
         ok: true,
-        msg: `Shared access active: ${sharedSession.vaultName} (${Object.keys(sharedSession.keys).length} provider(s) ready, raw keys hidden).`,
+        msg: `Shared access active: ${sharedSession.vaultName} (${Object.keys(sharedSession.keys).length} provider(s) ready, stays active on reload).`,
       });
       setTab('process');
     } catch (err) {
@@ -357,7 +404,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-sheet wide-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <div>
+          <div style={{ minWidth: 0 }}>
             <h2>Yantra Kosh · Registry &amp; Key Vault</h2>
             <div className="row-meta">
               Catalog v{catalog.schemaVersion} ({catalogSource}) · {catalog.providers.length} providers ·{' '}
@@ -368,9 +415,17 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                 : 'Vault Locked'}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
             {session.accessMode !== 'locked' && (
-              <button className="pill" onClick={() => { onLockVault(); setStatus({ ok: true, msg: 'Vault locked and keys cleared from memory.' }); }}>
+              <button
+                className="pill"
+                onClick={() => {
+                  clearAllRememberedPassphrases();
+                  clearCachedInvite();
+                  onLockVault();
+                  setStatus({ ok: true, msg: 'Vault locked and remembered passphrases cleared.' });
+                }}
+              >
                 🔒 Lock
               </button>
             )}
@@ -382,13 +437,13 @@ export const KoshModal: React.FC<KoshModalProps> = ({
           <button className={`pill ${tab === 'vault' ? 'active' : ''}`} onClick={() => setTab('vault')}>1. Access &amp; Vault</button>
           <button className={`pill ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>2. Provider Keys ({unlockedProviderIds.length})</button>
           <button className={`pill ${tab === 'process' ? 'active' : ''}`} onClick={() => setTab('process')}>3. Process Routing</button>
-          <button className={`pill ${tab === 'invite' ? 'active' : ''}`} onClick={() => setTab('invite')}>4. Share / Redeem Invite</button>
+          <button className={`pill ${tab === 'invite' ? 'active' : ''}`} onClick={() => setTab('invite')}>4. Share / Redeem</button>
         </div>
 
         {tab === 'vault' && (
           <div className="form-stack">
             <div className="kosh-box">
-              <div className="section-kicker">SHARED PASSPHRASE (COMPATIBLE WITH SAAR &amp; YANTRA KOSH)</div>
+              <div className="section-kicker">SHARED PASSPHRASE (AUTO-UNLOCKS ON REFRESH WHEN REMEMBERED)</div>
               <div className="input-inline" style={{ marginTop: 6 }}>
                 <input
                   type={showPass ? 'text' : 'password'}
@@ -399,9 +454,9 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                 <button type="button" className="pill" onClick={() => setShowPass((v) => !v)}>{showPass ? 'Hide' : 'Show'}</button>
               </div>
               <div className="stepper-row dark-on-light" style={{ marginTop: 8 }}>
-                {(['none', 'session', 'device'] as const).map((m) => (
+                {(['device', 'session', 'none'] as const).map((m) => (
                   <button key={m} type="button" className={rememberMode === m ? 'active' : ''} onClick={() => setRememberMode(m)}>
-                    {m === 'none' ? 'Ask Each Time' : m === 'session' ? 'Remember Tab' : 'Remember Device'}
+                    {m === 'device' ? 'Remember Device' : m === 'session' ? 'Remember Tab' : 'Ask Each Time'}
                   </button>
                 ))}
               </div>
@@ -415,7 +470,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                 </button>
                 {driveFiles.length > 0 && (
                   <>
-                    <select value={selectedDriveId} onChange={(e) => setSelectedDriveId(e.target.value)} style={{ flex: 1 }}>
+                    <select value={selectedDriveId} onChange={(e) => setSelectedDriveId(e.target.value)} style={{ flex: 1, minWidth: 160 }}>
                       {driveFiles.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                     </select>
                     <button type="button" className="pill active" onClick={handleUnlockDriveVault} disabled={busy}>Unlock Cloud Vault</button>
@@ -425,7 +480,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
             </div>
 
             <div className="kosh-box">
-              <div className="section-kicker">LOCAL .YANTRA-VAULT FILE</div>
+              <div className="section-kicker">ON-DEVICE .YANTRA-VAULT</div>
               <div className="inline-wrap" style={{ marginTop: 8 }}>
                 {localSavedVault && (
                   <button type="button" className="primary-btn" onClick={handleUnlockLocalStored} disabled={busy}>
@@ -452,7 +507,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
               <div className="kosh-box">
                 <div className="section-kicker">SHARED ACCESS ACTIVE · {session.vaultName.toUpperCase()}</div>
                 <p className="modal-desc">
-                  You are using keys shared via an encrypted Yantra Kosh invitation. Raw keys stay hidden and non-exportable. Switch to Process Routing to select models from these providers:
+                  Using keys shared via an encrypted Yantra Kosh invitation. Raw keys remain hidden and non-exportable:
                 </p>
                 <div className="tag-cloud">
                   {unlockedProviderIds.map((pid) => <span key={pid} className="pill active">✓ {pid}</span>)}
@@ -507,7 +562,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
         {tab === 'process' && (
           <div className="form-stack">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span className="section-kicker">MAP EACH SANCHAYA PROCESS TO A KOSH PROVIDER &amp; MODEL</span>
               <button
                 type="button"
@@ -516,7 +571,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                   setBusy(true);
                   await onRefreshCatalog();
                   setBusy(false);
-                  setStatus({ ok: true, msg: 'Refreshed live Yantra Kosh catalog & OpenRouter models.' });
+                  setStatus({ ok: true, msg: 'Synced live Yantra Kosh catalog & OpenRouter models.' });
                 }}
               >
                 ↻ Sync Live Catalog
@@ -526,25 +581,27 @@ export const KoshModal: React.FC<KoshModalProps> = ({
             {PROCESS_META.map((proc) => {
               const binding = prefs.bindings[proc.id];
               const providerId = canonicalProviderId(binding?.providerId || 'openrouter');
-              const models = getModelsForProvider(catalog, providerId, liveOpenRouterModels, proc.cap);
+              const models = getModelsForProvider(catalog, providerId, liveOpenRouterModels, proc.cap, liveOpenRouterImageModels);
               const fallbackModels = models.length > 0 ? models : getModelsForProvider(catalog, providerId, liveOpenRouterModels);
               const hasKey = Boolean(session.keys[providerId]);
 
               return (
                 <div key={proc.id} className="kosh-box">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                    <div style={{ minWidth: 0 }}>
                       <strong>{proc.label}</strong>
                       <div className="row-meta">{proc.desc}</div>
                     </div>
-                    <span className={`mono-chip ${hasKey ? 'chip-ok' : ''}`}>{hasKey ? '✓ KEY READY' : 'LOCKED'}</span>
+                    <span className={`mono-chip ${hasKey ? 'chip-ok' : ''}`} style={{ flexShrink: 0 }}>
+                      {hasKey ? '✓ READY' : 'LOCKED'}
+                    </span>
                   </div>
-                  <div className="two-inputs">
+                  <div className="kosh-routing-grid">
                     <select
                       value={providerId}
                       onChange={(e) => {
                         const nextPid = e.target.value;
-                        const nextModels = getModelsForProvider(catalog, nextPid, liveOpenRouterModels, proc.cap);
+                        const nextModels = getModelsForProvider(catalog, nextPid, liveOpenRouterModels, proc.cap, liveOpenRouterImageModels);
                         const firstM = nextModels[0]?.id || getModelsForProvider(catalog, nextPid, liveOpenRouterModels)[0]?.id || '';
                         onUpdatePrefs({
                           ...prefs,
@@ -579,13 +636,14 @@ export const KoshModal: React.FC<KoshModalProps> = ({
             })}
 
             <div className="kosh-box form-stack">
+              <div className="section-kicker">AUTOMATIC IMPORT BEHAVIOR (BUNDLED IN 1 FREE CALL)</div>
               <label className="checkbox-row">
                 <input type="checkbox" checked={prefs.autoTagOnImport} onChange={(e) => onUpdatePrefs({ ...prefs, autoTagOnImport: e.target.checked })} />
-                <span>Auto-tag &amp; write 1-line cover blurb on import when Kosh is unlocked</span>
+                <span>Auto-tag &amp; summarize on import when Tag box is left blank</span>
               </label>
               <label className="checkbox-row">
-                <input type="checkbox" checked={prefs.autoCoverWhenMissing} onChange={(e) => onUpdatePrefs({ ...prefs, autoCoverWhenMissing: e.target.checked })} />
-                <span>Auto-generate editorial cover art when a material has no native cover</span>
+                <input type="checkbox" checked={prefs.autoSvgCoverWhenMissing} onChange={(e) => onUpdatePrefs({ ...prefs, autoSvgCoverWhenMissing: e.target.checked })} />
+                <span>Auto-generate $0 AI SVG editorial cover when a material has no native cover (never overwrites PDF / EPUB / YT covers)</span>
               </label>
             </div>
           </div>

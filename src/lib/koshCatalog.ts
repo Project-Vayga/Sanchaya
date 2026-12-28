@@ -6,6 +6,7 @@ const LIVE_CATALOG_URLS = [
   'https://raw.githubusercontent.com/Project-Yantra/yantra-kosh/main/catalog.json',
 ];
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+const OPENROUTER_IMAGE_MODELS_URL = 'https://openrouter.ai/api/v1/images/models';
 const CATALOG_CACHE_KEY = 'yantra_kosh_catalog_cache_v2';
 
 export function canonicalProviderId(id: string): string {
@@ -56,7 +57,7 @@ export async function loadKoshCatalog(forceRefresh = false): Promise<{
         }
       }
     } catch {
-      // Try next mirror
+      // Next mirror
     }
   }
 
@@ -72,17 +73,46 @@ export async function fetchOpenRouterLiveModels(): Promise<KoshCatalogModel[]> {
         id: string;
         name?: string;
         context_length?: number;
-        architecture?: { output_modalities?: string[] };
       }>;
     };
     const list = Array.isArray(data.data) ? data.data : [];
-    return list.map((m) => {
-      const outs = m.architecture?.output_modalities || [];
-      const caps = ['chat'];
-      if (outs.includes('image') || /flux|imagen|image|dall-e|ideogram/i.test(m.id)) caps.push('image_gen');
-      if (/flash|mini|haiku|sonnet|gpt|gemini|claude|qwen|deepseek|llama|mistral/i.test(m.id)) caps.push('translation');
-      return { id: m.id, name: m.name || m.id, active: true, capabilities: caps, contextWindow: m.context_length };
+    return list
+      .filter((m) => m.id && !/:batch$/i.test(m.id))
+      .map((m) => ({
+        id: m.id,
+        name: m.name || m.id,
+        active: true,
+        capabilities: ['chat', 'translation'],
+        contextWindow: m.context_length,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchOpenRouterImageModels(): Promise<KoshCatalogModel[]> {
+  try {
+    const res = await fetch(OPENROUTER_IMAGE_MODELS_URL);
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      data?: Array<{ id: string; name?: string }>;
+    };
+    const list = Array.isArray(data.data) ? data.data : [];
+    const filtered = list
+      .filter((m) => m.id && !/:batch$/i.test(m.id))
+      .map((m) => ({
+        id: m.id,
+        name: m.name || m.id,
+        active: true,
+        capabilities: ['image_gen'],
+      }));
+    // Prioritize any :free image models first if available
+    filtered.sort((a, b) => {
+      const af = a.id.endsWith(':free') ? 0 : 1;
+      const bf = b.id.endsWith(':free') ? 0 : 1;
+      return af - bf;
     });
+    return filtered;
   } catch {
     return [];
   }
@@ -92,18 +122,35 @@ export function getModelsForProvider(
   catalog: KoshCatalog,
   providerId: string,
   liveOpenRouterModels: KoshCatalogModel[] = [],
-  capabilityFilter?: 'image_gen' | 'chat' | 'translation'
+  capabilityFilter?: 'image_gen' | 'chat' | 'translation',
+  liveOpenRouterImageModels: KoshCatalogModel[] = []
 ): KoshCatalogModel[] {
   const canon = canonicalProviderId(providerId);
   const provider = catalog.providers.find((p) => canonicalProviderId(p.id) === canon);
   const out: KoshCatalogModel[] = [];
   const seen = new Set<string>();
 
+  if (canon === 'openrouter' && capabilityFilter === 'image_gen') {
+    const fallbackImageModels: KoshCatalogModel[] = [
+      { id: 'black-forest-labs/flux.1-schnell', name: 'FLUX.1 Schnell (Fast Paid Raster)', capabilities: ['image_gen'] },
+      { id: 'google/gemini-2.5-flash-image-preview', name: 'Gemini 2.5 Flash Image (Paid Raster)', capabilities: ['image_gen'] },
+      { id: 'bytedance-seed/seedream-4.5', name: 'Seedream 4.5 (Paid Raster)', capabilities: ['image_gen'] },
+    ];
+    for (const m of [...liveOpenRouterImageModels, ...fallbackImageModels]) {
+      if (/:batch$/i.test(m.id)) continue;
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        out.push(m);
+      }
+    }
+    return out;
+  }
+
   if (provider) {
     for (const fam of provider.families || []) {
       const famCaps = fam.capabilities || [];
       for (const m of fam.models || []) {
-        if (m.active === false) continue;
+        if (m.active === false || /:batch$/i.test(m.id)) continue;
         const caps = m.capabilities && m.capabilities.length > 0 ? m.capabilities : famCaps;
         if (capabilityFilter && !caps.includes(capabilityFilter) && !(capabilityFilter === 'chat' && caps.includes('reasoning'))) {
           continue;
@@ -118,14 +165,13 @@ export function getModelsForProvider(
 
   if (canon === 'openrouter') {
     const curated: KoshCatalogModel[] = [
-      { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash (Fast & Cheap)', capabilities: ['chat', 'translation'] },
-      { id: 'google/gemini-2.5-flash-image-preview', name: 'Gemini 2.5 Flash Image (Editorial Covers)', capabilities: ['image_gen', 'chat'] },
+      { id: 'openrouter/free', name: 'OpenRouter Free Auto-Router (Recommended · $0)', capabilities: ['chat', 'translation'] },
+      { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', capabilities: ['chat', 'translation'] },
       { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', capabilities: ['chat', 'translation'] },
       { id: 'openai/gpt-4.1-mini', name: 'GPT-4.1 Mini', capabilities: ['chat', 'translation'] },
-      { id: 'black-forest-labs/flux.1-schnell', name: 'FLUX.1 Schnell (Fast Cover Art)', capabilities: ['image_gen'] },
-      { id: 'openrouter/free', name: 'OpenRouter Free Auto-Router', capabilities: ['chat', 'translation'] },
     ];
     for (const m of [...curated, ...liveOpenRouterModels]) {
+      if (/:batch$/i.test(m.id)) continue;
       const caps = m.capabilities || ['chat'];
       if (capabilityFilter && !caps.includes(capabilityFilter)) continue;
       if (!seen.has(m.id)) {

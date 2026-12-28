@@ -1,16 +1,33 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EMPTY_KOSH_SESSION, EMPTY_VAULT } from './data/seedVault';
-import { deleteFileBlob, loadVault, saveFileBlob, saveVault } from './lib/storage';
-import { fetchOpenRouterLiveModels, getBundledCatalog, loadKoshCatalog } from './lib/koshCatalog';
-import { loadKoshPrefs, loadLegacyOpenRouterKey, saveKoshPrefs } from './lib/koshVault';
-import { koshAutoTagAndDescribe, koshGenerateCoverArt } from './lib/koshRouter';
+import { EMPTY_KOSH_SESSION, EMPTY_VAULT, SMART_SHELF_UNSORTED, SMART_SHELF_VIDEOS } from './data/seedVault';
+import { deleteFileBlob, loadFileBlob, loadVault, saveFileBlob, saveVault } from './lib/storage';
+import {
+  fetchOpenRouterImageModels,
+  fetchOpenRouterLiveModels,
+  getBundledCatalog,
+  loadKoshCatalog,
+} from './lib/koshCatalog';
+import {
+  loadKoshPrefs,
+  loadLegacyOpenRouterKey,
+  saveKoshPrefs,
+  tryAutoUnlockSavedSession,
+} from './lib/koshVault';
+import {
+  koshAutoTagAndDescribe,
+  koshBundleImportEnrich,
+  koshGenerateBespokeSvgCover,
+  koshGenerateRasterCoverArt,
+} from './lib/koshRouter';
+import { reExtractPdfCoverFromBlob } from './lib/coverGenerator';
 import { useDevicePosture } from './lib/posture';
 import { createRelocatedConfig } from './lib/vaultSync';
-import { clipWebOrYouTubeUrl, type ParsedImportResult } from './lib/importer';
+import { clipWebOrYouTubeUrl, extractYouTubeVideoId, type ParsedImportResult } from './lib/importer';
 import type {
   BookmarkItem,
   CloudProvider,
   ContentBlock,
+  CoverMode,
   GateStatus,
   HighlightColor,
   KoshCatalog,
@@ -35,9 +52,10 @@ import { ImportModal } from './components/ImportModal';
 import { KoshModal } from './components/KoshModal';
 import { ExportModal } from './components/ExportModal';
 import { FormatterModal } from './components/FormatterModal';
+import { EditMaterialModal } from './components/EditMaterialModal';
 
 type Screen = 'shelves' | 'folder' | 'bookmarks' | 'reader' | 'mandala';
-type ActiveModal = 'none' | 'import' | 'kosh' | 'vault' | 'export' | 'tags' | 'formatter';
+type ActiveModal = 'none' | 'import' | 'kosh' | 'vault' | 'export' | 'tags' | 'formatter' | 'edit';
 
 interface NavSnapshot {
   app: 'sanchaya';
@@ -57,6 +75,7 @@ export const App: React.FC = () => {
   const [koshCatalog, setKoshCatalog] = useState<KoshCatalog>(() => getBundledCatalog());
   const [catalogSource, setCatalogSource] = useState<'live' | 'cache' | 'bundled'>('bundled');
   const [liveOrModels, setLiveOrModels] = useState<KoshCatalogModel[]>([]);
+  const [liveOrImageModels, setLiveOrImageModels] = useState<KoshCatalogModel[]>([]);
   const [koshPrefs, setKoshPrefs] = useState<KoshPrefs>(() => loadKoshPrefs());
   const [koshSession, setKoshSession] = useState<KoshRuntimeSession>(() => {
     const legacyKey = loadLegacyOpenRouterKey();
@@ -72,11 +91,11 @@ export const App: React.FC = () => {
     return EMPTY_KOSH_SESSION;
   });
 
-  // Navigation & Modal State (anchored to History API so browser/Android back never exits prematurely)
+  // Navigation & Modal State
   const [screen, setScreen] = useState<Screen>('shelves');
-  const [activeShelfId, setActiveShelfId] = useState('all');
-  const [activeFolderTag, setActiveFolderTag] = useState<string>('');
+  const [activeShelfKey, setActiveShelfKey] = useState<string>('');
   const [activeItemId, setActiveItemId] = useState<string>('');
+  const [editingItemId, setEditingItemId] = useState<string>('');
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [importDefaultMode, setImportDefaultMode] = useState<'file' | 'url' | 'manual'>('file');
   const [prefillShare, setPrefillShare] = useState<{ url?: string; title?: string; text?: string } | null>(null);
@@ -96,14 +115,17 @@ export const App: React.FC = () => {
 
   const notify = (msg: string) => {
     setGlobalToast(msg);
-    window.setTimeout(() => setGlobalToast(null), 3000);
+    window.setTimeout(() => setGlobalToast(null), 3200);
   };
 
-  // Load Vault + Live Yantra Kosh Catalog on mount
+  // Load Vault + Auto-Unlock remembered Yantra Kosh Vault + Sync Live Catalog & Image Models
   useEffect(() => {
     loadVault().then((loaded) => {
       setVault(loaded);
       setHydrated(true);
+    });
+    tryAutoUnlockSavedSession().then((restored) => {
+      if (restored) setKoshSession(restored);
     });
     loadKoshCatalog(false).then((res) => {
       setKoshCatalog(res.catalog);
@@ -112,33 +134,35 @@ export const App: React.FC = () => {
     fetchOpenRouterLiveModels().then((list) => {
       if (list.length > 0) setLiveOrModels(list);
     });
+    fetchOpenRouterImageModels().then((list) => {
+      if (list.length > 0) setLiveOrImageModels(list);
+    });
   }, []);
 
   useEffect(() => {
     if (hydrated) saveVault(vault);
   }, [vault, hydrated]);
 
-  // Seed anchored history state + handle system/browser Back cleanly without leaving Sanchaya!
+  // Anchored In-App Back History Stack
   useEffect(() => {
     const rootSnap: NavSnapshot = { app: 'sanchaya', screen: 'shelves', folderTag: '', itemId: '', modal: 'none' };
     try {
       window.history.replaceState({ app: 'sanchaya-guard' }, '');
       window.history.pushState(rootSnap, '');
     } catch {
-      // Ignore restricted environments
+      // Ignore
     }
 
     const onPopState = (e: PopStateEvent) => {
       const st = e.state as (NavSnapshot | { app?: string }) | null;
       if (st && 'screen' in st && st.app === 'sanchaya') {
         setScreen(st.screen);
-        setActiveFolderTag(st.folderTag);
+        setActiveShelfKey(st.folderTag);
         setActiveItemId(st.itemId);
         setActiveModal(st.modal);
         return;
       }
 
-      // User pressed back at Shelves root: guard against accidental exit!
       const now = Date.now();
       if (now - lastRootBackRef.current > 2400) {
         lastRootBackRef.current = now;
@@ -149,7 +173,7 @@ export const App: React.FC = () => {
         }
         setScreen('shelves');
         setActiveModal('none');
-        notify('At Sanchaya Home — press back again to exit');
+        notify('At Sanchaya Library — press back again to exit');
       }
     };
 
@@ -161,12 +185,12 @@ export const App: React.FC = () => {
     const snap: NavSnapshot = {
       app: 'sanchaya',
       screen: next.screen ?? screen,
-      folderTag: next.folderTag ?? activeFolderTag,
+      folderTag: next.folderTag ?? activeShelfKey,
       itemId: next.itemId ?? activeItemId,
       modal: next.modal ?? activeModal,
     };
     setScreen(snap.screen);
-    setActiveFolderTag(snap.folderTag);
+    setActiveShelfKey(snap.folderTag);
     setActiveItemId(snap.itemId);
     setActiveModal(snap.modal);
     try {
@@ -178,19 +202,11 @@ export const App: React.FC = () => {
 
   const stepBack = () => {
     if (activeModal !== 'none') {
-      try {
-        window.history.back();
-      } catch {
-        setActiveModal('none');
-      }
+      try { window.history.back(); } catch { setActiveModal('none'); }
       return;
     }
     if (screen !== 'shelves') {
-      try {
-        window.history.back();
-      } catch {
-        setScreen(screen === 'reader' && activeFolderTag ? 'folder' : 'shelves');
-      }
+      try { window.history.back(); } catch { setScreen(screen === 'reader' && activeShelfKey ? 'folder' : 'shelves'); }
     }
   };
 
@@ -210,37 +226,94 @@ export const App: React.FC = () => {
   }, []);
 
   const activeItem = vault.items.find((i) => i.id === activeItemId);
-  const folderItems = vault.items.filter((i) => i.tags.includes(activeFolderTag));
+  const editingItem = vault.items.find((i) => i.id === editingItemId);
   const koshKeyCount = Object.keys(koshSession.keys).filter((k) => Boolean(koshSession.keys[k])).length;
+  const koshUnlocked = koshSession.accessMode !== 'locked' && koshKeyCount > 0;
+  const existingShelfNames = vault.folders.map((f) => f.tag);
+
+  const shelfDisplayName =
+    activeShelfKey === SMART_SHELF_VIDEOS
+      ? 'Videos'
+      : activeShelfKey === SMART_SHELF_UNSORTED
+      ? 'Unsorted'
+      : activeShelfKey;
+
+  const shelfItems = vault.items.filter((it) => {
+    if (activeShelfKey === SMART_SHELF_VIDEOS) return it.kind === 'video';
+    if (activeShelfKey === SMART_SHELF_UNSORTED) return it.tags.length === 0 && it.kind !== 'video';
+    return it.tags.includes(activeShelfKey);
+  });
 
   const triggerSync = () => {
     setSyncing(true);
     window.setTimeout(() => {
-      setVault((prev) => ({
-        ...prev,
-        vaultConfig: { ...prev.vaultConfig, lastSyncedAt: new Date().toISOString() },
-      }));
+      setVault((prev) => ({ ...prev, vaultConfig: { ...prev.vaultConfig, lastSyncedAt: new Date().toISOString() } }));
       setSyncing(false);
     }, 550);
   };
 
-  const applyTagsAndDescToItem = (itemId: string, nextTags: string[], nextDesc?: string) => {
-    const clean = Array.from(new Set(nextTags.map((t) => t.trim()).filter(Boolean)));
+  const handleCreateShelf = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
     const now = new Date().toISOString();
     setVault((prev) => {
+      if (prev.folders.some((f) => f.tag.toLowerCase() === clean.toLowerCase())) return prev;
+      return {
+        ...prev,
+        folders: [{ tag: clean, pinned: false, usageCount: 1, lastActiveAt: now }, ...prev.folders],
+      };
+    });
+    notify(`Created Shelf "${clean}"`);
+  };
+
+  const handleRenameShelf = (oldName: string, newName: string) => {
+    const clean = newName.trim();
+    if (!clean || clean === oldName) return;
+    setVault((prev) => {
+      const merged = prev.folders.some((f) => f.tag === clean);
+      const nextFolders = merged
+        ? prev.folders.filter((f) => f.tag !== oldName)
+        : prev.folders.map((f) => (f.tag === oldName ? { ...f, tag: clean } : f));
+      const nextItems = prev.items.map((it) => ({
+        ...it,
+        tags: Array.from(new Set(it.tags.map((t) => (t === oldName ? clean : t)))),
+      }));
+      return { ...prev, folders: nextFolders, items: nextItems };
+    });
+    if (activeShelfKey === oldName) setActiveShelfKey(clean);
+    notify(`Renamed Shelf to "${clean}"`);
+  };
+
+  const handleDeleteShelf = (name: string) => {
+    setVault((prev) => ({
+      ...prev,
+      folders: prev.folders.filter((f) => f.tag !== name),
+      items: prev.items.map((it) => ({ ...it, tags: it.tags.filter((t) => t !== name) })),
+    }));
+    if (activeShelfKey === name) pushSnapshot({ screen: 'shelves', folderTag: '' });
+    notify(`Removed Shelf "${name}" (materials kept safe)`);
+  };
+
+  const applyMaterialPatch = (
+    itemId: string,
+    patch: { title?: string; author?: string; description?: string; tags?: string[] }
+  ) => {
+    const now = new Date().toISOString();
+    setVault((prev) => {
+      const cleanTags = patch.tags ? Array.from(new Set(patch.tags.map((t) => t.trim()).filter(Boolean))) : undefined;
       const updatedItems = prev.items.map((it) =>
         it.id === itemId
           ? {
               ...it,
-              tags: clean.length > 0 ? clean : it.tags,
-              description: nextDesc && nextDesc.trim() ? nextDesc.trim() : it.description,
+              title: patch.title !== undefined ? patch.title : it.title,
+              author: patch.author !== undefined ? patch.author : it.author,
+              description: patch.description !== undefined ? patch.description : it.description,
+              tags: cleanTags !== undefined ? cleanTags : it.tags,
             }
           : it
       );
-      const usedTags = new Set<string>();
-      updatedItems.forEach((it) => it.tags.forEach((t) => usedTags.add(t)));
-      const map = new Map(prev.folders.filter((f) => usedTags.has(f.tag)).map((f) => [f.tag, f]));
-      clean.forEach((tag) => {
+      const map = new Map(prev.folders.map((f) => [f.tag, f]));
+      (cleanTags || []).forEach((tag) => {
         const ex = map.get(tag);
         if (ex) map.set(tag, { ...ex, lastActiveAt: now });
         else map.set(tag, { tag, pinned: false, usageCount: 1, lastActiveAt: now });
@@ -249,66 +322,187 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleSetCoverMode = (itemId: string, mode: CoverMode) => {
+    setVault((prev) => ({
+      ...prev,
+      items: prev.items.map((it) => {
+        if (it.id !== itemId) return it;
+        const resolvedUrl =
+          mode === 'native'
+            ? it.nativeCoverDataUrl
+            : mode === 'ai-svg'
+            ? it.aiSvgCoverDataUrl
+            : mode === 'ai-raster'
+            ? it.aiRasterCoverDataUrl
+            : undefined;
+        return { ...it, activeCoverMode: mode, coverDataUrl: resolvedUrl };
+      }),
+    }));
+  };
+
+  const handleRestoreOriginalCover = async (itemId: string) => {
+    const target = vault.items.find((i) => i.id === itemId);
+    if (!target) return;
+
+    let restored = target.nativeCoverDataUrl;
+    if (!restored && target.materialType === 'PDF' && target.hasLocalBlob) {
+      setBusyItemId(itemId);
+      const blob = await loadFileBlob(itemId);
+      if (blob) restored = await reExtractPdfCoverFromBlob(blob);
+      setBusyItemId(null);
+    }
+    if (!restored && target.materialType === 'YT') {
+      const ytId = extractYouTubeVideoId(target.videoUrl || target.sourceUrl || '');
+      if (ytId) restored = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+    }
+
+    if (!restored) {
+      notify('No original cover embedded in this material.');
+      return;
+    }
+
+    setVault((prev) => ({
+      ...prev,
+      items: prev.items.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              nativeCoverDataUrl: restored,
+              coverDataUrl: restored,
+              activeCoverMode: 'native',
+              coverSource: 'native',
+            }
+          : it
+      ),
+    }));
+    notify('Original cover restored');
+  };
+
+  const handleGenerateSvgCover = async (itemId: string) => {
+    const target = vault.items.find((i) => i.id === itemId);
+    if (!target) return;
+    if (!koshUnlocked) {
+      notify('Unlock Yantra Kosh (🔑) to generate $0 AI SVG covers.');
+      pushSnapshot({ modal: 'kosh' });
+      return;
+    }
+    setBusyItemId(itemId);
+    try {
+      const svgUri = await koshGenerateBespokeSvgCover(
+        target.title,
+        target.description,
+        target.tags,
+        koshCatalog,
+        koshPrefs,
+        koshSession
+      );
+      setVault((prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                aiSvgCoverDataUrl: svgUri,
+                coverDataUrl: svgUri,
+                activeCoverMode: 'ai-svg',
+              }
+            : it
+        ),
+      }));
+      notify('Free AI SVG cover saved (original cover kept safe)');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'SVG cover generation failed.');
+      throw err;
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const handleGenerateRasterCover = async (itemId: string) => {
+    const target = vault.items.find((i) => i.id === itemId);
+    if (!target) return;
+    if (!koshUnlocked) {
+      notify('Unlock Yantra Kosh (🔑) first.');
+      pushSnapshot({ modal: 'kosh' });
+      return;
+    }
+    setBusyItemId(itemId);
+    try {
+      const dataUrl = await koshGenerateRasterCoverArt(
+        target.title,
+        target.description,
+        target.tags[0] || 'Library',
+        koshCatalog,
+        koshPrefs,
+        koshSession
+      );
+      setVault((prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                aiRasterCoverDataUrl: dataUrl,
+                coverDataUrl: dataUrl,
+                activeCoverMode: 'ai-raster',
+              }
+            : it
+        ),
+      }));
+      notify('AI raster cover saved (original cover kept safe)');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Raster cover failed.');
+      throw err;
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
   const runKoshAutoTag = async (item: SanchayaItem) => {
-    if (koshSession.accessMode === 'locked' || koshKeyCount === 0) {
+    if (!koshUnlocked) {
       notify('Unlock Yantra Kosh (🔑) to run AI auto-tagging.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
     setBusyItemId(item.id);
     try {
+      const noteText = (item.notes || []).map((n) => n.text).join('\n');
+      const excerpt = [
+        `Type: ${item.materialType}`,
+        `Source: ${item.author}`,
+        noteText ? `Notes: ${noteText}` : '',
+        item.paragraphs.slice(0, 8).join('\n'),
+      ]
+        .filter(Boolean)
+        .join('\n');
       const res = await koshAutoTagAndDescribe(
         item.title,
-        item.paragraphs.slice(0, 8).join('\n'),
-        vault.folders.map((f) => f.tag),
+        excerpt,
+        existingShelfNames,
         koshCatalog,
         koshPrefs,
         koshSession
       );
-      applyTagsAndDescToItem(item.id, res.tags, res.description);
-      notify(`Kosh tagged: ${res.tags.join(', ')}`);
+      applyMaterialPatch(item.id, {
+        tags: res.tags.length > 0 ? res.tags : item.tags,
+        description: res.description || item.description,
+      });
+      notify(res.tags.length > 0 ? `Tagged: ${res.tags.join(', ')}` : 'Updated summary');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Kosh auto-tagging failed.');
     }
     setBusyItemId(null);
   };
 
-  const runCoverGeneration = async (item: SanchayaItem, useAI: boolean) => {
-    if (!useAI) {
-      setVault((prev) => ({
-        ...prev,
-        items: prev.items.map((it) =>
-          it.id === item.id
-            ? { ...it, coverDataUrl: undefined, coverSource: 'procedural', coverSeed: it.coverSeed + 37 }
-            : it
-        ),
-      }));
-      return;
-    }
-    if (koshSession.accessMode === 'locked' || koshKeyCount === 0) {
-      notify('Unlock Yantra Kosh (🔑) to generate AI editorial covers.');
+  const handleAutoOrganizeShelf = async () => {
+    if (!koshUnlocked) {
+      notify('Unlock Yantra Kosh (🔑) to auto-organize this Shelf.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
-    setBusyItemId(item.id);
-    try {
-      const dataUrl = await koshGenerateCoverArt(
-        item.title,
-        item.description,
-        item.tags[0] || 'Research',
-        koshCatalog,
-        koshPrefs,
-        koshSession
-      );
-      setVault((prev) => ({
-        ...prev,
-        items: prev.items.map((it) => (it.id === item.id ? { ...it, coverDataUrl: dataUrl, coverSource: 'ai' } : it)),
-      }));
-      notify('Kosh AI editorial cover saved locally');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Kosh cover generation failed.');
+    for (const it of shelfItems.slice(0, 5)) {
+      await runKoshAutoTag(it);
     }
-    setBusyItemId(null);
   };
 
   const openItem = (itemId: string) => {
@@ -321,7 +515,12 @@ export const App: React.FC = () => {
     pushSnapshot({ screen: 'reader', itemId, modal: 'none' });
   };
 
-  const commitImportedItems = async (results: ParsedImportResult[], runAutoTag: boolean) => {
+  const openEditModal = (itemId: string) => {
+    setEditingItemId(itemId);
+    pushSnapshot({ modal: 'edit' });
+  };
+
+  const commitImportedItems = async (results: ParsedImportResult[], autoEnrichTags: boolean) => {
     for (const r of results) {
       if (r.rawBlob) await saveFileBlob(r.item.id, r.rawBlob);
     }
@@ -343,36 +542,75 @@ export const App: React.FC = () => {
     });
 
     if (results.length === 1) {
-      const firstItem = results[0].item;
-      pushSnapshot({ screen: 'reader', folderTag: firstItem.tags[0] || '', itemId: firstItem.id, modal: 'none' });
+      const first = results[0].item;
+      const targetShelf = first.tags[0] || (first.kind === 'video' ? SMART_SHELF_VIDEOS : SMART_SHELF_UNSORTED);
+      pushSnapshot({ screen: 'reader', folderTag: targetShelf, itemId: first.id, modal: 'none' });
     } else if (results.length > 1) {
-      const firstTag = results[0].item.tags[0] || '';
-      pushSnapshot({ screen: 'folder', folderTag: firstTag, modal: 'none' });
+      const first = results[0].item;
+      const targetShelf = first.tags[0] || (first.kind === 'video' ? SMART_SHELF_VIDEOS : SMART_SHELF_UNSORTED);
+      pushSnapshot({ screen: 'folder', folderTag: targetShelf, modal: 'none' });
     }
 
-    if (koshSession.accessMode !== 'locked' && koshKeyCount > 0) {
+    // Smart Hybrid 1-Call Background Enrichment (Free-tier quota friendly!)
+    // - Never overwrites native covers (PDF, EPUB, YouTube, Web hero image)
+    // - Never auto-runs paid raster image generation
+    if (koshUnlocked) {
       for (const r of results) {
-        if (runAutoTag) runKoshAutoTag(r.item);
-        if (koshPrefs.autoCoverWhenMissing && !r.item.coverDataUrl) runCoverGeneration(r.item, true);
+        const needsTags = autoEnrichTags && koshPrefs.autoTagOnImport && r.item.tags.length === 0;
+        const needsSvgCover = koshPrefs.autoSvgCoverWhenMissing && !r.item.nativeCoverDataUrl;
+        if (!needsTags && !needsSvgCover) continue;
+
+        koshBundleImportEnrich({
+          title: r.item.title,
+          excerpt: `Type: ${r.item.materialType}\nSource: ${r.item.author}\n${r.item.paragraphs.slice(0, 7).join('\n')}`,
+          existingShelves: existingShelfNames,
+          needsTags,
+          needsSvgCover,
+          catalog: koshCatalog,
+          prefs: koshPrefs,
+          session: koshSession,
+        })
+          .then((enriched) => {
+            if (enriched.tags.length > 0 || enriched.description) {
+              applyMaterialPatch(r.item.id, {
+                tags: enriched.tags.length > 0 ? enriched.tags : undefined,
+                description: enriched.description || undefined,
+              });
+            }
+            if (enriched.svgDataUri) {
+              setVault((prev) => ({
+                ...prev,
+                items: prev.items.map((it) =>
+                  it.id === r.item.id && !it.nativeCoverDataUrl
+                    ? {
+                        ...it,
+                        aiSvgCoverDataUrl: enriched.svgDataUri,
+                        coverDataUrl: enriched.svgDataUri,
+                        activeCoverMode: 'ai-svg',
+                      }
+                    : it
+                ),
+              }));
+            }
+          })
+          .catch(() => {
+            // Non-fatal background enrichment skip
+          });
       }
     }
   };
 
-  const handleDownloadBookmarkToReadingRoom = async (bm: BookmarkItem) => {
+  const handleDownloadBookmarkToLibrary = async (bm: BookmarkItem) => {
     setDownloadingBmId(bm.id);
     try {
       const clipped = await clipWebOrYouTubeUrl(bm.url, {
-        tags: bm.tags.length > 0 ? bm.tags : ['Reading Room'],
-        shelfId: 'study',
+        tags: bm.tags.filter((t) => t.toLowerCase() !== 'saved links'),
+        shelfId: 'all',
         jinaApiKey: koshPrefs.jinaApiKey,
       });
-      // Remove from Bookmarks and move straight into Reading Room!
-      setVault((prev) => ({
-        ...prev,
-        bookmarks: prev.bookmarks.filter((b) => b.id !== bm.id),
-      }));
-      await commitImportedItems([clipped], false);
-      notify(`Moved "${clipped.item.title}" to Reading Room`);
+      setVault((prev) => ({ ...prev, bookmarks: prev.bookmarks.filter((b) => b.id !== bm.id) }));
+      await commitImportedItems([clipped], clipped.item.tags.length === 0);
+      notify(`Moved "${clipped.item.title}" to Library`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not download bookmark.');
     }
@@ -395,14 +633,7 @@ export const App: React.FC = () => {
       ...prev,
       items: prev.items.map((it) =>
         it.id === activeItem.id
-          ? {
-              ...it,
-              title: patch.title,
-              author: patch.author,
-              description: patch.description,
-              blocks: patch.blocks,
-              paragraphs,
-            }
+          ? { ...it, title: patch.title, author: patch.author, description: patch.description, blocks: patch.blocks, paragraphs }
           : it
       ),
     }));
@@ -413,10 +644,13 @@ export const App: React.FC = () => {
     <>
       {activeModal === 'import' && (
         <ImportModal
-          existingTags={vault.folders.map((f) => f.tag)}
-          defaultTag={screen === 'folder' ? activeFolderTag : undefined}
+          existingShelves={existingShelfNames}
+          defaultTag={
+            screen === 'folder' && activeShelfKey !== SMART_SHELF_VIDEOS && activeShelfKey !== SMART_SHELF_UNSORTED
+              ? activeShelfKey
+              : undefined
+          }
           defaultMode={importDefaultMode}
-          activeShelfId={activeShelfId}
           koshAccessMode={koshSession.accessMode}
           koshPrefs={koshPrefs}
           prefillShare={prefillShare}
@@ -432,11 +666,32 @@ export const App: React.FC = () => {
         />
       )}
 
+      {activeModal === 'edit' && editingItem && (
+        <EditMaterialModal
+          item={editingItem}
+          existingShelves={existingShelfNames}
+          catalog={koshCatalog}
+          koshPrefs={koshPrefs}
+          koshSession={koshSession}
+          onClose={stepBack}
+          onSaveMaterial={(patch) => {
+            applyMaterialPatch(editingItem.id, patch);
+            notify('Saved material & Shelf tags');
+          }}
+          onSetCoverMode={(mode) => handleSetCoverMode(editingItem.id, mode)}
+          onRestoreOriginalCover={() => handleRestoreOriginalCover(editingItem.id)}
+          onGenerateSvgCover={() => handleGenerateSvgCover(editingItem.id)}
+          onGenerateRasterCover={() => handleGenerateRasterCover(editingItem.id)}
+          onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
+        />
+      )}
+
       {activeModal === 'kosh' && (
         <KoshModal
           catalog={koshCatalog}
           catalogSource={catalogSource}
           liveOpenRouterModels={liveOrModels}
+          liveOpenRouterImageModels={liveOrImageModels}
           prefs={koshPrefs}
           session={koshSession}
           onClose={stepBack}
@@ -444,8 +699,9 @@ export const App: React.FC = () => {
             const res = await loadKoshCatalog(true);
             setKoshCatalog(res.catalog);
             setCatalogSource(res.source);
-            const orList = await fetchOpenRouterLiveModels();
+            const [orList, orImgs] = await Promise.all([fetchOpenRouterLiveModels(), fetchOpenRouterImageModels()]);
             if (orList.length > 0) setLiveOrModels(orList);
+            if (orImgs.length > 0) setLiveOrImageModels(orImgs);
           }}
           onUpdatePrefs={(next) => {
             setKoshPrefs(next);
@@ -539,10 +795,60 @@ export const App: React.FC = () => {
               ),
             }))
           }
+          onAddNote={(text: string, pageNumber?: number) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? {
+                      ...it,
+                      notes: [
+                        { id: `nt-${Date.now()}`, pageNumber, text, createdAt: new Date().toISOString() },
+                        ...(it.notes || []),
+                      ],
+                    }
+                  : it
+              ),
+            }))
+          }
+          onDeleteNote={(noteId: string) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? { ...it, notes: (it.notes || []).filter((n) => n.id !== noteId) }
+                  : it
+              ),
+            }))
+          }
           onAddSketchStroke={(stroke: SketchStroke) =>
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) => (it.id === activeItem.id ? { ...it, sketches: [...it.sketches, stroke] } : it)),
+            }))
+          }
+          onUndoSketch={(pageNumber?: number) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) => {
+                if (it.id !== activeItem.id) return it;
+                const copy = [...it.sketches];
+                for (let i = copy.length - 1; i >= 0; i--) {
+                  if (!pageNumber || (copy[i].pageNumber || 1) === pageNumber) {
+                    copy.splice(i, 1);
+                    break;
+                  }
+                }
+                return { ...it, sketches: copy };
+              }),
+            }))
+          }
+          onEraseSketch={(strokeId: string) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id ? { ...it, sketches: it.sketches.filter((s) => s.id !== strokeId) } : it
+              ),
             }))
           }
           onClearSketches={(pageNumber?: number) =>
@@ -571,9 +877,9 @@ export const App: React.FC = () => {
               ],
             }))
           }
-          onUpdateTags={(tags) => applyTagsAndDescToItem(activeItem.id, tags)}
+          onUpdateTags={(tags) => applyMaterialPatch(activeItem.id, { tags })}
           onAutoTag={() => runKoshAutoTag(activeItem)}
-          onGenerateCover={() => runCoverGeneration(activeItem, true)}
+          onGenerateSvgCover={() => handleGenerateSvgCover(activeItem.id).catch(() => {})}
           onAttachOfflineVideo={async (file) => {
             await saveFileBlob(activeItem.id, file);
             setVault((prev) => ({
@@ -581,6 +887,7 @@ export const App: React.FC = () => {
               items: prev.items.map((it) => (it.id === activeItem.id ? { ...it, hasLocalBlob: true } : it)),
             }));
           }}
+          onOpenEditMaterial={() => openEditModal(activeItem.id)}
           onOpenFormatter={() => pushSnapshot({ modal: 'formatter' })}
           onOpenExport={() => {
             setExportInitialIds([activeItem.id]);
@@ -598,18 +905,18 @@ export const App: React.FC = () => {
       <TopBar
         title={
           screen === 'shelves'
-            ? 'SANCHAYA'
+            ? 'LIBRARY'
             : screen === 'folder'
-            ? activeFolderTag
+            ? shelfDisplayName
             : screen === 'bookmarks'
-            ? 'Bookmarks Library'
+            ? 'Bookmarks'
             : 'Mandala & Manthan'
         }
         subtitle={
           screen === 'shelves'
-            ? posture.postureLabel
+            ? `Sanchaya · ${posture.postureLabel}`
             : screen === 'folder'
-            ? `${folderItems.length} material${folderItems.length === 1 ? '' : 's'}`
+            ? `${shelfItems.length} material${shelfItems.length === 1 ? '' : 's'}`
             : screen === 'bookmarks'
             ? `${vault.bookmarks.length} saved link${vault.bookmarks.length === 1 ? '' : 's'}`
             : 'Creation Studio'
@@ -620,11 +927,11 @@ export const App: React.FC = () => {
         searchQuery={searchQuery}
         searchPlaceholder={
           screen === 'shelves'
-            ? 'Search Reading Room (titles, types, text, tags)…'
+            ? 'Search Library (titles, types, text, Shelves)…'
             : screen === 'folder'
-            ? `Search inside ${activeFolderTag}…`
+            ? `Search inside ${shelfDisplayName}…`
             : screen === 'bookmarks'
-            ? 'Search Bookmarks (titles, URLs, descriptions)…'
+            ? 'Search Bookmarks (titles, URLs, notes)…'
             : 'Search Mandala nodes & Manthan cards…'
         }
         onToggleSearch={() => setSearchOpen((v) => !v)}
@@ -650,8 +957,8 @@ export const App: React.FC = () => {
           vault.items.length > 0 && screen !== 'bookmarks'
             ? () => {
                 setExportInitialIds(
-                  screen === 'folder' && folderItems.length > 0
-                    ? folderItems.map((i) => i.id)
+                  screen === 'folder' && shelfItems.length > 0
+                    ? shelfItems.map((i) => i.id)
                     : vault.items.slice(0, 2).map((i) => i.id)
                 );
                 pushSnapshot({ modal: 'export' });
@@ -678,22 +985,34 @@ export const App: React.FC = () => {
 
       {screen === 'shelves' && (
         <ShelvesScreen
-          shelves={vault.shelves}
-          activeShelfId={activeShelfId}
-          onSelectShelf={setActiveShelfId}
-          onAddShelf={(name) => setVault((prev) => ({ ...prev, shelves: [...prev.shelves, { id: `sh-${Date.now()}`, name }] }))}
           folders={vault.folders}
           items={vault.items}
           viewMode={viewMode}
           sortMode={sortMode}
           searchQuery={searchQuery}
-          onOpenFolder={(tag) => {
+          koshUnlocked={koshUnlocked}
+          busyItemId={busyItemId}
+          onCreateShelf={handleCreateShelf}
+          onRenameShelf={handleRenameShelf}
+          onDeleteShelf={handleDeleteShelf}
+          onOpenShelf={(key) => {
             setSearchOpen(false);
             setSearchQuery('');
-            pushSnapshot({ screen: 'folder', folderTag: tag, modal: 'none' });
+            pushSnapshot({ screen: 'folder', folderTag: key, modal: 'none' });
           }}
           onOpenItem={openItem}
-          onTogglePinFolder={(tag) =>
+          onEditItem={openEditModal}
+          onExportItem={(id) => {
+            setExportInitialIds([id]);
+            pushSnapshot({ modal: 'export' });
+          }}
+          onDeleteItem={(id) => {
+            deleteFileBlob(id);
+            setVault((prev) => ({ ...prev, items: prev.items.filter((it) => it.id !== id) }));
+          }}
+          onGenerateSvgCover={(id) => { handleGenerateSvgCover(id).catch(() => {}); }}
+          onRestoreOriginalCover={(id) => { handleRestoreOriginalCover(id); }}
+          onTogglePinShelf={(tag) =>
             setVault((prev) => ({
               ...prev,
               folders: prev.folders.map((f) => (f.tag === tag ? { ...f, pinned: !f.pinned } : f)),
@@ -720,13 +1039,15 @@ export const App: React.FC = () => {
 
       {screen === 'folder' && (
         <FolderScreen
-          folderTag={activeFolderTag}
-          items={folderItems}
+          shelfKey={activeShelfKey}
+          shelfDisplayName={shelfDisplayName}
+          items={shelfItems}
           viewMode={viewMode}
           searchQuery={searchQuery}
-          koshUnlocked={koshSession.accessMode !== 'locked' && koshKeyCount > 0}
+          koshUnlocked={koshUnlocked}
           busyItemId={busyItemId}
           onOpenItem={openItem}
+          onEditItem={openEditModal}
           onOpenImport={() => {
             setImportDefaultMode('file');
             pushSnapshot({ modal: 'import' });
@@ -749,21 +1070,16 @@ export const App: React.FC = () => {
           }
           onDeleteItem={(id) => {
             deleteFileBlob(id);
-            setVault((prev) => {
-              const remaining = prev.items.filter((it) => it.id !== id);
-              const activeTags = new Set<string>();
-              remaining.forEach((it) => it.tags.forEach((t) => activeTags.add(t)));
-              return { ...prev, items: remaining, folders: prev.folders.filter((f) => activeTags.has(f.tag)) };
-            });
+            setVault((prev) => ({ ...prev, items: prev.items.filter((it) => it.id !== id) }));
           }}
-          onRegenerateCover={(id, useAI) => {
-            const target = vault.items.find((i) => i.id === id);
-            if (target) runCoverGeneration(target, useAI);
-          }}
+          onGenerateSvgCover={(id) => { handleGenerateSvgCover(id).catch(() => {}); }}
+          onGenerateRasterCover={(id) => { handleGenerateRasterCover(id).catch(() => {}); }}
+          onRestoreOriginalCover={(id) => { handleRestoreOriginalCover(id); }}
           onAutoTagItem={(id) => {
             const target = vault.items.find((i) => i.id === id);
             if (target) runKoshAutoTag(target);
           }}
+          onAutoOrganizeShelf={handleAutoOrganizeShelf}
         />
       )}
 
@@ -773,7 +1089,7 @@ export const App: React.FC = () => {
           viewMode={viewMode}
           searchQuery={searchQuery}
           downloadingId={downloadingBmId}
-          onDownloadToReadingRoom={handleDownloadBookmarkToReadingRoom}
+          onDownloadToReadingRoom={handleDownloadBookmarkToLibrary}
           onDeleteBookmark={(id) => setVault((prev) => ({ ...prev, bookmarks: prev.bookmarks.filter((b) => b.id !== id) }))}
           onOpenAddBookmark={() => {
             setImportDefaultMode('url');
@@ -807,7 +1123,7 @@ export const App: React.FC = () => {
               kind: 'creation',
               materialType: 'CREATION',
               tags: [creationTag],
-              shelfId: 'study',
+              shelfId: 'all',
               storage: 'local',
               sizeLabel: '0.2 MB',
               progress: 0,
@@ -816,10 +1132,12 @@ export const App: React.FC = () => {
               lastOpenedAt: now,
               language: 'en',
               coverSeed: Math.floor(Math.random() * 900) + 100,
+              activeCoverMode: 'procedural',
               coverSource: 'procedural',
               paragraphs,
               blocks: paragraphs.map((text) => ({ type: 'p', text })),
               highlights: [],
+              notes: [],
               sketches: [],
             };
             setVault((prev) => {
@@ -830,7 +1148,7 @@ export const App: React.FC = () => {
                 items: [created, ...prev.items],
               };
             });
-            setActiveFolderTag(creationTag);
+            setActiveShelfKey(creationTag);
             openItem(id);
           }}
         />

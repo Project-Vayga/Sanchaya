@@ -1,3 +1,6 @@
+import * as pdfjsLib from 'pdfjs-dist';
+import type { SanchayaItem } from '../types/sanchaya';
+
 const PALETTES = [
   { bg: '#F4EDE1', ink: '#2C221E', accent: '#D8522B', gold: '#D89B32' },
   { bg: '#ECE7DC', ink: '#1E2A2B', accent: '#C46838', gold: '#B68A3A' },
@@ -9,22 +12,20 @@ function escapeSvg(input: string): string {
   return input.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-export function generateFolderArtDataUri(seed: number, tag: string): string {
+export function generateShelfArtDataUri(seed: number, shelfName: string): string {
   const pal = PALETTES[Math.abs(seed) % PALETTES.length];
-  const r1 = 26 + (Math.abs(seed * 13) % 24);
-  const r2 = 46 + (Math.abs(seed * 7) % 22);
-  const cx = 118 + (Math.abs(seed * 19) % 88);
-  const cy = 88 + (Math.abs(seed * 11) % 26);
-  const cleanTag = escapeSvg((tag || 'SANCHAYA').toUpperCase().slice(0, 20));
+  const cx = 160 + ((seed * 17) % 46) - 23;
+  const cy = 96 + ((seed * 11) % 20) - 10;
+  const cleanName = escapeSvg((shelfName || 'SHELF').toUpperCase().slice(0, 22));
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">
     <rect width="320" height="200" fill="${pal.bg}"/>
-    <rect x="12" y="12" width="296" height="176" fill="none" stroke="${pal.ink}" stroke-opacity="0.11" stroke-width="1"/>
-    <circle cx="${cx}" cy="${cy}" r="${r2}" fill="none" stroke="${pal.gold}" stroke-opacity="0.55" stroke-width="1.6"/>
-    <circle cx="${cx}" cy="${cy}" r="${r1}" fill="${pal.gold}" fill-opacity="0.16"/>
-    <path d="M 38 150 Q 160 ${116 + (seed % 24)} 282 150" fill="none" stroke="${pal.ink}" stroke-opacity="0.45" stroke-width="1.8"/>
-    <circle cx="${cx}" cy="${cy}" r="7" fill="${pal.accent}"/>
-    <text x="24" y="34" font-family="monospace" font-size="9.5" letter-spacing="1.6" fill="${pal.ink}" fill-opacity="0.58">${cleanTag}</text>
+    <rect x="14" y="14" width="292" height="172" rx="6" fill="none" stroke="${pal.ink}" stroke-opacity="0.11" stroke-width="1"/>
+    <circle cx="${cx}" cy="${cy}" r="54" fill="none" stroke="${pal.gold}" stroke-opacity="0.48" stroke-width="1.4"/>
+    <circle cx="${cx}" cy="${cy}" r="34" fill="${pal.gold}" fill-opacity="0.14"/>
+    <path d="M 32 148 Q 160 ${114 + (seed % 22)} 288 148" fill="none" stroke="${pal.ink}" stroke-opacity="0.35" stroke-width="1.6"/>
+    <circle cx="${cx}" cy="${cy}" r="6" fill="${pal.accent}"/>
+    <text x="24" y="34" font-family="monospace" font-size="9" letter-spacing="1.8" fill="${pal.ink}" fill-opacity="0.55">SHELF · ${cleanName}</text>
   </svg>`;
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -32,24 +33,125 @@ export function generateFolderArtDataUri(seed: number, tag: string): string {
 
 export function generateEditorialArtDataUri(seed: number, materialType: string, tag: string): string {
   const pal = PALETTES[Math.abs(seed) % PALETTES.length];
-  const r1 = 24 + (Math.abs(seed * 13) % 22);
-  const r2 = 42 + (Math.abs(seed * 7) % 18);
-  const cx = 74 + (Math.abs(seed * 19) % 52);
-  const cy = 78 + (Math.abs(seed * 11) % 26);
-  const cleanTag = escapeSvg((tag || 'SANCHAYA').toUpperCase().slice(0, 18));
+  const r1 = 22 + (Math.abs(seed * 13) % 20);
+  const r2 = 40 + (Math.abs(seed * 7) % 18);
+  const cx = 110 + (Math.abs(seed * 19) % 100);
+  const cy = 94 + (Math.abs(seed * 11) % 24);
+  const cleanTag = escapeSvg((tag || 'LIBRARY').toUpperCase().slice(0, 18));
   const cleanType = escapeSvg(materialType.toUpperCase());
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160">
-    <rect width="240" height="160" fill="${pal.bg}"/>
-    <rect x="10" y="10" width="220" height="140" fill="none" stroke="${pal.ink}" stroke-opacity="0.12" stroke-width="1"/>
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">
+    <rect width="320" height="200" fill="${pal.bg}"/>
+    <rect x="12" y="12" width="296" height="176" fill="none" stroke="${pal.ink}" stroke-opacity="0.12" stroke-width="1"/>
     <circle cx="${cx}" cy="${cy}" r="${r2}" fill="none" stroke="${pal.gold}" stroke-opacity="0.55" stroke-width="1.5"/>
     <circle cx="${cx}" cy="${cy}" r="${r1}" fill="${pal.gold}" fill-opacity="0.18"/>
-    <path d="M 28 122 Q 120 ${96 + (seed % 18)} 212 122" fill="none" stroke="${pal.ink}" stroke-opacity="0.42" stroke-width="1.6"/>
-    <circle cx="${cx}" cy="${cy}" r="6" fill="${pal.accent}"/>
-    <text x="20" y="29" font-family="monospace" font-size="8.5" letter-spacing="1.4" fill="${pal.ink}" fill-opacity="0.62">${cleanType} · ${cleanTag}</text>
+    <path d="M 32 150 Q 160 ${118 + (seed % 22)} 288 150" fill="none" stroke="${pal.ink}" stroke-opacity="0.42" stroke-width="1.6"/>
+    <circle cx="${cx}" cy="${cy}" r="6.5" fill="${pal.accent}"/>
+    <text x="22" y="32" font-family="monospace" font-size="9" letter-spacing="1.4" fill="${pal.ink}" fill-opacity="0.58">${cleanType} · ${cleanTag}</text>
   </svg>`;
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Strictly sanitizes an LLM-authored SVG into a safe, crisp Sutra editorial illustration data URI.
+ * Strips scripts, event handlers, external references, foreignObject, and embedded text nodes.
+ */
+export function sanitizeAiSvgToDataUri(rawSvg: string): string | null {
+  if (!rawSvg) return null;
+  const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!match) return null;
+
+  let svg = match[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<text[\s\S]*?<\/text>/gi, '')
+    .replace(/<tspan[\s\S]*?<\/tspan>/gi, '')
+    .replace(/<image[\s\S]*?(?:\/>|<\/image>)/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/https?:\/\/[^"')\s]+/gi, '')
+    .replace(/javascript:/gi, '');
+
+  if (!/xmlns\s*=/i.test(svg)) {
+    svg = svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  if (!/viewBox\s*=/i.test(svg)) {
+    svg = svg.replace(/<svg/i, '<svg viewBox="0 0 320 200"');
+  }
+  // Ensure we actually have vector artwork shapes inside
+  if (!/<(path|circle|ellipse|rect|polygon|polyline|line)\b/i.test(svg)) {
+    return null;
+  }
+
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Non-destructive 3-tier cover resolver:
+ * 1. Honors user's chosen activeCoverMode ('native' | 'ai-svg' | 'ai-raster' | 'procedural')
+ * 2. Falls back cleanly without ever losing nativeCoverDataUrl
+ */
+export function resolveActiveCover(item: SanchayaItem, fallbackShelfName?: string): {
+  src: string;
+  isNativeBook: boolean;
+  effectiveMode: 'native' | 'ai-svg' | 'ai-raster' | 'procedural';
+} {
+  const mode = item.activeCoverMode;
+  const native = item.nativeCoverDataUrl || (item.coverSource === 'native' ? item.coverDataUrl : undefined);
+  const aiSvg = item.aiSvgCoverDataUrl;
+  const aiRaster = item.aiRasterCoverDataUrl || (item.coverSource === 'ai' ? item.coverDataUrl : undefined);
+
+  if (mode === 'native' && native) {
+    return { src: native, isNativeBook: item.materialType === 'PDF' || item.materialType === 'EPUB', effectiveMode: 'native' };
+  }
+  if (mode === 'ai-svg' && aiSvg) {
+    return { src: aiSvg, isNativeBook: false, effectiveMode: 'ai-svg' };
+  }
+  if (mode === 'ai-raster' && aiRaster) {
+    return { src: aiRaster, isNativeBook: false, effectiveMode: 'ai-raster' };
+  }
+  if (mode === 'procedural') {
+    return {
+      src: generateEditorialArtDataUri(item.coverSeed, item.materialType, item.tags[0] || fallbackShelfName || 'Library'),
+      isNativeBook: false,
+      effectiveMode: 'procedural',
+    };
+  }
+
+  // Default priority when mode unset: Native -> AI SVG -> AI Raster -> Procedural
+  if (native) {
+    return { src: native, isNativeBook: item.materialType === 'PDF' || item.materialType === 'EPUB', effectiveMode: 'native' };
+  }
+  if (aiSvg) return { src: aiSvg, isNativeBook: false, effectiveMode: 'ai-svg' };
+  if (aiRaster) return { src: aiRaster, isNativeBook: false, effectiveMode: 'ai-raster' };
+
+  return {
+    src: generateEditorialArtDataUri(item.coverSeed, item.materialType, item.tags[0] || fallbackShelfName || 'Library'),
+    isNativeBook: false,
+    effectiveMode: 'procedural',
+  };
+}
+
+export async function reExtractPdfCoverFromBlob(blob: Blob): Promise<string | undefined> {
+  try {
+    const data = new Uint8Array(await blob.arrayBuffer());
+    const pdf = await pdfjsLib.getDocument({ data }).promise;
+    const page = await pdf.getPage(1);
+    const vp0 = page.getViewport({ scale: 1 });
+    const scale = Math.min(1.3, 420 / Math.max(vp0.width, 1));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const out = canvas.toDataURL('image/jpeg', 0.84);
+    pdf.destroy();
+    return out;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function compressImageDataUrl(srcUrl: string, maxWidth = 420): Promise<string> {

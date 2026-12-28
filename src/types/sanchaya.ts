@@ -14,6 +14,7 @@ export type MaterialType =
   | 'TXT'
   | 'CREATION';
 
+export type CoverMode = 'native' | 'ai-svg' | 'ai-raster' | 'procedural';
 export type StorageState = 'local' | 'cloud-only';
 export type CloudProvider = 'local' | 'google' | 'microsoft' | 'apple';
 export type ViewMode = 'grid' | 'list';
@@ -44,11 +45,20 @@ export interface HighlightItem {
   createdAt: string;
 }
 
+export interface NoteItem {
+  id: string;
+  pageNumber?: number;
+  text: string;
+  createdAt: string;
+}
+
 export interface SketchStroke {
   id: string;
   pageNumber?: number;
+  tool?: 'pen' | 'highlighter';
   color: string;
   width: number;
+  opacity?: number;
   points: Array<{ x: number; y: number }>;
 }
 
@@ -77,7 +87,13 @@ export interface SanchayaItem {
   lastOpenedAt: string;
   language: string;
   coverSeed: number;
+  /** Legacy / active resolved cover data URL (kept in sync for exports & backwards compatibility) */
   coverDataUrl?: string;
+  /** Non-destructive 3-tier cover slots */
+  nativeCoverDataUrl?: string;
+  aiSvgCoverDataUrl?: string;
+  aiRasterCoverDataUrl?: string;
+  activeCoverMode?: CoverMode;
   coverSource?: 'native' | 'ai' | 'procedural';
   sourceFileName?: string;
   sourceUrl?: string;
@@ -86,6 +102,7 @@ export interface SanchayaItem {
   paragraphs: string[];
   blocks?: ContentBlock[];
   highlights: HighlightItem[];
+  notes?: NoteItem[];
   sketches: SketchStroke[];
   videoUrl?: string;
   packageFiles?: PackageEntry[];
@@ -205,7 +222,7 @@ export interface KoshPrefs {
   bindings: Record<KoshProcessId, KoshProcessBinding>;
   jinaApiKey: string;
   autoTagOnImport: boolean;
-  autoCoverWhenMissing: boolean;
+  autoSvgCoverWhenMissing: boolean;
   googleClientId: string;
 }
 

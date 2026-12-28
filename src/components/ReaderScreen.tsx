@@ -32,13 +32,18 @@ interface ReaderScreenProps {
   onBack: () => void;
   onToggleBookmark: () => void;
   onAddHighlight: (paragraphIndex: number, quote: string, color: HighlightColor, note?: string, pageNumber?: number) => void;
+  onAddNote: (text: string, pageNumber?: number) => void;
+  onDeleteNote: (noteId: string) => void;
   onAddSketchStroke: (stroke: SketchStroke) => void;
+  onUndoSketch: (pageNumber?: number) => void;
+  onEraseSketch: (strokeId: string) => void;
   onClearSketches: (pageNumber?: number) => void;
   onGraftToMandala: (quote: string) => void;
   onUpdateTags: (tags: string[]) => void;
   onAutoTag: () => Promise<void>;
-  onGenerateCover: () => Promise<void>;
+  onGenerateSvgCover: () => Promise<void>;
   onAttachOfflineVideo: (file: File) => Promise<void>;
+  onOpenEditMaterial: () => void;
   onOpenFormatter: () => void;
   onOpenExport: () => void;
   onOpenKosh: () => void;
@@ -70,13 +75,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onBack,
   onToggleBookmark,
   onAddHighlight,
+  onAddNote,
+  onDeleteNote,
   onAddSketchStroke,
+  onUndoSketch,
+  onEraseSketch,
   onClearSketches,
   onGraftToMandala,
   onUpdateTags,
   onAutoTag,
-  onGenerateCover,
+  onGenerateSvgCover,
   onAttachOfflineVideo,
+  onOpenEditMaterial,
   onOpenFormatter,
   onOpenExport,
   onOpenKosh,
@@ -86,6 +96,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [activePanel, setActivePanel] = useState<'none' | 'aa' | 'notes' | 'voice' | 'search' | 'tags'>('none');
   const [aaTab, setAaTab] = useState<'text' | 'lighting'>('text');
   const [sketchMode, setSketchMode] = useState(false);
+  const [markupTool, setMarkupTool] = useState<'pen' | 'highlighter' | 'eraser'>('pen');
+  const [markupColor, setMarkupColor] = useState<string>('#D8522B');
+  const [markupSize, setMarkupSize] = useState<'fine' | 'med' | 'broad'>('med');
+  const [liveStroke, setLiveStroke] = useState<SketchStroke | null>(null);
+  const [notesTab, setNotesTab] = useState<'notes' | 'highlights' | 'sketches'>('notes');
+  const [noteDraft, setNoteDraft] = useState('');
+  const [noteAttachPage, setNoteAttachPage] = useState(true);
   const [speaking, setSpeaking] = useState(false);
   const [inDocQuery, setInDocQuery] = useState('');
   const [selectionState, setSelectionState] = useState<{ text: string; pIdx: number; pageNum?: number } | null>(null);
@@ -507,32 +524,67 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
   const currentLogicalPage = showOriginalPdf ? pdfPage : isPaginatedReflow ? reflowPage + 1 : 1;
 
+  const eraseNearPoint = (px: number, py: number) => {
+    for (const st of pageSketches) {
+      if (st.points.some((pt) => Math.hypot(pt.x - px, pt.y - py) < 3.6)) {
+        onEraseSketch(st.id);
+        return;
+      }
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.pointerType === 'pen' && !sketchMode) setSketchMode(true);
     if (!sketchMode && e.pointerType !== 'pen') return;
+    e.stopPropagation();
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect) return;
-    drawingRef.current = {
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+
+    if (markupTool === 'eraser') {
+      eraseNearPoint(x, y);
+      drawingRef.current = { id: 'eraser', pageNumber: currentLogicalPage, color: '', width: 0, points: [{ x, y }] };
+      return;
+    }
+
+    const isHl = markupTool === 'highlighter';
+    const widthVal = isHl
+      ? markupSize === 'fine' ? 1.9 : markupSize === 'broad' ? 3.8 : 2.7
+      : markupSize === 'fine' ? 0.3 : markupSize === 'broad' ? 0.85 : 0.5;
+
+    const stroke: SketchStroke = {
       id: `sk-${Date.now()}`,
       pageNumber: currentLogicalPage,
-      color: '#D8522B',
-      width: 2.2,
-      points: [{ x: ((e.clientX - rect.left) / rect.width) * 100, y: ((e.clientY - rect.top) / rect.height) * 100 }],
+      tool: markupTool,
+      color: markupColor,
+      width: widthVal,
+      opacity: isHl ? 0.36 : 0.94,
+      points: [{ x, y }],
     };
+    drawingRef.current = stroke;
+    setLiveStroke({ ...stroke, points: [...stroke.points] });
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!drawingRef.current || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
-    drawingRef.current.points.push({
-      x: ((e.clientX - rect.left) / rect.width) * 100,
-      y: ((e.clientY - rect.top) / rect.height) * 100,
-    });
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    if (drawingRef.current.id === 'eraser') {
+      eraseNearPoint(x, y);
+      return;
+    }
+    drawingRef.current.points.push({ x, y });
+    setLiveStroke({ ...drawingRef.current, points: [...drawingRef.current.points] });
   };
 
   const handlePointerUp = () => {
-    if (drawingRef.current && drawingRef.current.points.length > 1) onAddSketchStroke(drawingRef.current);
+    if (drawingRef.current && drawingRef.current.id !== 'eraser' && drawingRef.current.points.length > 1) {
+      onAddSketchStroke(drawingRef.current);
+    }
     drawingRef.current = null;
+    setLiveStroke(null);
   };
 
   const toggleVoiceRead = () => {
@@ -918,17 +970,23 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
         >
-          {pageSketches.map((st) => (
-            <polyline
-              key={st.id}
-              fill="none"
-              stroke={st.color}
-              strokeWidth={0.45}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={st.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
-            />
-          ))}
+          {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
+            const isHl = st.tool === 'highlighter';
+            const sw = st.width ? (st.width > 4 ? 0.5 : st.width) : 0.48;
+            return (
+              <polyline
+                key={st.id}
+                fill="none"
+                stroke={st.color}
+                strokeWidth={sw}
+                strokeOpacity={st.opacity ?? (isHl ? 0.36 : 0.94)}
+                strokeLinecap={isHl ? 'butt' : 'round'}
+                strokeLinejoin="round"
+                style={isHl ? { mixBlendMode: 'multiply' } : undefined}
+                points={st.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+              />
+            );
+          })}
         </svg>
       </div>
 
@@ -1094,7 +1152,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           {!showOriginalPdf && !isMediaOnly && (
             <button className="rail-btn" onClick={() => { setRailOpen(false); onOpenFormatter(); }} title="Sanchaya Formatter & Editor">▤</button>
           )}
-          <button className={`rail-btn ${sketchMode ? 'active' : ''}`} onClick={() => setSketchMode((v) => !v)} title="YantraSketch Stylus Mode">✎</button>
+          <button className={`rail-btn ${sketchMode ? 'active' : ''}`} onClick={() => { setSketchMode((v) => { const next = !v; if (next) { setActivePanel('none'); setRailOpen(false); setHudVisible(false); } return next; }); }} title="Pen & Highlighter Markup">✎</button>
           <button className={`rail-btn ${activePanel === 'notes' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'notes' ? 'none' : 'notes')} title="Highlights & Notes">🗒</button>
           <button className={`rail-btn ${activePanel === 'voice' || speaking ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'voice' ? 'none' : 'voice')} title="Voice Narration">🎧</button>
           <button className={`rail-btn ${activePanel === 'search' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'search' ? 'none' : 'search')} title="Search in Material">⌕</button>
@@ -1217,21 +1275,106 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       )}
 
       {railOpen && activePanel === 'notes' && (
-        <div className="aa-popover" onClick={(e) => e.stopPropagation()}>
+        <div className="aa-popover notes-popover" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head">
-            <strong>Highlights &amp; Sketches</strong>
-            {pageSketches.length > 0 && <button className="text-btn" onClick={() => onClearSketches(currentLogicalPage)}>Clear Page Ink</button>}
+            <strong>Notes &amp; Markup</strong>
+            <button
+              type="button"
+              className="pill"
+              onClick={() => {
+                setSketchMode(true);
+                setActivePanel('none');
+                setRailOpen(false);
+              }}
+            >
+              ✎ Open Pen / Highlighter
+            </button>
           </div>
-          {item.highlights.length === 0 ? (
-            <p className="modal-desc" style={{ color: '#c8c2b8' }}>Select any text to highlight, add a margin note, or graft to Mandala.</p>
-          ) : (
-            <div className="notes-list">
-              {item.highlights.map((h) => (
-                <div key={h.id} className="note-item">
-                  <div className="note-quote">“{h.quote}”</div>
-                  {h.note && <div className="note-comment">{h.note}</div>}
+
+          <div className="aa-tabs" style={{ marginBottom: 10 }}>
+            <button className={notesTab === 'notes' ? 'active' : ''} onClick={() => setNotesTab('notes')}>
+              Notes ({(item.notes || []).length})
+            </button>
+            <button className={notesTab === 'highlights' ? 'active' : ''} onClick={() => setNotesTab('highlights')}>
+              Highlights ({item.highlights.length})
+            </button>
+            <button className={notesTab === 'sketches' ? 'active' : ''} onClick={() => setNotesTab('sketches')}>
+              Ink ({pageSketches.length})
+            </button>
+          </div>
+
+          {notesTab === 'notes' && (
+            <div className="aa-body">
+              <textarea
+                rows={3}
+                className="note-composer-input"
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder={`Write a thought for ${noteAttachPage ? `Page ${currentLogicalPage}` : 'this material'}…`}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <label className="checkbox-row" style={{ fontSize: 11.5, color: '#d8d2c6' }}>
+                  <input type="checkbox" checked={noteAttachPage} onChange={(e) => setNoteAttachPage(e.target.checked)} />
+                  <span>Attach to Page {currentLogicalPage}</span>
+                </label>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  style={{ padding: '6px 12px', fontSize: 12 }}
+                  disabled={!noteDraft.trim()}
+                  onClick={() => {
+                    onAddNote(noteDraft.trim(), noteAttachPage ? currentLogicalPage : undefined);
+                    setNoteDraft('');
+                    notify('Note saved');
+                  }}
+                >
+                  Save Note
+                </button>
+              </div>
+              {(item.notes || []).length > 0 && (
+                <div className="notes-list" style={{ marginTop: 6 }}>
+                  {(item.notes || []).map((n) => (
+                    <div key={n.id} className="note-item">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+                        <span className="row-meta" style={{ color: '#e8b84b' }}>
+                          {n.pageNumber ? `Page ${n.pageNumber}` : 'Material Note'}
+                        </span>
+                        <button type="button" className="text-btn" style={{ color: '#c8c2b8' }} onClick={() => onDeleteNote(n.id)}>✕</button>
+                      </div>
+                      <div className="note-comment" style={{ color: '#faf8f3' }}>{n.text}</div>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
+            </div>
+          )}
+
+          {notesTab === 'highlights' && (
+            item.highlights.length === 0 ? (
+              <p className="modal-desc no-select" style={{ color: '#c8c2b8' }}>
+                Use ✎ Highlighter to draw directly over PDFs/articles, or select text to save a quoted highlight.
+              </p>
+            ) : (
+              <div className="notes-list">
+                {item.highlights.map((h) => (
+                  <div key={h.id} className="note-item">
+                    <div className="note-quote">“{h.quote}”</div>
+                    {h.note && <div className="note-comment">{h.note}</div>}
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+
+          {notesTab === 'sketches' && (
+            <div className="aa-body">
+              <p className="modal-desc no-select" style={{ color: '#c8c2b8', margin: 0 }}>
+                {pageSketches.length} pen/highlighter stroke(s) on Page {currentLogicalPage}.
+              </p>
+              <div className="stepper-row">
+                <button onClick={() => onUndoSketch(currentLogicalPage)} disabled={pageSketches.length === 0}>↶ Undo</button>
+                <button onClick={() => onClearSketches(currentLogicalPage)} disabled={pageSketches.length === 0}>Clear Page</button>
+              </div>
             </div>
           )}
         </div>
@@ -1288,8 +1431,88 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onAutoTag(); setAiBusy(false); }}>
               {aiBusy ? 'Asking Yantra Kosh…' : '✦ Kosh Auto-Tag & Describe'}
             </button>
-            <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onGenerateCover(); setAiBusy(false); }}>
-              {aiBusy ? 'Generating Cover…' : '✦ Kosh AI Cover'}
+            <button className="pill active" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenEditMaterial(); }}>
+              ✎ Full Edit (Shelves, Blurb &amp; Cover)
+            </button>
+            <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onGenerateSvgCover(); setAiBusy(false); }}>
+              {aiBusy ? 'Designing SVG…' : '✦ Free AI SVG Cover ($0)'}
+            </button>
+          </div>
+        </div>
+      )}
+
+            {/* Floating Pen, Highlighter & Eraser Markup Dock */}
+      {sketchMode && (
+        <div className="markup-dock" onClick={(e) => e.stopPropagation()}>
+          <div className="markup-row">
+            <button
+              type="button"
+              className={`dock-btn ${markupTool === 'pen' ? 'active' : ''}`}
+              onClick={() => {
+                setMarkupTool('pen');
+                if (markupColor === '#E8B84B') setMarkupColor('#D8522B');
+              }}
+            >
+              ✎ Pen
+            </button>
+            <button
+              type="button"
+              className={`dock-btn ${markupTool === 'highlighter' ? 'active' : ''}`}
+              onClick={() => {
+                setMarkupTool('highlighter');
+                if (markupColor === '#1C1E21') setMarkupColor('#E8B84B');
+              }}
+            >
+              🖍 Highlight
+            </button>
+            <button
+              type="button"
+              className={`dock-btn ${markupTool === 'eraser' ? 'active' : ''}`}
+              onClick={() => setMarkupTool('eraser')}
+            >
+              ⌫ Erase
+            </button>
+            <span className="dock-sep" />
+            {(['fine', 'med', 'broad'] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                className={`dock-mini ${markupSize === sz ? 'active' : ''}`}
+                onClick={() => setMarkupSize(sz)}
+              >
+                {sz === 'fine' ? 'S' : sz === 'med' ? 'M' : 'L'}
+              </button>
+            ))}
+          </div>
+          <div className="markup-row">
+            {[
+              { hex: '#E8B84B', name: 'Amber' },
+              { hex: '#D8522B', name: 'Terracotta' },
+              { hex: '#6E9B63', name: 'Sage' },
+              { hex: '#5B76B2', name: 'Indigo' },
+              { hex: '#1C1E21', name: 'Ink' },
+            ].map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                className={`color-dot ${markupColor === c.hex && markupTool !== 'eraser' ? 'selected-dot' : ''}`}
+                style={{ background: c.hex }}
+                title={c.name}
+                onClick={() => {
+                  setMarkupColor(c.hex);
+                  if (markupTool === 'eraser') setMarkupTool('pen');
+                }}
+              />
+            ))}
+            <span className="dock-sep" />
+            <button type="button" className="dock-mini" onClick={() => onUndoSketch(currentLogicalPage)} disabled={pageSketches.length === 0}>
+              ↶ Undo
+            </button>
+            <button type="button" className="dock-mini" onClick={() => onClearSketches(currentLogicalPage)} disabled={pageSketches.length === 0}>
+              Clear
+            </button>
+            <button type="button" className="dock-btn done-btn" onClick={() => setSketchMode(false)}>
+              ✓ Done
             </button>
           </div>
         </div>

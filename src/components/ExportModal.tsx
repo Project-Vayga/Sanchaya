@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import type { KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
 import { compileAndExportMaterials, type ExportFormat } from '../lib/exporter';
 import { compressImageDataUrl } from '../lib/coverGenerator';
-import { koshGenerateCoverArt } from '../lib/koshRouter';
+import { koshGenerateRasterCoverArt } from '../lib/koshRouter';
 
 interface ExportModalProps {
   items: SanchayaItem[];
@@ -74,7 +74,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setBusy(true);
     setStatus('Generating custom cover via Yantra Kosh…');
     try {
-      const img = await koshGenerateCoverArt(coverTitle, coverSubtitle, 'Compendium', catalog, koshPrefs, koshSession);
+      const img = await koshGenerateRasterCoverArt(coverTitle, coverSubtitle, 'Compendium', catalog, koshPrefs, koshSession);
       setCoverImage(img);
       setStatus('Custom AI cover ready.');
     } catch (err) {

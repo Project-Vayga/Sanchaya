@@ -1,120 +1,191 @@
 import React, { useMemo, useState } from 'react';
-import type { FolderMeta, SanchayaItem, Shelf, SortMode, ViewMode } from '../types/sanchaya';
-import { generateFolderArtDataUri } from '../lib/coverGenerator';
+import type { FolderMeta, SanchayaItem, SortMode, ViewMode } from '../types/sanchaya';
+import { SMART_SHELF_UNSORTED, SMART_SHELF_VIDEOS } from '../data/seedVault';
+import { generateShelfArtDataUri, resolveActiveCover } from '../lib/coverGenerator';
 
 interface ShelvesScreenProps {
-  shelves: Shelf[];
-  activeShelfId: string;
-  onSelectShelf: (id: string) => void;
-  onAddShelf: (name: string) => void;
   folders: FolderMeta[];
   items: SanchayaItem[];
   viewMode: ViewMode;
   sortMode: SortMode;
   searchQuery: string;
-  onOpenFolder: (tag: string) => void;
+  koshUnlocked: boolean;
+  busyItemId: string | null;
+  onCreateShelf: (name: string) => void;
+  onRenameShelf: (oldName: string, newName: string) => void;
+  onDeleteShelf: (name: string) => void;
+  onOpenShelf: (shelfKey: string) => void;
   onOpenItem: (itemId: string) => void;
-  onTogglePinFolder: (tag: string) => void;
+  onEditItem: (itemId: string) => void;
+  onExportItem: (itemId: string) => void;
+  onDeleteItem: (itemId: string) => void;
+  onGenerateSvgCover: (itemId: string) => void;
+  onRestoreOriginalCover: (itemId: string) => void;
+  onTogglePinShelf: (tag: string) => void;
   onOpenImport: () => void;
   tagDrawerOpen: boolean;
   onCloseTagDrawer: () => void;
   onMergeTags: (fromTag: string, toTag: string) => void;
 }
 
+interface ShelfCardModel {
+  key: string;
+  name: string;
+  kind: 'custom' | 'smart-videos' | 'smart-unsorted';
+  pinned: boolean;
+  usageCount: number;
+  lastActiveAt: string;
+  items: SanchayaItem[];
+}
+
 export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
-  shelves,
-  activeShelfId,
-  onSelectShelf,
-  onAddShelf,
   folders,
   items,
   viewMode,
   sortMode,
   searchQuery,
-  onOpenFolder,
+  koshUnlocked,
+  busyItemId,
+  onCreateShelf,
+  onRenameShelf,
+  onDeleteShelf,
+  onOpenShelf,
   onOpenItem,
-  onTogglePinFolder,
+  onEditItem,
+  onExportItem,
+  onDeleteItem,
+  onGenerateSvgCover,
+  onRestoreOriginalCover,
+  onTogglePinShelf,
   onOpenImport,
   tagDrawerOpen,
   onCloseTagDrawer,
   onMergeTags,
 }) => {
+  const [libraryTab, setLibraryTab] = useState<'shelves' | 'all'>('shelves');
+  const [shelfMenuKey, setShelfMenuKey] = useState<string | null>(null);
+  const [itemMenuId, setItemMenuId] = useState<string | null>(null);
   const [mergeSource, setMergeSource] = useState('');
   const [mergeTarget, setMergeTarget] = useState('');
 
-  const visibleFolders = useMemo(() => {
+  const videoItems = useMemo(() => items.filter((it) => it.kind === 'video'), [items]);
+  const unsortedItems = useMemo(() => items.filter((it) => it.tags.length === 0 && it.kind !== 'video'), [items]);
+
+  const visibleShelves = useMemo<ShelfCardModel[]>(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = folders
+    const list: ShelfCardModel[] = [];
+
+    // 1. Default smart Videos Shelf (always shown when videos exist)
+    if (videoItems.length > 0) {
+      const sortedVids = [...videoItems].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
+      if (!q || 'videos'.includes(q) || sortedVids.some((v) => v.title.toLowerCase().includes(q))) {
+        list.push({
+          key: SMART_SHELF_VIDEOS,
+          name: 'Videos',
+          kind: 'smart-videos',
+          pinned: true,
+          usageCount: 999,
+          lastActiveAt: sortedVids[0]?.lastOpenedAt || '',
+          items: sortedVids,
+        });
+      }
+    }
+
+    // 2. Conditional Unsorted Inbox Shelf (shown ONLY when untagged non-video materials exist)
+    if (unsortedItems.length > 0) {
+      const sortedUn = [...unsortedItems].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
+      if (!q || 'unsorted'.includes(q) || sortedUn.some((u) => u.title.toLowerCase().includes(q))) {
+        list.push({
+          key: SMART_SHELF_UNSORTED,
+          name: 'Unsorted',
+          kind: 'smart-unsorted',
+          pinned: true,
+          usageCount: 998,
+          lastActiveAt: sortedUn[0]?.lastOpenedAt || '',
+          items: sortedUn,
+        });
+      }
+    }
+
+    // 3. User / Tag-based Shelves
+    const customList: ShelfCardModel[] = folders
       .map((f) => {
-        const taggedItems = items.filter(
-          (it) => it.tags.includes(f.tag) && (activeShelfId === 'all' || it.shelfId === activeShelfId)
-        );
-        const lastItem = [...taggedItems].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt))[0];
-        return { folder: f, count: taggedItems.length, lastItem };
+        const tagged = items
+          .filter((it) => it.tags.includes(f.tag))
+          .sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
+        return {
+          key: f.tag,
+          name: f.tag,
+          kind: 'custom' as const,
+          pinned: f.pinned,
+          usageCount: f.usageCount,
+          lastActiveAt: tagged[0]?.lastOpenedAt || f.lastActiveAt,
+          items: tagged,
+        };
       })
-      .filter((entry) => {
-        if (entry.count === 0 && activeShelfId !== 'all') return false;
+      .filter((s) => {
         if (!q) return true;
-        return (
-          entry.folder.tag.toLowerCase().includes(q) ||
-          (entry.lastItem && entry.lastItem.title.toLowerCase().includes(q))
-        );
+        return s.name.toLowerCase().includes(q) || s.items.some((i) => i.title.toLowerCase().includes(q));
       });
 
-    list.sort((a, b) => {
+    customList.sort((a, b) => {
       if (sortMode === 'pinned') {
-        if (a.folder.pinned !== b.folder.pinned) return a.folder.pinned ? -1 : 1;
-        return b.folder.lastActiveAt.localeCompare(a.folder.lastActiveAt);
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.lastActiveAt.localeCompare(a.lastActiveAt);
       }
-      if (sortMode === 'alpha') return a.folder.tag.localeCompare(b.folder.tag);
-      if (sortMode === 'frequent') return b.folder.usageCount - a.folder.usageCount;
-      return b.folder.lastActiveAt.localeCompare(a.folder.lastActiveAt);
+      if (sortMode === 'alpha') return a.name.localeCompare(b.name);
+      if (sortMode === 'frequent') return b.usageCount - a.usageCount;
+      return b.lastActiveAt.localeCompare(a.lastActiveAt);
     });
-    return list;
-  }, [folders, items, activeShelfId, sortMode, searchQuery]);
 
-  const matchingItems = useMemo(() => {
+    return [...list, ...customList];
+  }, [folders, items, videoItems, unsortedItems, sortMode, searchQuery]);
+
+  const filteredAllItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return [];
-    return items.filter(
-      (it) =>
-        it.title.toLowerCase().includes(q) ||
-        it.description.toLowerCase().includes(q) ||
-        it.materialType.toLowerCase().includes(q) ||
-        it.tags.some((t) => t.toLowerCase().includes(q)) ||
-        it.paragraphs.some((p) => p.toLowerCase().includes(q))
-    );
+    const list = q
+      ? items.filter(
+          (it) =>
+            it.title.toLowerCase().includes(q) ||
+            it.description.toLowerCase().includes(q) ||
+            it.materialType.toLowerCase().includes(q) ||
+            it.tags.some((t) => t.toLowerCase().includes(q)) ||
+            it.paragraphs.some((p) => p.toLowerCase().includes(q))
+        )
+      : items;
+    return [...list].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
   }, [items, searchQuery]);
+
+  const promptCreateShelf = () => {
+    const name = window.prompt('Create new Shelf (e.g., AI Strategy, Yantra OS, Weekend Books):');
+    if (name && name.trim()) onCreateShelf(name.trim());
+  };
 
   return (
     <main className="screen-content">
+      {/* Clean Top Library Switcher: Shelves | All Materials | + New Shelf */}
       <div className="shelf-pills">
-        {shelves.map((s) => (
-          <button key={s.id} className={`pill ${activeShelfId === s.id ? 'active' : ''}`} onClick={() => onSelectShelf(s.id)}>
-            {s.name}
-          </button>
-        ))}
-        <button
-          className="pill dashed"
-          onClick={() => {
-            const name = window.prompt('New shelf name (e.g., Weekend Books):');
-            if (name && name.trim()) onAddShelf(name.trim());
-          }}
-        >
-          + Shelf
+        <button className={`pill ${libraryTab === 'shelves' ? 'active' : ''}`} onClick={() => setLibraryTab('shelves')}>
+          Shelves ({visibleShelves.length})
+        </button>
+        <button className={`pill ${libraryTab === 'all' ? 'active' : ''}`} onClick={() => setLibraryTab('all')}>
+          All Materials ({items.length})
+        </button>
+        <button className="pill dashed" onClick={promptCreateShelf}>
+          + New Shelf
         </button>
       </div>
 
-      {matchingItems.length > 0 && (
+      {searchQuery.trim() && libraryTab === 'shelves' && filteredAllItems.length > 0 && (
         <section className="search-hits">
-          <div className="section-kicker">MATCHING MATERIALS ({matchingItems.length})</div>
+          <div className="section-kicker">MATCHING MATERIALS ({filteredAllItems.length})</div>
           <div className="list-stack">
-            {matchingItems.map((it) => (
+            {filteredAllItems.map((it) => (
               <button key={it.id} className="list-row" onClick={() => onOpenItem(it.id)}>
                 <div>
                   <div className="row-title"><span className="type-pill">{it.materialType}</span> {it.title}</div>
                   <div className="card-desc-text">{it.description}</div>
-                  <div className="row-meta">{it.tags.join(' · ')} · {it.progress}%</div>
+                  <div className="row-meta">{it.tags.length > 0 ? it.tags.join(' · ') : it.kind === 'video' ? 'Videos' : 'Unsorted'} · {it.progress}%</div>
                 </div>
                 <span className="row-arrow">→</span>
               </button>
@@ -123,67 +194,225 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
         </section>
       )}
 
-      {items.length === 0 ? (
+      {items.length === 0 && folders.length === 0 ? (
         <section className="empty-vault-card">
-          <div className="section-kicker">YOUR SANCHAYA READING ROOM IS CLEAN</div>
+          <div className="section-kicker">YOUR SANCHAYA LIBRARY IS CLEAN</div>
           <h2 className="empty-vault-title">Add your first Material — PDF, EPUB, X Post, Web Article, or Video</h2>
           <p className="modal-desc" style={{ maxWidth: 500, margin: '8px auto 18px' }}>
-            Import files from your drive or clip X/Web/YouTube links directly. Keep tentative links tucked cleanly inside your 🔖 Bookmarks Library until you are ready to download them.
+            Organize Materials across topic Shelves (one Material can live on multiple Shelves without duplicating storage). Keep tentative links in 🔖 Bookmarks until you are ready to download them.
           </p>
-          <button className="primary-btn" onClick={onOpenImport}>+ Add Material</button>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <button className="primary-btn" onClick={onOpenImport}>+ Add Material</button>
+            <button className="pill" onClick={promptCreateShelf}>+ Create Shelf</button>
+          </div>
         </section>
-      ) : (
+      ) : libraryTab === 'shelves' ? (
         <>
           <div className="section-head">
-            <span className="section-kicker">CATEGORIES · SORT: {sortMode.toUpperCase()}</span>
-            <span className="section-kicker">{visibleFolders.length} FOLDERS</span>
+            <span className="section-kicker">LIBRARY SHELVES · SORT: {sortMode.toUpperCase()}</span>
+            <span className="section-kicker">{visibleShelves.length} SHELVES</span>
           </div>
 
           {viewMode === 'grid' ? (
             <div className="folder-grid">
-              {visibleFolders.map(({ folder, count, lastItem }) => {
-                const coverUri =
-                  lastItem?.coverDataUrl ||
-                  generateFolderArtDataUri(lastItem ? lastItem.coverSeed : folder.tag.length * 17, folder.tag);
+              {visibleShelves.map((shelf) => {
+                const previewItems = shelf.items.slice(0, 4);
+                const latest = shelf.items[0];
+                const seed = shelf.name.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 17);
+                const kickerLabel =
+                  shelf.kind === 'smart-videos'
+                    ? 'SMART SHELF · VIDEOS'
+                    : shelf.kind === 'smart-unsorted'
+                    ? 'INBOX SHELF · NEEDS TAGS'
+                    : 'SHELF';
+
                 return (
-                  <article key={folder.tag} className="folder-card" onClick={() => onOpenFolder(folder.tag)}>
-                    <div className="folder-cover-wrap">
-                      <img src={coverUri} alt={folder.tag} className="folder-cover-img" />
-                      {lastItem && <span className="card-type-badge">{lastItem.materialType}</span>}
-                      <button
-                        className={`pin-badge ${folder.pinned ? 'pinned' : ''}`}
-                        onClick={(e) => { e.stopPropagation(); onTogglePinFolder(folder.tag); }}
-                        title="Pin folder"
-                      >
-                        {folder.pinned ? '★' : '☆'}
-                      </button>
+                  <article key={shelf.key} className="shelf-container-card" onClick={() => onOpenShelf(shelf.key)}>
+                    <div className="shelf-tab-lip">
+                      <span>{kickerLabel}</span>
+                      <span>{shelf.items.length}</span>
                     </div>
+
+                    <div className="shelf-preview-stage">
+                      {previewItems.length >= 2 ? (
+                        <div className="shelf-mosaic">
+                          {previewItems.map((it) => {
+                            const cov = resolveActiveCover(it, shelf.name);
+                            return <img key={it.id} src={cov.src} alt="" className="shelf-mosaic-tile" />;
+                          })}
+                        </div>
+                      ) : previewItems.length === 1 ? (
+                        <img
+                          src={resolveActiveCover(previewItems[0], shelf.name).src}
+                          alt={shelf.name}
+                          className="folder-cover-img"
+                        />
+                      ) : (
+                        <img src={generateShelfArtDataUri(seed, shelf.name)} alt={shelf.name} className="folder-cover-img" />
+                      )}
+
+                      {shelf.kind === 'custom' && (
+                        <button
+                          className={`pin-badge ${shelf.pinned ? 'pinned' : ''}`}
+                          onClick={(e) => { e.stopPropagation(); onTogglePinShelf(shelf.key); }}
+                          title="Pin Shelf"
+                        >
+                          {shelf.pinned ? '★' : '☆'}
+                        </button>
+                      )}
+                    </div>
+
                     <div className="folder-card-body">
-                      <div className="folder-card-title">{folder.tag}</div>
-                      <div className="folder-card-sub">{lastItem ? lastItem.title : 'Empty category'}</div>
-                      {lastItem?.description && <div className="card-desc-text">{lastItem.description}</div>}
+                      <div className="shelf-title-row">
+                        <div className="folder-card-title">{shelf.name}</div>
+                        {shelf.kind === 'custom' && (
+                          <button
+                            className="dots-btn"
+                            title="Shelf options"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setShelfMenuKey(shelfMenuKey === shelf.key ? null : shelf.key);
+                            }}
+                          >
+                            ⋯
+                          </button>
+                        )}
+                      </div>
+                      <div className="shelf-latest-line">
+                        {latest ? `Latest: ${latest.title}` : 'Empty shelf — add or tag materials here'}
+                      </div>
                       <div className="folder-card-meta">
-                        <span>{count} {count === 1 ? 'material' : 'materials'}</span>
-                        {lastItem && (
-                          <button className="mini-link" onClick={(e) => { e.stopPropagation(); onOpenItem(lastItem.id); }}>
+                        <span>{shelf.items.length} {shelf.items.length === 1 ? 'material' : 'materials'}</span>
+                        {latest && (
+                          <button className="mini-link" onClick={(e) => { e.stopPropagation(); onOpenItem(latest.id); }}>
                             Resume ↗
                           </button>
                         )}
                       </div>
                     </div>
+
+                    {shelfMenuKey === shelf.key && shelf.kind === 'custom' && (
+                      <div className="context-menu" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          onClick={() => {
+                            const renamed = window.prompt(`Rename Shelf "${shelf.name}" to:`, shelf.name);
+                            if (renamed && renamed.trim() && renamed.trim() !== shelf.name) {
+                              onRenameShelf(shelf.name, renamed.trim());
+                            }
+                            setShelfMenuKey(null);
+                          }}
+                        >
+                          ✎ Rename Shelf
+                        </button>
+                        <button
+                          className="danger"
+                          onClick={() => {
+                            if (window.confirm(`Remove Shelf "${shelf.name}"? (Materials inside will NOT be deleted.)`)) {
+                              onDeleteShelf(shelf.name);
+                            }
+                            setShelfMenuKey(null);
+                          }}
+                        >
+                          ✕ Delete Shelf
+                        </button>
+                      </div>
+                    )}
                   </article>
                 );
               })}
             </div>
           ) : (
             <div className="list-stack">
-              {visibleFolders.map(({ folder, count, lastItem }) => (
-                <div key={folder.tag} className="list-row" onClick={() => onOpenFolder(folder.tag)}>
+              {visibleShelves.map((shelf) => (
+                <div key={shelf.key} className="list-row" onClick={() => onOpenShelf(shelf.key)}>
                   <div>
-                    <div className="row-title">{folder.pinned ? '★ ' : ''}{folder.tag}</div>
-                    <div className="row-meta">{count} materials {lastItem ? `· Last [${lastItem.materialType}]: ${lastItem.title}` : ''}</div>
+                    <div className="row-title">
+                      <span className="type-pill">{shelf.kind === 'smart-videos' ? 'VIDEOS' : shelf.kind === 'smart-unsorted' ? 'INBOX' : 'SHELF'}</span>{' '}
+                      {shelf.pinned && shelf.kind === 'custom' ? '★ ' : ''}
+                      {shelf.name}
+                    </div>
+                    <div className="row-meta">
+                      {shelf.items.length} materials {shelf.items[0] ? `· Latest: ${shelf.items[0].title}` : ''}
+                    </div>
                   </div>
                   <span className="row-arrow">→</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      ) : (
+        /* ALL MATERIALS TAB */
+        <>
+          <div className="section-head">
+            <span className="section-kicker">ALL LIBRARY MATERIALS ({filteredAllItems.length})</span>
+            <span className="section-kicker">TAP ⋯ TO EDIT TAGS &amp; COVER</span>
+          </div>
+
+          {viewMode === 'grid' ? (
+            <div className="cover-grid">
+              {filteredAllItems.map((it) => {
+                const cov = resolveActiveCover(it);
+                const isBusy = busyItemId === it.id;
+                return (
+                  <article key={it.id} className="item-cover-card editorial-card" onClick={() => onOpenItem(it.id)}>
+                    <div className={cov.isNativeBook ? 'cover-art-box' : 'editorial-art-box'}>
+                      <img src={cov.src} alt={it.title} className="cover-art-img" />
+                      <span className="card-type-badge">{it.materialType}</span>
+                      {isBusy && <div className="busy-overlay">Working…</div>}
+                    </div>
+                    <div className="item-card-foot">
+                      <div className="item-card-title">{it.title}</div>
+                      <div className="card-desc-text">{it.description}</div>
+                      {it.tags.length > 0 && (
+                        <div className="card-tag-strip">
+                          {it.tags.slice(0, 2).map((t) => <span key={t} className="card-mini-tag">{t}</span>)}
+                        </div>
+                      )}
+                      <div className="item-card-meta">
+                        <span>{it.sizeLabel} · {it.progress}%</span>
+                        <button
+                          className="dots-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setItemMenuId(itemMenuId === it.id ? null : it.id);
+                          }}
+                        >
+                          ⋯
+                        </button>
+                      </div>
+                    </div>
+
+                    {itemMenuId === it.id && (
+                      <div className="context-menu" onClick={(e) => e.stopPropagation()}>
+                        <button onClick={() => { onEditItem(it.id); setItemMenuId(null); }}>✎ Edit Material, Tags &amp; Cover</button>
+                        <button onClick={() => { onGenerateSvgCover(it.id); setItemMenuId(null); }}>
+                          {koshUnlocked ? '✦ Free AI SVG Cover' : '🔑 Unlock Kosh for AI SVG Cover'}
+                        </button>
+                        {(it.nativeCoverDataUrl || it.materialType === 'PDF' || it.materialType === 'YT') && (
+                          <button onClick={() => { onRestoreOriginalCover(it.id); setItemMenuId(null); }}>↺ Restore Original Cover</button>
+                        )}
+                        <button onClick={() => { onExportItem(it.id); setItemMenuId(null); }}>↗ Export / Combine</button>
+                        <button className="danger" onClick={() => { onDeleteItem(it.id); setItemMenuId(null); }}>✕ Delete Material</button>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="list-stack">
+              {filteredAllItems.map((it) => (
+                <div key={it.id} className="list-row" onClick={() => onOpenItem(it.id)}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="row-title"><span className="type-pill">{it.materialType}</span> {it.title}</div>
+                    <div className="card-desc-text" style={{ marginTop: 3 }}>{it.description}</div>
+                    <div className="row-meta">{it.tags.length > 0 ? it.tags.join(' · ') : it.kind === 'video' ? 'Videos' : 'Unsorted'} · {it.sizeLabel} · {it.progress}%</div>
+                  </div>
+                  <div className="row-right" style={{ display: 'flex', gap: 8 }}>
+                    <button className="text-btn" onClick={(e) => { e.stopPropagation(); onEditItem(it.id); }}>Edit</button>
+                    <button className="text-btn" onClick={(e) => { e.stopPropagation(); onDeleteItem(it.id); }}>Delete</button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -195,31 +424,36 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
         <div className="modal-backdrop" onClick={onCloseTagDrawer}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <h2>Tag Cloud &amp; Reorganize</h2>
+              <h2>Manage Shelves &amp; Tags</h2>
               <button className="icon-btn" onClick={onCloseTagDrawer}>✕</button>
             </div>
-            <p className="modal-desc">One material can belong to multiple category folders without duplicating storage. Merge overlapping tags below.</p>
+            <p className="modal-desc">
+              Every Shelf is a tag. One material can appear on multiple Shelves with zero duplicate storage. Create, rename, or merge Shelves below.
+            </p>
+            <div style={{ marginBottom: 12 }}>
+              <button className="pill active" onClick={promptCreateShelf}>+ Create New Shelf</button>
+            </div>
             {folders.length === 0 ? (
-              <p className="modal-desc">Import a material to create your first category tags.</p>
+              <p className="modal-desc">No custom Shelves yet.</p>
             ) : (
               <>
                 <div className="tag-cloud">
                   {folders.map((f) => (
-                    <button key={f.tag} className="pill" onClick={() => { onCloseTagDrawer(); onOpenFolder(f.tag); }}>
+                    <button key={f.tag} className="pill" onClick={() => { onCloseTagDrawer(); onOpenShelf(f.tag); }}>
                       {f.tag} ({items.filter((i) => i.tags.includes(f.tag)).length})
                     </button>
                   ))}
                 </div>
                 <div className="merge-box">
-                  <div className="section-kicker">MERGE DUPLICATE TAGS</div>
+                  <div className="section-kicker">MERGE DUPLICATE SHELVES</div>
                   <div className="merge-row">
                     <select value={mergeSource} onChange={(e) => setMergeSource(e.target.value)}>
-                      <option value="">From tag…</option>
+                      <option value="">From Shelf…</option>
                       {folders.map((f) => <option key={f.tag} value={f.tag}>{f.tag}</option>)}
                     </select>
                     <span>→</span>
                     <select value={mergeTarget} onChange={(e) => setMergeTarget(e.target.value)}>
-                      <option value="">Into tag…</option>
+                      <option value="">Into Shelf…</option>
                       {folders.map((f) => <option key={f.tag} value={f.tag}>{f.tag}</option>)}
                     </select>
                   </div>
@@ -228,7 +462,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                     disabled={!mergeSource || !mergeTarget || mergeSource === mergeTarget}
                     onClick={() => { onMergeTags(mergeSource, mergeTarget); setMergeSource(''); setMergeTarget(''); }}
                   >
-                    Merge Tags
+                    Merge Shelves
                   </button>
                 </div>
               </>
