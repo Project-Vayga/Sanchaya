@@ -465,7 +465,9 @@ export interface CachedGoogleAuth {
 
 export function getCachedGoogleAuth(): CachedGoogleAuth | null {
   try {
-    const raw = window.sessionStorage.getItem(GOOGLE_TOKEN_CACHE_KEY);
+    const raw =
+      window.localStorage.getItem(GOOGLE_TOKEN_CACHE_KEY) ||
+      window.sessionStorage.getItem(GOOGLE_TOKEN_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedGoogleAuth;
     if (parsed.accessToken && parsed.expiresAt > Date.now() + 60_000) {
@@ -479,7 +481,9 @@ export function getCachedGoogleAuth(): CachedGoogleAuth | null {
 
 export function setCachedGoogleAuth(auth: CachedGoogleAuth): void {
   try {
-    window.sessionStorage.setItem(GOOGLE_TOKEN_CACHE_KEY, JSON.stringify(auth));
+    const serialized = JSON.stringify(auth);
+    window.localStorage.setItem(GOOGLE_TOKEN_CACHE_KEY, serialized);
+    window.sessionStorage.setItem(GOOGLE_TOKEN_CACHE_KEY, serialized);
   } catch {
     // Ignore
   }
@@ -487,6 +491,7 @@ export function setCachedGoogleAuth(auth: CachedGoogleAuth): void {
 
 export function clearCachedGoogleAuth(): void {
   try {
+    window.localStorage.removeItem(GOOGLE_TOKEN_CACHE_KEY);
     window.sessionStorage.removeItem(GOOGLE_TOKEN_CACHE_KEY);
   } catch {
     // Ignore

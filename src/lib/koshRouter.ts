@@ -50,6 +50,63 @@ function filterDomainTags(rawTags: unknown): string[] {
   return clean.slice(0, 3);
 }
 
+const NON_TEXT_PROVIDERS = new Set(['sarvam', 'voyage', 'local']);
+
+function isTextCapableModelId(modelId: string): boolean {
+  const m = modelId.toLowerCase();
+  return !/(?:saaras|bulbul|dictate|whisper|audio|tts|stt|live|embed|rerank|guard|moderation|imagen|recraft|flux|dall-e|image|jepa|aurora|batch)/i.test(m);
+}
+
+function pickFirstTextModelForProvider(catalog: KoshCatalog, providerId: string): string | null {
+  const prov = findProviderInCatalog(catalog, providerId);
+  if (prov) {
+    for (const fam of prov.families || []) {
+      for (const m of fam.models || []) {
+        if (m.id && isTextCapableModelId(m.id)) return m.id;
+      }
+    }
+  }
+  if (providerId === 'openrouter') return 'openrouter/free';
+  if (providerId === 'google') return 'gemini-2.5-flash';
+  if (providerId === 'openai') return 'gpt-4o-mini';
+  if (providerId === 'anthropic') return 'claude-3-5-haiku-latest';
+  if (providerId === 'deepseek') return 'deepseek-chat';
+  if (providerId === 'mistral') return 'mistral-small-latest';
+  if (providerId === 'groq') return 'llama-3.3-70b-versatile';
+  return null;
+}
+
+function buildProviderRoute(
+  providerId: string,
+  modelId: string,
+  apiKey: string,
+  catalog: KoshCatalog
+): { providerId: string; modelId: string; apiKey: string; protocol: string; baseUrl: string } {
+  const provider = findProviderInCatalog(catalog, providerId);
+  const protocol = provider?.protocol || (
+    providerId === 'google'
+      ? 'google-gemini'
+      : providerId === 'anthropic'
+      ? 'anthropic'
+      : providerId === 'sarvam'
+      ? 'sarvam'
+      : 'openai-compatible'
+  );
+  const baseUrl =
+    provider?.baseUrl ||
+    (providerId === 'openrouter'
+      ? 'https://openrouter.ai/api/v1'
+      : providerId === 'google'
+      ? 'https://generativelanguage.googleapis.com/v1beta'
+      : providerId === 'anthropic'
+      ? 'https://api.anthropic.com/v1'
+      : providerId === 'sarvam'
+      ? 'https://api.sarvam.ai'
+      : 'https://openrouter.ai/api/v1');
+
+  return { providerId, modelId, apiKey, protocol, baseUrl };
+}
+
 function resolveBinding(
   processId: KoshProcessId,
   catalog: KoshCatalog,
@@ -66,38 +123,24 @@ function resolveBinding(
     if (unlockedIds.length === 0) {
       throw new Error('Yantra Kosh is locked. Tap 🔑 Yantra Kosh to unlock your .yantra-vault or redeem a shared invite.');
     }
-    providerId = unlockedIds[0];
+    const textPreferred = unlockedIds.filter((id) => !NON_TEXT_PROVIDERS.has(id));
+    providerId = textPreferred[0] || unlockedIds[0];
     apiKey = session.keys[providerId];
-    const prov = findProviderInCatalog(catalog, providerId);
-    const firstModel = prov?.families?.[0]?.models?.[0]?.id;
-    if (firstModel) modelId = firstModel;
+    const picked = pickFirstTextModelForProvider(catalog, providerId);
+    if (picked) modelId = picked;
   }
 
-  const provider = findProviderInCatalog(catalog, providerId);
-  const protocol = provider?.protocol || 'openai-compatible';
-  const baseUrl =
-    provider?.baseUrl ||
-    (providerId === 'openrouter'
-      ? 'https://openrouter.ai/api/v1'
-      : providerId === 'google'
-      ? 'https://generativelanguage.googleapis.com/v1beta'
-      : providerId === 'anthropic'
-      ? 'https://api.anthropic.com/v1'
-      : providerId === 'sarvam'
-      ? 'https://api.sarvam.ai'
-      : 'https://openrouter.ai/api/v1');
-
-  return { providerId, modelId, apiKey, protocol, baseUrl };
+  return buildProviderRoute(providerId, modelId, apiKey, catalog);
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 22000): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 26000): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Request timed out (22s). The selected model/free route is congested — try a fast Flash/Mini model in 🔑 Yantra Kosh.');
+      throw new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s). The selected model/free route is congested — try a fast Flash/Mini model in 🔑 Yantra Kosh.`);
     }
     throw err;
   } finally {
@@ -105,16 +148,15 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 2200
   }
 }
 
-async function runTextProcess(
-  processId: KoshProcessId,
+async function executeSingleTextCall(
+  route: { providerId: string; modelId: string; apiKey: string; protocol: string; baseUrl: string },
   systemPrompt: string,
   userPrompt: string,
-  catalog: KoshCatalog,
-  prefs: KoshPrefs,
-  session: KoshRuntimeSession,
-  maxTokens = 900
+  maxTokens: number,
+  timeoutMs: number,
+  allowReasoningHint: boolean
 ): Promise<string> {
-  const { providerId, modelId, apiKey, protocol, baseUrl } = resolveBinding(processId, catalog, prefs, session);
+  const { providerId, modelId, apiKey, protocol, baseUrl } = route;
 
   if (protocol === 'google-gemini') {
     const cleanModel = modelId.replace(/^google\//, '');
@@ -128,9 +170,13 @@ async function runTextProcess(
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
           generationConfig: { temperature: 0.25, maxOutputTokens: maxTokens },
         }),
-      }
+      },
+      timeoutMs
     );
-    if (!res.ok) throw new Error(`Gemini error (${res.status})`);
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`Gemini (${cleanModel}) error ${res.status}: ${errTxt.slice(0, 140)}`);
+    }
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
@@ -139,41 +185,55 @@ async function runTextProcess(
 
   if (protocol === 'anthropic') {
     const cleanModel = modelId.replace(/^anthropic\//, '');
-    const res = await fetchWithTimeout(`${baseUrl.replace(/\/$/, '')}/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'anthropic-dangerous-direct-browser-access': 'true',
+    const res = await fetchWithTimeout(
+      `${baseUrl.replace(/\/$/, '')}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+        },
+        body: JSON.stringify({
+          model: cleanModel,
+          max_tokens: maxTokens,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }],
+        }),
       },
-      body: JSON.stringify({
-        model: cleanModel,
-        max_tokens: maxTokens,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: userPrompt }],
-      }),
-    });
-    if (!res.ok) throw new Error(`Anthropic error (${res.status})`);
+      timeoutMs
+    );
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`Anthropic (${cleanModel}) error ${res.status}: ${errTxt.slice(0, 140)}`);
+    }
     const data = (await res.json()) as { content?: Array<{ text?: string }> };
     return data.content?.map((c) => c.text || '').join('')?.trim() || '';
   }
 
   if (protocol === 'sarvam') {
-    const res = await fetchWithTimeout(`${baseUrl.replace(/\/$/, '')}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'api-subscription-key': apiKey },
-      body: JSON.stringify({
-        model: modelId,
-        temperature: 0.25,
-        max_tokens: maxTokens,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-    if (!res.ok) throw new Error(`Sarvam error (${res.status})`);
+    const res = await fetchWithTimeout(
+      `${baseUrl.replace(/\/$/, '')}/v1/chat/completions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'api-subscription-key': apiKey },
+        body: JSON.stringify({
+          model: modelId,
+          temperature: 0.25,
+          max_tokens: maxTokens,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      },
+      timeoutMs
+    );
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`Sarvam (${modelId}) error ${res.status}: ${errTxt.slice(0, 140)}`);
+    }
     const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
     return data.choices?.[0]?.message?.content?.trim() || '';
   }
@@ -192,23 +252,114 @@ async function runTextProcess(
     ],
   };
   if (providerId === 'openrouter') {
-    headers['HTTP-Referer'] = typeof window !== 'undefined' ? window.location.origin : 'https://project-vayga.github.io/Sanchaya/';
-    headers['X-Title'] = 'Sanchaya · Yantra Kosh';
-    // Skip slow hidden reasoning tokens so tagging & SVG return in 2–5 seconds!
-    bodyObj.reasoning = { effort: 'none', exclude: true };
+    const rawOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    headers['HTTP-Referer'] =
+      rawOrigin && !rawOrigin.includes('localhost')
+        ? rawOrigin
+        : 'https://project-vayga.github.io/Sanchaya/';
+    headers['X-Title'] = 'Sanchaya - Yantra Kosh';
+    if (allowReasoningHint) {
+      bodyObj.reasoning = { effort: 'none', exclude: true };
+    }
   }
 
-  const res = await fetchWithTimeout(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(bodyObj),
-  });
+  const res = await fetchWithTimeout(
+    `${baseUrl.replace(/\/$/, '')}/chat/completions`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyObj),
+    },
+    timeoutMs
+  );
+  const rawBodyText = await res.text().catch(() => '');
   if (!res.ok) {
-    const errTxt = await res.text().catch(() => '');
-    throw new Error(`${providerId} returned ${res.status}: ${errTxt.slice(0, 160)}`);
+    throw new Error(`${providerId} (${modelId}) returned ${res.status}: ${rawBodyText.slice(0, 160)}`);
   }
-  const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-  return data.choices?.[0]?.message?.content?.trim() || '';
+
+  let data: {
+    error?: { message?: string; code?: number | string };
+    choices?: Array<{
+      message?: {
+        content?: string | Array<{ type?: string; text?: string }>;
+        reasoning?: string;
+      };
+    }>;
+  } = {};
+  try {
+    data = JSON.parse(rawBodyText);
+  } catch {
+    throw new Error(`${providerId} returned non-JSON response.`);
+  }
+
+  if (data.error?.message) {
+    throw new Error(`${providerId} error: ${data.error.message}`);
+  }
+
+  const msg = data.choices?.[0]?.message;
+  let contentStr = '';
+  if (typeof msg?.content === 'string') {
+    contentStr = msg.content.trim();
+  } else if (Array.isArray(msg?.content)) {
+    contentStr = msg.content.map((p) => p?.text || '').join('').trim();
+  }
+  if (!contentStr && typeof msg?.reasoning === 'string') {
+    contentStr = msg.reasoning.trim();
+  }
+  return contentStr;
+}
+
+async function runTextProcess(
+  processId: KoshProcessId,
+  systemPrompt: string,
+  userPrompt: string,
+  catalog: KoshCatalog,
+  prefs: KoshPrefs,
+  session: KoshRuntimeSession,
+  maxTokens = 900
+): Promise<string> {
+  const primaryRoute = resolveBinding(processId, catalog, prefs, session);
+  const timeoutMs = processId === 'formatting' ? 45000 : 26000;
+  const useReasoningHint = primaryRoute.providerId === 'openrouter' && processId !== 'formatting';
+
+  let primaryError: Error | null = null;
+  try {
+    const out = await executeSingleTextCall(primaryRoute, systemPrompt, userPrompt, maxTokens, timeoutMs, useReasoningHint);
+    if (out) return out;
+    primaryError = new Error(`${primaryRoute.providerId} (${primaryRoute.modelId}) returned an empty response.`);
+  } catch (err) {
+    primaryError = err instanceof Error ? err : new Error(String(err));
+  }
+
+  // Retry once on OpenRouter cleanly without reasoning hint & with safe 4096 output cap
+  if (primaryRoute.providerId === 'openrouter') {
+    try {
+      const safeCap = Math.min(maxTokens, 4096);
+      const retryOut = await executeSingleTextCall(primaryRoute, systemPrompt, userPrompt, safeCap, timeoutMs, false);
+      if (retryOut) return retryOut;
+    } catch (retryErr) {
+      primaryError = retryErr instanceof Error ? retryErr : primaryError;
+    }
+  }
+
+  // Smart fallback: if primary route failed and another text-capable provider key is unlocked, try it seamlessly
+  const fallbackOrder = ['openrouter', 'google', 'openai', 'anthropic', 'deepseek', 'mistral', 'groq', 'zai', 'alibaba', 'xai'];
+  for (const altId of fallbackOrder) {
+    if (altId === primaryRoute.providerId) continue;
+    const altKey = session.keys[altId];
+    if (!altKey) continue;
+    const altModel = pickFirstTextModelForProvider(catalog, altId);
+    if (!altModel) continue;
+    try {
+      const altRoute = buildProviderRoute(altId, altModel, altKey, catalog);
+      const altOut = await executeSingleTextCall(altRoute, systemPrompt, userPrompt, Math.min(maxTokens, 4096), timeoutMs, false);
+      if (altOut) return altOut;
+    } catch {
+      // Continue trying remaining unlocked providers
+    }
+  }
+
+  throw primaryError || new Error(`Kosh ${processId} failed.`);
 }
 
 const SVG_ART_INSTRUCTIONS = [
@@ -374,7 +525,7 @@ export async function koshCleanFormatBlocks(
     'You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs/lists WITHOUT summarizing or deleting the author’s substance. Keep every [IMG_n] and [TABLE_n] placeholder token in its natural position as {"type":"p","text":"[IMG_n]"} or {"type":"p","text":"[TABLE_n]"}. Return ONLY valid JSON (no markdown fences): {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.';
   const user = `Title: ${title}\n\nRaw Clipped Blocks:\n${textPayload}`;
 
-  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 6400);
+  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 4096);
   const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
 
   let parsed: { blocks?: ContentBlock[]; description?: string } | null = null;

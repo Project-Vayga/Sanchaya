@@ -132,6 +132,9 @@ export const App: React.FC = () => {
   const vaultRef = useRef<VaultState>(EMPTY_VAULT);
   const syncingRef = useRef(false);
   const skipNextAutoSyncRef = useRef(true);
+  const pendingFollowUpSyncRef = useRef(false);
+  const hasUnsyncedChangesRef = useRef(false);
+  const prevScreenRef = useRef<Screen>('shelves');
   const [busyShelfName, setBusyShelfName] = useState<string | null>(null);
   const [downloadingBmId, setDownloadingBmId] = useState<string | null>(null);
   const [globalToast, setGlobalToast] = useState<string | null>(null);
@@ -178,28 +181,66 @@ export const App: React.FC = () => {
     if (hydrated) saveVault(vault);
   }, [vault, hydrated]);
 
-  // Quiet background auto-sync 6s after edits when Google Drive is active & token is valid
+  // Automatic Google Drive sync (2.5s after any edit, preference tweak, override, or checkpoint)
   useEffect(() => {
     if (!hydrated || vault.vaultConfig.provider !== 'google') return;
     if (skipNextAutoSyncRef.current) {
       skipNextAutoSyncRef.current = false;
       return;
     }
+    hasUnsyncedChangesRef.current = true;
     const cached = getCachedGoogleAuth();
     if (!cached?.accessToken) return;
     const timer = window.setTimeout(() => {
-      if (!syncingRef.current) {
+      if (syncingRef.current) {
+        pendingFollowUpSyncRef.current = true;
+      } else {
         runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
       }
-    }, 6000);
+    }, 2500);
     return () => window.clearTimeout(timer);
   }, [
     hydrated,
     vault.items,
     vault.bookmarks,
     vault.folders,
+    vault.readerPrefs,
+    vault.readerPrefsUpdatedAt,
+    vault.mandalaNodes,
+    vault.manthanCards,
     vault.vaultConfig.provider,
   ]);
+
+  // Immediately flush Drive sync whenever exiting a Material back to Shelf/Home (works for ← Back & Android swipe back!)
+  useEffect(() => {
+    const wasReader = prevScreenRef.current === 'reader';
+    prevScreenRef.current = screen;
+    if (!hydrated || !wasReader || screen === 'reader') return;
+    if (vaultRef.current.vaultConfig.provider !== 'google') return;
+    const cached = getCachedGoogleAuth();
+    if (!cached?.accessToken) return;
+    const timer = window.setTimeout(() => {
+      if (syncingRef.current) {
+        pendingFollowUpSyncRef.current = true;
+      } else {
+        runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [screen, hydrated]);
+
+  // Flush any pending unsynced edits immediately if the user backgrounds Sanchaya
+  useEffect(() => {
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden' && hasUnsyncedChangesRef.current) {
+        if (vaultRef.current.vaultConfig.provider === 'google' && getCachedGoogleAuth()?.accessToken && !syncingRef.current) {
+          runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, []);
 
   // Anchored In-App Back History Stack
   useEffect(() => {
@@ -353,6 +394,7 @@ export const App: React.FC = () => {
       });
 
       skipNextAutoSyncRef.current = true;
+      hasUnsyncedChangesRef.current = false;
       vaultRef.current = res.mergedVault;
       setVault(res.mergedVault);
 
@@ -377,6 +419,14 @@ export const App: React.FC = () => {
       syncingRef.current = false;
       setSyncing(false);
       setSyncStatusText(null);
+      if (pendingFollowUpSyncRef.current) {
+        pendingFollowUpSyncRef.current = false;
+        if (vaultRef.current.vaultConfig.provider === 'google' && getCachedGoogleAuth()?.accessToken) {
+          window.setTimeout(() => {
+            runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+          }, 300);
+        }
+      }
     }
   };
 
@@ -1162,7 +1212,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.8"
+          version="1.0.9"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1219,7 +1269,7 @@ export const App: React.FC = () => {
               readerPrefsUpdatedAt: now,
               items: prev.items.map((it) =>
                 it.id === activeItem.id
-                  ? { ...it, readerOverrides: undefined, overridesUpdatedAt: now }
+                  ? { ...it, readerOverrides: {}, overridesUpdatedAt: now }
                   : it
               ),
             }));
@@ -1230,7 +1280,7 @@ export const App: React.FC = () => {
               ...prev,
               items: prev.items.map((it) =>
                 it.id === activeItem.id
-                  ? { ...it, readerOverrides: undefined, overridesUpdatedAt: now }
+                  ? { ...it, readerOverrides: {}, overridesUpdatedAt: now }
                   : it
               ),
             }));
@@ -1547,8 +1597,10 @@ export const App: React.FC = () => {
         syncLabel={
           syncStatusText ||
           (vault.vaultConfig.provider === 'google'
-            ? vault.vaultConfig.lastSyncedAt
-              ? `↻ Synced ${vault.vaultConfig.driveFolderName || 'Sanchaya'} · ${new Date(vault.vaultConfig.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+            ? !getCachedGoogleAuth()?.accessToken
+              ? '↻ Google session expired — tap to reconnect auto-sync'
+              : vault.vaultConfig.lastSyncedAt
+              ? `↻ Auto-synced ${vault.vaultConfig.driveFolderName || 'Sanchaya'} · ${new Date(vault.vaultConfig.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
               : `↻ Tap to sync My Drive/${vault.vaultConfig.driveFolderName || 'Sanchaya'}/`
             : '☁ Tap to enable Google Drive cross-device sync')
         }

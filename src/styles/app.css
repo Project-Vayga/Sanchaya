@@ -3034,3 +3034,38 @@
 .manual-section li strong {
   color: var(--ink);
 }
+
+
+/* === Sanchaya v1.0.9: High-Contrast Formatter Status & Error Banner === */
+.formatter-status-banner {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.formatter-status-banner.kind-info {
+  background: rgba(216, 155, 50, 0.14);
+  border: 1px solid rgba(216, 155, 50, 0.4);
+  color: #5c400c;
+}
+
+.formatter-status-banner.kind-ok {
+  background: rgba(47, 133, 90, 0.13);
+  border: 1px solid rgba(47, 133, 90, 0.42);
+  color: #1f5c3e;
+  font-weight: 500;
+}
+
+.formatter-status-banner.kind-err {
+  background: rgba(216, 82, 43, 0.12);
+  border: 1px solid rgba(216, 82, 43, 0.45);
+  color: #8f260c;
+  font-weight: 500;
+}

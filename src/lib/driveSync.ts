@@ -222,14 +222,20 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
   const localOvTs = local.overridesUpdatedAt || '';
   const remoteOvTs = remote.overridesUpdatedAt || '';
   const latestOvTs = newestIso(localOvTs, remoteOvTs);
+  const localHasOv = Boolean(local.readerOverrides && Object.keys(local.readerOverrides).length > 0);
+  const remoteHasOv = Boolean(remote.readerOverrides && Object.keys(remote.readerOverrides).length > 0);
   let mergedOverrides: SanchayaItem['readerOverrides'];
-  if (localOvTs || remoteOvTs) {
+  if (localOvTs && remoteOvTs) {
     mergedOverrides = localOvTs >= remoteOvTs ? local.readerOverrides : remote.readerOverrides;
+  } else if (localOvTs) {
+    // Only let local win if it actually holds overrides or an explicit reset ({}), not uninitialized undefined
+    mergedOverrides = local.readerOverrides !== undefined ? local.readerOverrides : remote.readerOverrides;
+  } else if (remoteOvTs) {
+    mergedOverrides = remote.readerOverrides !== undefined ? remote.readerOverrides : local.readerOverrides;
+  } else if (localHasOv && remoteHasOv) {
+    mergedOverrides = { ...(remote.readerOverrides || {}), ...(local.readerOverrides || {}) };
   } else {
-    mergedOverrides =
-      local.readerOverrides && Object.keys(local.readerOverrides).length > 0
-        ? local.readerOverrides
-        : remote.readerOverrides;
+    mergedOverrides = localHasOv ? local.readerOverrides : remoteHasOv ? remote.readerOverrides : undefined;
   }
 
   return {
@@ -353,15 +359,18 @@ export function mergeVaultStates(
   const mergedNodes = unionById<MandalaNode>(local.mandalaNodes, remote.mandalaNodes);
   const mergedCards = unionById<ManthanCard>(local.manthanCards, remote.manthanCards);
 
+  const localPrefsTs = local.readerPrefsUpdatedAt || '';
+  const remotePrefsTs = remote.readerPrefsUpdatedAt || '';
+  // Accept cloud readerPrefs if cloud is newer OR if this device hasn't explicitly customized its defaults yet!
   const useRemotePrefs =
     Boolean(remote.readerPrefs) &&
-    (remote.readerPrefsUpdatedAt || '') > (local.readerPrefsUpdatedAt || '');
+    (remotePrefsTs > localPrefsTs || (!localPrefsTs && Boolean(remote.readerPrefs)));
 
   return {
     ...local,
     schemaVersion: 10,
     readerPrefs: useRemotePrefs && remote.readerPrefs ? { ...local.readerPrefs, ...remote.readerPrefs } : local.readerPrefs,
-    readerPrefsUpdatedAt: newestIso(local.readerPrefsUpdatedAt, remote.readerPrefsUpdatedAt) || undefined,
+    readerPrefsUpdatedAt: newestIso(localPrefsTs, remotePrefsTs) || undefined,
     folders: Array.from(folderMap.values()),
     items: mergedItems,
     bookmarks: mergedBookmarks,

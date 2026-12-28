@@ -40,7 +40,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   const [dirty, setDirty] = useState(false);
   const [formattedReady, setFormattedReady] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
 
   const uncachedImgCount = blocks.filter((b) => b.type === 'img' && b.src && !b.cachedSrc && /^https?:\/\//i.test(b.src)).length;
 
@@ -79,34 +79,34 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   const handleReclipStructure = async () => {
     if (!item.sourceUrl) return;
     setBusy(true);
-    setStatus('Re-fetching original source to restore headings, tables & diagrams…');
+    setStatus({ kind: 'info', text: 'Re-fetching original source to restore headings, tables & diagrams…' });
     try {
       const res = await reclipArticleBlocks(item.sourceUrl, koshPrefs.jinaApiKey);
       setBlocks(res.blocks);
       if (res.description) setDescription(res.description);
       setDirty(true);
       setFormattedReady(true);
-      setStatus('Structure restored! Tap the green ✓ Save Format button above to save & sync.');
+      setStatus({ kind: 'ok', text: 'Structure restored! Tap the green ✓ Save Format & Sync button above.' });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Re-clip failed.');
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Re-clip failed.' });
     }
     setBusy(false);
   };
 
   const handleCacheImages = async () => {
     setBusy(true);
-    setStatus('Caching article diagrams for offline reading…');
+    setStatus({ kind: 'info', text: 'Caching article diagrams for offline reading…' });
     try {
       const { blocks: nextBlocks, cachedCount } = await cacheClippedImagesOffline(blocks, 12);
       setBlocks(nextBlocks);
       if (cachedCount > 0) {
         setDirty(true);
-        setStatus(`Cached ${cachedCount} diagram(s) offline! Tap ✓ Save Format above.`);
+        setStatus({ kind: 'ok', text: `Cached ${cachedCount} diagram(s) offline! Tap ✓ Save Format above.` });
       } else {
-        setStatus('Remote host blocked browser CORS caching (images still work online, or cache 100% inside the Android APK).');
+        setStatus({ kind: 'err', text: 'Remote host blocked browser CORS caching (images still work online, or cache 100% inside the Android APK).' });
       }
     } catch {
-      setStatus('Could not cache remote images.');
+      setStatus({ kind: 'err', text: 'Could not cache remote images.' });
     }
     setBusy(false);
   };
@@ -116,21 +116,25 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
     setBlocks(cleaned);
     setDirty(true);
     setFormattedReady(true);
-    setStatus(`Instant format applied (${cleaned.length} clean blocks, all diagrams & tables kept). Tap ✓ Save Format & Sync above.`);
+    setStatus({ kind: 'ok', text: `Instant format applied (${cleaned.length} clean blocks, all diagrams & tables kept). Tap ✓ Save Format & Sync above.` });
   };
 
   const handleKoshCleanFormat = async () => {
+    const activeBinding = koshPrefs.bindings.formatting;
+    const routeLabel = activeBinding ? `${activeBinding.providerId} / ${activeBinding.modelId}` : 'Yantra Kosh';
     setBusy(true);
-    setStatus('Formatting via Yantra Kosh (stripping clutter & structuring headings)…');
+    setFormattedReady(false);
+    setStatus({ kind: 'info', text: `Formatting via ${routeLabel} (keeping all diagrams & tables)…` });
     try {
       const res = await koshCleanFormatBlocks(title, blocks, catalog, koshPrefs, koshSession);
       setBlocks(res.blocks);
       if (res.description) setDescription(res.description);
       setDirty(true);
       setFormattedReady(true);
-      setStatus('Formatting ready! Tap the green ✓ Save Format button above to save & sync to Drive.');
+      setStatus({ kind: 'ok', text: `Formatting ready (${res.blocks.length} clean blocks)! Tap the green ✓ Save Format & Sync button above.` });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Kosh formatter failed.');
+      const msg = err instanceof Error ? err.message : 'Kosh formatter failed.';
+      setStatus({ kind: 'err', text: `Kosh format failed: ${msg}` });
     }
     setBusy(false);
   };
@@ -226,7 +230,16 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
             )}
           </div>
 
-          {status && <p className="modal-desc" style={{ margin: '8px 0 0', fontSize: 12.5 }}>{status}</p>}
+          {status && (
+            <div className={`formatter-status-banner kind-${status.kind}`}>
+              <span>{status.text}</span>
+              {status.kind === 'err' && !busy && (
+                <button type="button" className="pill" onClick={handleQuickLocalFormat} style={{ flexShrink: 0 }}>
+                  Use ✦ Quick Format ($0)
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="form-stack" style={{ marginBottom: 14 }}>
