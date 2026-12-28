@@ -1,4 +1,5 @@
 import type { CoverMode, MaterialType, SanchayaItem, VaultState } from '../types/sanchaya';
+import { repairBrokenSvgDataUri } from './coverGenerator';
 import {
   EMPTY_VAULT,
   LEGACY_DUMMY_CARD_IDS,
@@ -97,7 +98,7 @@ function migrateVault(raw: VaultState | undefined): VaultState {
         if (ytId) nativeCover = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
       }
       const aiRaster = it.aiRasterCoverDataUrl || (it.coverSource === 'ai' ? it.coverDataUrl : undefined);
-      const aiSvg = it.aiSvgCoverDataUrl;
+      const aiSvg = repairBrokenSvgDataUri(it.aiSvgCoverDataUrl);
       let activeMode: CoverMode = it.activeCoverMode || (nativeCover ? 'native' : aiSvg ? 'ai-svg' : aiRaster ? 'ai-raster' : 'procedural');
       if (activeMode === 'procedural' && nativeCover && (mType === 'YT' || mType === 'PDF' || mType === 'EPUB')) {
         activeMode = 'native';
@@ -112,13 +113,14 @@ function migrateVault(raw: VaultState | undefined): VaultState {
         aiRasterCoverDataUrl: aiRaster,
         activeCoverMode: activeMode,
         coverDataUrl:
+          repairBrokenSvgDataUri(
           activeMode === 'native'
             ? nativeCover
             : activeMode === 'ai-svg'
             ? aiSvg
             : activeMode === 'ai-raster'
             ? aiRaster
-            : it.coverDataUrl,
+            : it.coverDataUrl),
         notes: Array.isArray(it.notes) ? it.notes : [],
         blocks:
           it.blocks && it.blocks.length > 0
@@ -144,7 +146,7 @@ function migrateVault(raw: VaultState | undefined): VaultState {
   return {
     ...EMPTY_VAULT,
     ...raw,
-    schemaVersion: 5,
+    schemaVersion: 6,
     readerPrefs: {
       ...EMPTY_VAULT.readerPrefs,
       ...(raw.readerPrefs || {}),
@@ -171,7 +173,7 @@ export async function loadVault(): Promise<VaultState> {
       req.onerror = () => resolve(undefined);
     });
     const migrated = migrateVault(raw);
-    if (!raw || (raw.schemaVersion || 1) < 5) await saveVault(migrated);
+    if (!raw || (raw.schemaVersion || 1) < 6) await saveVault(migrated);
     return migrated;
   } catch {
     return EMPTY_VAULT;
@@ -183,7 +185,7 @@ export async function saveVault(state: VaultState): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STATE_STORE, 'readwrite');
-      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 5 }, KEY);
+      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 6 }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

@@ -2095,3 +2095,68 @@
   outline-offset: 2px;
   transform: scale(1.12);
 }
+
+
+/* === Sanchaya v0.6: Bulletproof Sketch/Highlight z-index + touch-action, Visual PDF Highlights & Top Selection Bar === */
+.sketch-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 15;
+  pointer-events: none;
+}
+
+.sketch-overlay.drawing {
+  z-index: 22;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.reader-shell.sketch-active .pdf-text-layer,
+.reader-shell.sketch-active .paginated-columns,
+.reader-shell.sketch-active .reader-flow {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  pointer-events: none !important;
+}
+
+.pdf-text-layer.sketch-disabled {
+  pointer-events: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* Visual Highlight Rectangles Rendered Directly Over PDF Pages */
+.pdf-highlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.pdf-hl-rect {
+  position: absolute;
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+}
+
+.pdf-page-frame.pdf-theme-dark .pdf-hl-rect {
+  mix-blend-mode: screen;
+}
+
+.pdf-text-layer {
+  z-index: 4;
+}
+
+/* Pin Sanchaya Color Highlight Bar near top of screen so Android's native Copy/Share & bottom dictionary sheet NEVER overlap it! */
+.selection-popup {
+  position: fixed;
+  top: 52px;
+  bottom: auto !important;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  max-width: calc(100vw - 24px);
+}

@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
-import type { PaperTheme, PdfFitMode } from '../types/sanchaya';
+import type { HighlightColor, HighlightItem, HighlightRect, PaperTheme, PdfFitMode } from '../types/sanchaya';
 
 export type PdfDocHandle = Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']>;
 type PdfRenderTask = ReturnType<Awaited<ReturnType<PdfDocHandle['getPage']>>['render']>;
@@ -15,8 +15,9 @@ interface PdfPageCanvasProps {
   zoomScale: number;
   theme: PaperTheme;
   brightness: number;
+  sketchMode?: boolean;
+  highlights?: HighlightItem[];
   highlightQuery?: string;
-  onTextSelect?: (selectedText: string, pageNumber: number) => void;
 }
 
 interface TextSpanBox {
@@ -34,6 +35,13 @@ interface CropMargins {
   right: number;
   bottom: number;
 }
+
+const HL_RGBA: Record<HighlightColor, string> = {
+  amber: 'rgba(232, 184, 75, 0.42)',
+  sage: 'rgba(110, 155, 99, 0.38)',
+  indigo: 'rgba(91, 118, 178, 0.34)',
+  terracotta: 'rgba(216, 82, 43, 0.34)',
+};
 
 function multiplyTransform(m1: number[], m2: number[]): number[] {
   return [
@@ -63,11 +71,7 @@ function detectInkCropBox(canvas: HTMLCanvasElement): CropMargins {
   for (let y = 0; y < h; y += 2) {
     for (let x = 0; x < w; x += 2) {
       const idx = (y * w + x) * 4;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-      const a = data[idx + 3];
-      if (a > 20 && (r < 242 || g < 242 || b < 242)) {
+      if (data[idx + 3] > 20 && (data[idx] < 242 || data[idx + 1] < 242 || data[idx + 2] < 242)) {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -81,7 +85,6 @@ function detectInkCropBox(canvas: HTMLCanvasElement): CropMargins {
     return { left: 0, top: 0, right: 1, bottom: 1 };
   }
 
-  // Keep a gentle 2.5% breathing margin around detected ink
   const padX = Math.round(w * 0.025);
   const padY = Math.round(h * 0.025);
   return {
@@ -102,8 +105,9 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   zoomScale,
   theme,
   brightness,
+  sketchMode,
+  highlights = [],
   highlightQuery,
-  onTextSelect,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
@@ -216,7 +220,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         setSpans(boxes);
       } catch (err) {
         if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
-          // Non-fatal render interruption
+          // Non-fatal render error
         }
       }
     };
@@ -233,29 +237,79 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     };
   }, [pdfDoc, pageNumber, maxWidth, maxHeight, fitMode, autoCrop, zoomScale, highlightQuery]);
 
-  const handleMouseUp = () => {
-    if (!onTextSelect) return;
-    const sel = window.getSelection()?.toString().trim();
-    if (sel && sel.length > 1) onTextSelect(sel, pageNumber);
-  };
+  // Compute rendered highlight rectangles for this page (supports exact saved rects + legacy quote fallback!)
+  const pageHighlightOverlays = useMemo(() => {
+    const pageHls = highlights.filter((h) => !h.pageNumber || h.pageNumber === pageNumber);
+    const rendered: Array<{ key: string; color: string; rect: HighlightRect }> = [];
+
+    for (const h of pageHls) {
+      const color = HL_RGBA[h.color] || HL_RGBA.amber;
+      if (h.rects && h.rects.length > 0 && h.pageNumber === pageNumber) {
+        h.rects.forEach((r, idx) => {
+          rendered.push({ key: `${h.id}-${idx}`, color, rect: r });
+        });
+      } else if (dims.w > 10 && dims.h > 10 && spans.length > 0 && h.quote.trim().length > 2) {
+        const needle = h.quote.trim().toLowerCase().replace(/\s+/g, ' ');
+        const words = needle.split(' ').filter((w) => w.length >= 3);
+        spans.forEach((sp, sIdx) => {
+          const st = sp.str.trim().toLowerCase();
+          if (!st || st.length < 2) return;
+          const hit = needle.includes(st) && (st.length >= 4 || words.includes(st));
+          if (hit) {
+            rendered.push({
+              key: `${h.id}-fb-${sIdx}`,
+              color,
+              rect: {
+                x: (sp.left / dims.w) * 100,
+                y: (sp.top / dims.h) * 100,
+                w: (sp.width / dims.w) * 100,
+                h: ((sp.fontSize * 1.18) / dims.h) * 100,
+              },
+            });
+          }
+        });
+      }
+    }
+    return rendered;
+  }, [highlights, pageNumber, spans, dims.w, dims.h]);
 
   return (
     <div
       className={`pdf-page-frame pdf-theme-${theme}`}
+      data-pdf-page={pageNumber}
       style={{
         width: dims.w || undefined,
         height: dims.h || undefined,
         filter: `brightness(${brightness}%)`,
       }}
-      onMouseUp={handleMouseUp}
-      onTouchEnd={handleMouseUp}
     >
       <canvas
         ref={canvasRef}
         className="pdf-canvas"
         style={{ width: dims.w || '100%', height: dims.h || '100%' }}
       />
-      <div className="pdf-text-layer" aria-label={`Page ${pageNumber} text layer`}>
+      {/* Visual Saved Highlights Layer (renders directly over PDF pages!) */}
+      {pageHighlightOverlays.length > 0 && (
+        <div className="pdf-highlight-layer" aria-hidden="true">
+          {pageHighlightOverlays.map((hl) => (
+            <div
+              key={hl.key}
+              className="pdf-hl-rect"
+              style={{
+                left: `${hl.rect.x}%`,
+                top: `${hl.rect.y}%`,
+                width: `${hl.rect.w}%`,
+                height: `${hl.rect.h}%`,
+                background: hl.color,
+              }}
+            />
+          ))}
+        </div>
+      )}
+      <div
+        className={`pdf-text-layer ${sketchMode ? 'sketch-disabled' : ''}`}
+        aria-label={`Page ${pageNumber} text layer`}
+      >
         {spans.map((sp, i) => (
           <span
             key={i}

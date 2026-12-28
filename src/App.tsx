@@ -30,6 +30,7 @@ import type {
   CoverMode,
   GateStatus,
   HighlightColor,
+  HighlightRect,
   KoshCatalog,
   KoshCatalogModel,
   KoshPrefs,
@@ -779,7 +780,7 @@ export const App: React.FC = () => {
               items: prev.items.map((it) => (it.id === activeItem.id ? { ...it, bookmarked: !it.bookmarked } : it)),
             }))
           }
-          onAddHighlight={(paragraphIndex: number, quote: string, color: HighlightColor, note?: string, pageNumber?: number) =>
+          onAddHighlight={(paragraphIndex: number, quote: string, color: HighlightColor, note?: string, pageNumber?: number, rects?: HighlightRect[]) =>
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) =>
@@ -788,7 +789,7 @@ export const App: React.FC = () => {
                       ...it,
                       highlights: [
                         ...it.highlights,
-                        { id: `hl-${Date.now()}`, paragraphIndex, pageNumber, quote, color, note, createdAt: new Date().toISOString() },
+                        { id: `hl-${Date.now()}`, paragraphIndex, pageNumber, rects, quote, color, note, createdAt: new Date().toISOString() },
                       ],
                     }
                   : it

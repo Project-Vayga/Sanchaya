@@ -57,6 +57,24 @@ export function generateEditorialArtDataUri(seed: number, materialType: string, 
  * Strictly sanitizes an LLM-authored SVG into a safe, crisp Sutra editorial illustration data URI.
  * Strips scripts, event handlers, external references, foreignObject, and embedded text nodes.
  */
+export function repairBrokenSvgDataUri(uri?: string): string | undefined {
+  if (!uri || !uri.startsWith('data:image/svg+xml')) return uri;
+  try {
+    const commaIdx = uri.indexOf(',');
+    if (commaIdx === -1) return uri;
+    const decoded = decodeURIComponent(uri.slice(commaIdx + 1));
+    if (/xmlns\s*=\s*["']\s*["']/i.test(decoded) || !/xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/i.test(decoded)) {
+      const fixed = decoded
+        .replace(/xmlns\s*=\s*["'][^"']*["']/gi, 'xmlns="http://www.w3.org/2000/svg"')
+        .replace(/<svg(?![^>]*xmlns=)/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(fixed)}`;
+    }
+    return uri;
+  } catch {
+    return undefined;
+  }
+}
+
 export function sanitizeAiSvgToDataUri(rawSvg: string): string | null {
   if (!rawSvg) return null;
   const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
@@ -69,8 +87,10 @@ export function sanitizeAiSvgToDataUri(rawSvg: string): string | null {
     .replace(/<tspan[\s\S]*?<\/tspan>/gi, '')
     .replace(/<image[\s\S]*?(?:\/>|<\/image>)/gi, '')
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/https?:\/\/[^"')\s]+/gi, '')
-    .replace(/javascript:/gi, '');
+    .replace(/\s(?:xlink:)?href\s*=\s*("[^"]*"|'[^']*')/gi, '')
+    .replace(/url\(\s*["']?https?:[^)]+\)/gi, 'none')
+    .replace(/javascript:/gi, '')
+    .replace(/xmlns\s*=\s*["'][^"']*["']/gi, 'xmlns="http://www.w3.org/2000/svg"');
 
   if (!/xmlns\s*=/i.test(svg)) {
     svg = svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -78,9 +98,16 @@ export function sanitizeAiSvgToDataUri(rawSvg: string): string | null {
   if (!/viewBox\s*=/i.test(svg)) {
     svg = svg.replace(/<svg/i, '<svg viewBox="0 0 320 200"');
   }
-  // Ensure we actually have vector artwork shapes inside
   if (!/<(path|circle|ellipse|rect|polygon|polyline|line)\b/i.test(svg)) {
     return null;
+  }
+
+  // Strictly verify well-formed XML so an invalid SVG never renders as a broken <img> icon
+  if (typeof DOMParser !== 'undefined') {
+    const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    if (parsed.querySelector('parsererror')) {
+      return null;
+    }
   }
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;

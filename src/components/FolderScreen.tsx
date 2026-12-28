@@ -125,7 +125,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                 return (
                   <article key={it.id} className="item-cover-card editorial-card" onClick={() => handleOpenOrFetch(it)}>
                     <div className={cov.isNativeBook ? 'cover-art-box' : 'editorial-art-box'}>
-                      <img src={cov.src} alt={it.title} className="cover-art-img" />
+                      <img src={cov.src} alt={it.title} className="cover-art-img" onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = "0"; }} />
                       <span className="card-type-badge">{it.materialType}</span>
                       {it.storage === 'cloud-only' && (
                         <button

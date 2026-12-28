@@ -86,19 +86,35 @@ function resolveBinding(
   return { providerId, modelId, apiKey, protocol, baseUrl };
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 22000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Request timed out (22s). The selected model/free route is congested — try a fast Flash/Mini model in 🔑 Yantra Kosh.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function runTextProcess(
   processId: KoshProcessId,
   systemPrompt: string,
   userPrompt: string,
   catalog: KoshCatalog,
   prefs: KoshPrefs,
-  session: KoshRuntimeSession
+  session: KoshRuntimeSession,
+  maxTokens = 900
 ): Promise<string> {
   const { providerId, modelId, apiKey, protocol, baseUrl } = resolveBinding(processId, catalog, prefs, session);
 
   if (protocol === 'google-gemini') {
     const cleanModel = modelId.replace(/^google\//, '');
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${baseUrl.replace(/\/$/, '')}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
@@ -106,7 +122,7 @@ async function runTextProcess(
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.25 },
+          generationConfig: { temperature: 0.25, maxOutputTokens: maxTokens },
         }),
       }
     );
@@ -119,7 +135,7 @@ async function runTextProcess(
 
   if (protocol === 'anthropic') {
     const cleanModel = modelId.replace(/^anthropic\//, '');
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/messages`, {
+    const res = await fetchWithTimeout(`${baseUrl.replace(/\/$/, '')}/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -129,7 +145,7 @@ async function runTextProcess(
       },
       body: JSON.stringify({
         model: cleanModel,
-        max_tokens: 2200,
+        max_tokens: maxTokens,
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
@@ -140,12 +156,13 @@ async function runTextProcess(
   }
 
   if (protocol === 'sarvam') {
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/v1/chat/completions`, {
+    const res = await fetchWithTimeout(`${baseUrl.replace(/\/$/, '')}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'api-subscription-key': apiKey },
       body: JSON.stringify({
         model: modelId,
         temperature: 0.25,
+        max_tokens: maxTokens,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
@@ -161,26 +178,30 @@ async function runTextProcess(
     Authorization: `Bearer ${apiKey}`,
     'Content-Type': 'application/json',
   };
+  const bodyObj: Record<string, unknown> = {
+    model: modelId,
+    temperature: 0.25,
+    max_tokens: maxTokens,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  };
   if (providerId === 'openrouter') {
     headers['HTTP-Referer'] = typeof window !== 'undefined' ? window.location.origin : 'https://project-vayga.github.io/Sanchaya/';
     headers['X-Title'] = 'Sanchaya · Yantra Kosh';
+    // Skip slow hidden reasoning tokens so tagging & SVG return in 2–5 seconds!
+    bodyObj.reasoning = { effort: 'none', exclude: true };
   }
 
-  const res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+  const res = await fetchWithTimeout(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      model: modelId,
-      temperature: 0.25,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    }),
+    body: JSON.stringify(bodyObj),
   });
   if (!res.ok) {
     const errTxt = await res.text().catch(() => '');
-    throw new Error(`${providerId} returned ${res.status}: ${errTxt.slice(0, 140)}`);
+    throw new Error(`${providerId} returned ${res.status}: ${errTxt.slice(0, 160)}`);
   }
   const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
   return data.choices?.[0]?.message?.content?.trim() || '';
@@ -216,7 +237,7 @@ export async function koshAutoTagAndDescribe(
     `Content / Metadata:\n${excerpt.slice(0, 2200)}`,
   ].join('\n\n');
 
-  const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session);
+  const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session, 900);
   const jsonMatch = raw.match(/\{[\s\S]*\}/);
   if (jsonMatch) {
     try {
@@ -245,7 +266,7 @@ export async function koshGenerateBespokeSvgCover(
   const sys = `You are a minimalist editorial printmaking illustrator for Sanchaya. ${SVG_ART_INSTRUCTIONS} Output ONLY the raw <svg>...</svg> markup with no markdown fences or commentary.`;
   const user = `Material Title: ${title}\nTopic / Tags: ${tags.join(', ') || 'General Study'}\nSummary: ${description || title}`;
 
-  const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session);
+  const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session, 900);
   const uri = sanitizeAiSvgToDataUri(raw);
   if (!uri) {
     throw new Error('Model did not return valid vector SVG shapes. Try again or pick another text model in Yantra Kosh.');
@@ -330,7 +351,7 @@ export async function koshCleanFormatBlocks(
     'You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs WITHOUT summarizing or deleting the author’s actual substance. Return ONLY JSON: {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li", "text": "..."}]}.';
   const user = `Title: ${title}\n\nRaw Clipped Blocks:\n${textPayload}`;
 
-  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session);
+  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 2600);
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) throw new Error('Formatter did not return structured JSON blocks.');
   const parsed = JSON.parse(match[0]) as { blocks?: ContentBlock[]; description?: string };
@@ -371,20 +392,52 @@ export async function koshGenerateRasterCoverArt(
     .filter(Boolean)
     .join(' ');
 
-  if (protocol === 'google-gemini' && /imagen/i.test(modelId)) {
+  if (protocol === 'google-gemini') {
     const cleanModel = modelId.replace(/^google\//, '');
-    const res = await fetch(
-      `${baseUrl.replace(/\/$/, '')}/models/${encodeURIComponent(cleanModel)}:predict?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instances: [{ prompt: artPrompt }], parameters: { sampleCount: 1, aspectRatio: '3:4' } }),
+    if (/imagen/i.test(cleanModel)) {
+      const res = await fetchWithTimeout(
+        `${baseUrl.replace(/\/$/, '')}/models/${encodeURIComponent(cleanModel)}:predict?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ instances: [{ prompt: artPrompt }], parameters: { sampleCount: 1, aspectRatio: '3:4' } }),
+        },
+        30000
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Google Imagen (${res.status}): ${et.slice(0, 140)}`);
       }
-    );
-    if (!res.ok) throw new Error(`Gemini Imagen error (${res.status}). Use Free AI SVG Cover for $0 artwork.`);
-    const data = (await res.json()) as { predictions?: Array<{ bytesBase64Encoded?: string }> };
-    const b64 = data.predictions?.[0]?.bytesBase64Encoded;
-    if (b64) return compressImageDataUrl(`data:image/png;base64,${b64}`, 420);
+      const data = (await res.json()) as { predictions?: Array<{ bytesBase64Encoded?: string }> };
+      const b64 = data.predictions?.[0]?.bytesBase64Encoded;
+      if (b64) return compressImageDataUrl(`data:image/png;base64,${b64}`, 420);
+    } else {
+      const res = await fetchWithTimeout(
+        `${baseUrl.replace(/\/$/, '')}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: artPrompt }] }],
+            generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+          }),
+        },
+        30000
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Google Gemini Image (${res.status}): ${et.slice(0, 140)}`);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { mimeType?: string; data?: string } }> } }>;
+      };
+      const part = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      if (part?.inlineData?.data) {
+        const mt = part.inlineData.mimeType || 'image/png';
+        return compressImageDataUrl(`data:${mt};base64,${part.inlineData.data}`, 420);
+      }
+    }
+    throw new Error('Google Gemini model did not return image bytes. Try imagen-4 or gemini-2.5-flash-image-preview.');
   }
 
   const headers: Record<string, string> = {
@@ -396,50 +449,71 @@ export async function koshGenerateRasterCoverArt(
     headers['X-Title'] = 'Sanchaya · Yantra Kosh';
   }
 
-  // Dedicated OpenRouter / OpenAI synchronous POST /api/v1/images endpoint
-  const imgRes = await fetch(`${baseUrl.replace(/\/$/, '')}/images`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: modelId,
-      prompt: artPrompt,
-      aspect_ratio: '3:4',
-      resolution: '1K',
-      n: 1,
-    }),
-  });
+  const preferChatImages = /gemini|nano-banana|gpt-5-image|gpt-4o/i.test(modelId);
 
-  if (imgRes.ok) {
-    const payload = (await imgRes.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
-    const first = payload.data?.[0];
-    if (first?.b64_json) return compressImageDataUrl(`data:image/png;base64,${first.b64_json}`, 420);
-    if (first?.url) return compressImageDataUrl(first.url, 420);
-  } else {
-    const errTxt = await imgRes.text().catch(() => '');
-    if (imgRes.status === 402 || /credit|balance|afford/i.test(errTxt)) {
-      throw new Error('Paid raster image models require an OpenRouter credit balance. Use "✦ Free AI SVG Cover" for $0 bespoke covers.');
-    }
-    // Fallback to multimodal chat/completions ONLY if /images returned 404/405 for a chat-only image model
-    if (imgRes.status !== 404 && imgRes.status !== 405) {
-      throw new Error(`Raster cover failed (${imgRes.status}): ${errTxt.slice(0, 120)}`);
+  if (!preferChatImages) {
+    const imgRes = await fetchWithTimeout(
+      `${baseUrl.replace(/\/$/, '')}/images`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: modelId,
+          prompt: artPrompt,
+          aspect_ratio: '3:4',
+          resolution: '1K',
+          n: 1,
+        }),
+      },
+      30000
+    );
+
+    if (imgRes.ok) {
+      const payload = (await imgRes.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+      const first = payload.data?.[0];
+      if (first?.b64_json) return compressImageDataUrl(`data:image/png;base64,${first.b64_json}`, 420);
+      if (first?.url) return compressImageDataUrl(first.url, 420);
+    } else {
+      const errTxt = await imgRes.text().catch(() => '');
+      let detail = errTxt.slice(0, 150);
+      try {
+        const parsed = JSON.parse(errTxt) as { error?: { message?: string } };
+        if (parsed.error?.message) detail = parsed.error.message;
+      } catch {
+        // raw detail
+      }
+      if (imgRes.status === 402) {
+        throw new Error(`OpenRouter 402 (${detail}). Note: OpenRouter /images requires >$1.00 available credit balance (or switch to a Gemini image model / Free AI SVG Cover).`);
+      }
+      if (imgRes.status !== 404 && imgRes.status !== 405) {
+        throw new Error(`Raster cover failed (${imgRes.status}): ${detail}`);
+      }
     }
   }
 
-  const chatRes = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: modelId,
-      modalities: ['image', 'text'],
-      messages: [{ role: 'user', content: artPrompt }],
-    }),
-  });
+  const chatRes = await fetchWithTimeout(
+    `${baseUrl.replace(/\/$/, '')}/chat/completions`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: modelId,
+        modalities: ['image', 'text'],
+        messages: [{ role: 'user', content: artPrompt }],
+      }),
+    },
+    30000
+  );
   if (!chatRes.ok) {
     const errTxt = await chatRes.text().catch(() => '');
-    if (chatRes.status === 402 || /credit|balance/i.test(errTxt)) {
-      throw new Error('Paid raster image models require an OpenRouter balance. Use "✦ Free AI SVG Cover" for $0 artwork.');
+    let detail = errTxt.slice(0, 150);
+    try {
+      const parsed = JSON.parse(errTxt) as { error?: { message?: string } };
+      if (parsed.error?.message) detail = parsed.error.message;
+    } catch {
+      // raw
     }
-    throw new Error(`Raster cover failed (${chatRes.status}): ${errTxt.slice(0, 120)}`);
+    throw new Error(`Raster cover failed (${chatRes.status}): ${detail}`);
   }
   const chatData = (await chatRes.json()) as {
     choices?: Array<{

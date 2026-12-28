@@ -35,10 +35,18 @@ export interface ContentBlock {
   alt?: string;
 }
 
+export interface HighlightRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface HighlightItem {
   id: string;
   paragraphIndex: number;
   pageNumber?: number;
+  rects?: HighlightRect[];
   quote: string;
   color: HighlightColor;
   note?: string;

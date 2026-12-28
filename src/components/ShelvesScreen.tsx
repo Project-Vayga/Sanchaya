@@ -357,7 +357,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                 return (
                   <article key={it.id} className="item-cover-card editorial-card" onClick={() => onOpenItem(it.id)}>
                     <div className={cov.isNativeBook ? 'cover-art-box' : 'editorial-art-box'}>
-                      <img src={cov.src} alt={it.title} className="cover-art-img" />
+                      <img src={cov.src} alt={it.title} className="cover-art-img" onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = "0"; }} />
                       <span className="card-type-badge">{it.materialType}</span>
                       {isBusy && <div className="busy-overlay">Working…</div>}
                     </div>

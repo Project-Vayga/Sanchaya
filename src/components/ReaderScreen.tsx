@@ -3,6 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import type {
   FontFamilyKey,
   HighlightColor,
+  HighlightRect,
   KoshCatalog,
   KoshPrefs,
   KoshRuntimeSession,
@@ -31,7 +32,7 @@ interface ReaderScreenProps {
   onUpdateProgress: (page: number, totalPages: number) => void;
   onBack: () => void;
   onToggleBookmark: () => void;
-  onAddHighlight: (paragraphIndex: number, quote: string, color: HighlightColor, note?: string, pageNumber?: number) => void;
+  onAddHighlight: (paragraphIndex: number, quote: string, color: HighlightColor, note?: string, pageNumber?: number, rects?: HighlightRect[]) => void;
   onAddNote: (text: string, pageNumber?: number) => void;
   onDeleteNote: (noteId: string) => void;
   onAddSketchStroke: (stroke: SketchStroke) => void;
@@ -105,7 +106,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [noteAttachPage, setNoteAttachPage] = useState(true);
   const [speaking, setSpeaking] = useState(false);
   const [inDocQuery, setInDocQuery] = useState('');
-  const [selectionState, setSelectionState] = useState<{ text: string; pIdx: number; pageNum?: number } | null>(null);
+  const [selectionState, setSelectionState] = useState<{ text: string; pIdx: number; pageNum?: number; rects?: HighlightRect[] } | null>(null);
   const [infoCard, setInfoCard] = useState<{ title: string; body: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState(item.tags.join(', '));
@@ -533,10 +534,86 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
   };
 
+  // Clear native OS text selection immediately when entering Pen/Highlighter markup mode
+  useEffect(() => {
+    if (sketchMode) {
+      setSelectionState(null);
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // Ignore
+      }
+    }
+  }, [sketchMode]);
+
+  // Mobile-proof selectionchange listener (Android Chrome & iPad Safari long-press + handle drags)
+  useEffect(() => {
+    if (sketchMode) return;
+    let timer: number | undefined;
+
+    const readSelection = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        return;
+      }
+      const txt = sel.toString().trim();
+      if (txt.length < 2) return;
+
+      const stage = stageRef.current;
+      const anchorNode = sel.anchorNode;
+      if (!stage || !anchorNode || !stage.contains(anchorNode)) return;
+
+      const anchorEl = anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement;
+      const pdfFrame = anchorEl?.closest('.pdf-page-frame') as HTMLElement | null;
+
+      if (pdfFrame) {
+        const pageAttr = Number(pdfFrame.getAttribute('data-pdf-page') || currentLogicalPage);
+        const frameRect = pdfFrame.getBoundingClientRect();
+        const range = sel.getRangeAt(0);
+        const clientRects = Array.from(range.getClientRects());
+        const rects: HighlightRect[] = [];
+        for (const cr of clientRects) {
+          if (cr.width < 2 || cr.height < 2) continue;
+          const x = ((cr.left - frameRect.left) / Math.max(1, frameRect.width)) * 100;
+          const y = ((cr.top - frameRect.top) / Math.max(1, frameRect.height)) * 100;
+          const w = (cr.width / Math.max(1, frameRect.width)) * 100;
+          const h = (cr.height / Math.max(1, frameRect.height)) * 100;
+          if (x >= -2 && y >= -2 && x <= 102 && y <= 102) {
+            rects.push({
+              x: Math.max(0, x),
+              y: Math.max(0, y),
+              w: Math.min(100, w),
+              h: Math.min(100, h),
+            });
+          }
+        }
+        setSelectionState({ text: txt, pIdx: 0, pageNum: pageAttr, rects });
+        return;
+      }
+
+      const docBlk = anchorEl?.closest('[data-block-idx]') as HTMLElement | null;
+      const pIdx = docBlk ? Number(docBlk.getAttribute('data-block-idx') || 0) : 0;
+      setSelectionState({ text: txt, pIdx, pageNum: currentLogicalPage });
+    };
+
+    const onSelChange = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(readSelection, 140);
+    };
+
+    document.addEventListener('selectionchange', onSelChange);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelChange);
+    };
+  }, [sketchMode, currentLogicalPage]);
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.pointerType === 'pen' && !sketchMode) setSketchMode(true);
     if (!sketchMode && e.pointerType !== 'pen') return;
+    e.preventDefault();
     e.stopPropagation();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect) return;
     const x = ((e.clientX - rect.left) / rect.width) * 100;
@@ -568,6 +645,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!drawingRef.current || !svgRef.current) return;
+    e.preventDefault();
     const rect = svgRef.current.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * 100;
     const y = ((e.clientY - rect.top) / rect.height) * 100;
@@ -681,7 +759,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         const hasHit = inDocQuery.trim() && txt.toLowerCase().includes(inDocQuery.toLowerCase());
         const cls = `doc-block doc-${blk.type} ${hl ? `hl-${hl.color}` : ''} ${hasHit ? 'search-hit-p' : ''}`;
         return (
-          <div key={idx} className={cls} onMouseUp={() => handleTextMouseUp(idx)} onTouchEnd={() => handleTextMouseUp(idx)}>
+          <div key={idx} data-block-idx={idx} className={cls} onMouseUp={() => handleTextMouseUp(idx)} onTouchEnd={() => handleTextMouseUp(idx)}>
             {blk.type === 'li' ? `• ${txt}` : txt}
           </div>
         );
@@ -690,7 +768,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   );
 
   return (
-    <div className={`reader-shell theme-${prefs.theme} ${isPaginatedReflow || showOriginalPdf ? 'locked-viewport' : ''}`}>
+    <div className={`reader-shell theme-${prefs.theme} ${isPaginatedReflow || showOriginalPdf ? 'locked-viewport' : ''} ${sketchMode ? 'sketch-active' : ''}`}>
       {/* Quiet top-left exit button (proper top clearance above content) */}
       <button className={`corner-back-btn ${hudVisible ? 'hud-active' : ''}`} onClick={onBack} title="Back" aria-label="Back">
         ←
@@ -758,6 +836,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                         zoomScale={1.0}
                         theme={prefs.theme}
                         brightness={prefs.brightness}
+                        sketchMode={true}
+                        highlights={item.highlights}
                         highlightQuery={inDocQuery}
                       />
                     ))}
@@ -793,8 +873,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                       zoomScale={pdfZoom}
                       theme={prefs.theme}
                       brightness={prefs.brightness}
+                      sketchMode={sketchMode}
+                      highlights={item.highlights}
                       highlightQuery={inDocQuery}
-                      onTextSelect={(txt, pageNum) => setSelectionState({ text: txt, pIdx: 0, pageNum })}
                     />
                   ))}
                 </div>
@@ -951,7 +1032,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 const hasHit = inDocQuery.trim() && txt.toLowerCase().includes(inDocQuery.toLowerCase());
                 const cls = `doc-block doc-${blk.type} ${hl ? `hl-${hl.color}` : ''} ${hasHit ? 'search-hit-p' : ''}`;
                 return (
-                  <div key={idx} className={cls} onMouseUp={() => handleTextMouseUp(idx)} onTouchEnd={() => handleTextMouseUp(idx)}>
+                  <div key={idx} data-block-idx={idx} className={cls} onMouseUp={() => handleTextMouseUp(idx)} onTouchEnd={() => handleTextMouseUp(idx)}>
                     {blk.type === 'li' ? `• ${txt}` : txt}
                   </div>
                 );
@@ -969,6 +1050,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
         >
           {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
             const isHl = st.tool === 'highlighter';
@@ -1032,9 +1114,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 style={{ background: c.hex }}
                 title={`Highlight ${c.key}`}
                 onClick={() => {
-                  onAddHighlight(selectionState.pIdx, selectionState.text, c.key, undefined, selectionState.pageNum || currentLogicalPage);
+                  onAddHighlight(selectionState.pIdx, selectionState.text, c.key, undefined, selectionState.pageNum || currentLogicalPage, selectionState.rects);
                   setSelectionState(null);
-                  notify('Highlighted to vault');
+                  try { window.getSelection()?.removeAllRanges(); } catch {}
+                  notify('Highlighted on page');
                 }}
               />
             ))}
@@ -1042,9 +1125,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               className="sel-btn"
               onClick={() => {
                 const note = window.prompt('Add margin note:');
-                onAddHighlight(selectionState.pIdx, selectionState.text, 'amber', note || undefined, selectionState.pageNum || currentLogicalPage);
+                onAddHighlight(selectionState.pIdx, selectionState.text, 'amber', note || undefined, selectionState.pageNum || currentLogicalPage, selectionState.rects);
                 setSelectionState(null);
-                notify('Margin note saved');
+                try { window.getSelection()?.removeAllRanges(); } catch {}
+                notify('Highlight & note saved');
               }}
             >
               🗒 Note
@@ -1054,10 +1138,21 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               onClick={() => {
                 onGraftToMandala(selectionState.text);
                 setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
                 notify('Grafted to Mandala');
               }}
             >
               ✦ Graft
+            </button>
+            <button
+              className="sel-btn"
+              title="Close"
+              onClick={() => {
+                setSelectionState(null);
+                try { window.getSelection()?.removeAllRanges(); } catch {}
+              }}
+            >
+              ✕
             </button>
           </div>
           <div className="sel-row secondary">

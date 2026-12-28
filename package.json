@@ -1,7 +1,7 @@
 {
   "name": "sanchaya",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Sanchaya (VAYGA-006) \u2014 Calm Offline-First Library, Shelves, Universal Reader, Bookmarks & Yantra Kosh Studio",
   "type": "module",
   "scripts": {
