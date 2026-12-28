@@ -236,6 +236,7 @@ export interface VaultConfig {
   driveFolderId?: string;
   driveFilesFolderId?: string;
   driveLibraryFileId?: string;
+  driveModifiedTime?: string;
   googleEmail?: string;
   lastSyncedAt: string | null;
   autoSyncMinutes: number;

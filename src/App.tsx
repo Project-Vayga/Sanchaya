@@ -17,11 +17,14 @@ import {
   tryAutoUnlockSavedSession,
 } from './lib/koshVault';
 import {
+  checkDriveStaleness,
   downloadCloudItemBlob,
   exportLocalBackupJson,
   mergeVaultStates,
   parseLocalBackupJson,
+  pushVaultOnlyToGoogleDrive,
   syncVaultWithGoogleDrive,
+  type StaleCloudReport,
 } from './lib/driveSync';
 import {
   koshAutoTagAndDescribe,
@@ -127,13 +130,17 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [syncStatusText, setSyncStatusText] = useState<string | null>(null);
+  const [staleCloudAlert, setStaleCloudAlert] = useState<StaleCloudReport | null>(null);
   const [googleAuth, setGoogleAuth] = useState(() => getCachedGoogleAuth());
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const vaultRef = useRef<VaultState>(EMPTY_VAULT);
   const syncingRef = useRef(false);
-  const skipNextAutoSyncRef = useRef(true);
-  const pendingFollowUpSyncRef = useRef(false);
+  const sessionPulledRef = useRef(false);
+  const skipNextAutoPushRef = useRef(true);
+  const editVersionRef = useRef(0);
+  const pendingFollowUpPushRef = useRef(false);
   const hasUnsyncedChangesRef = useRef(false);
+  const lastStaleCheckAtRef = useRef(0);
   const prevScreenRef = useRef<Screen>('shelves');
   const [busyShelfName, setBusyShelfName] = useState<string | null>(null);
   const [downloadingBmId, setDownloadingBmId] = useState<string | null>(null);
@@ -155,10 +162,10 @@ export const App: React.FC = () => {
       setHydrated(true);
       const cached = getCachedGoogleAuth();
       if (cached) setGoogleAuth(cached);
-      if (loaded.vaultConfig.provider === 'google' && cached?.accessToken) {
+      if (loaded.vaultConfig.provider === 'google' && cached?.accessToken && !sessionPulledRef.current) {
         window.setTimeout(() => {
           runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
-        }, 700);
+        }, 500);
       }
     });
     tryAutoUnlockSavedSession().then((restored) => {
@@ -181,23 +188,25 @@ export const App: React.FC = () => {
     if (hydrated) saveVault(vault);
   }, [vault, hydrated]);
 
-  // Automatic Google Drive sync (2.5s after any edit, preference tweak, override, or checkpoint)
+  // Rule 2 & 3: Detect any local change and queue PUSH-ONLY to Google Drive (NEVER pulls back into open screen!)
   useEffect(() => {
     if (!hydrated || vault.vaultConfig.provider !== 'google') return;
-    if (skipNextAutoSyncRef.current) {
-      skipNextAutoSyncRef.current = false;
+    if (skipNextAutoPushRef.current) {
+      skipNextAutoPushRef.current = false;
       return;
     }
+    editVersionRef.current += 1;
     hasUnsyncedChangesRef.current = true;
     const cached = getCachedGoogleAuth();
     if (!cached?.accessToken) return;
+
     const timer = window.setTimeout(() => {
       if (syncingRef.current) {
-        pendingFollowUpSyncRef.current = true;
+        pendingFollowUpPushRef.current = true;
       } else {
-        runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+        pushChangesToDrive({ quiet: true }).catch(() => {});
       }
-    }, 2500);
+    }, 2400);
     return () => window.clearTimeout(timer);
   }, [
     hydrated,
@@ -211,7 +220,7 @@ export const App: React.FC = () => {
     vault.vaultConfig.provider,
   ]);
 
-  // Immediately flush Drive sync whenever exiting a Material back to Shelf/Home (works for ← Back & Android swipe back!)
+  // Rule 2, 3, 5: Exiting a Material immediately flushes PUSH-ONLY (re-entering never triggers a pull-in!)
   useEffect(() => {
     const wasReader = prevScreenRef.current === 'reader';
     prevScreenRef.current = screen;
@@ -219,22 +228,34 @@ export const App: React.FC = () => {
     if (vaultRef.current.vaultConfig.provider !== 'google') return;
     const cached = getCachedGoogleAuth();
     if (!cached?.accessToken) return;
+    if (!hasUnsyncedChangesRef.current) return;
+
     const timer = window.setTimeout(() => {
       if (syncingRef.current) {
-        pendingFollowUpSyncRef.current = true;
+        pendingFollowUpPushRef.current = true;
       } else {
-        runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+        pushChangesToDrive({ quiet: true }).catch(() => {});
       }
-    }, 200);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [screen, hydrated]);
 
-  // Flush any pending unsynced edits immediately if the user backgrounds Sanchaya
+  // Background flush (push-only) & Foreground lightweight staleness probe (detects simultaneous iPad/Pixel edits without auto-pulling!)
   useEffect(() => {
     const onVisChange = () => {
-      if (document.visibilityState === 'hidden' && hasUnsyncedChangesRef.current) {
-        if (vaultRef.current.vaultConfig.provider === 'google' && getCachedGoogleAuth()?.accessToken && !syncingRef.current) {
-          runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+      if (vaultRef.current.vaultConfig.provider !== 'google') return;
+      const cached = getCachedGoogleAuth();
+      if (!cached?.accessToken) return;
+
+      if (document.visibilityState === 'hidden') {
+        if (hasUnsyncedChangesRef.current && !syncingRef.current) {
+          pushChangesToDrive({ quiet: true }).catch(() => {});
+        }
+      } else if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (sessionPulledRef.current && !syncingRef.current && now - lastStaleCheckAtRef.current > 20_000) {
+          lastStaleCheckAtRef.current = now;
+          probeDriveStaleness().catch(() => {});
         }
       }
     };
@@ -365,6 +386,117 @@ export const App: React.FC = () => {
     return token;
   };
 
+  // Read-only staleness check: compares Drive modifiedTime against this device without pulling or overwriting anything
+  const probeDriveStaleness = async () => {
+    if (syncingRef.current) return;
+    const cached = getCachedGoogleAuth();
+    if (!cached?.accessToken) return;
+    try {
+      const res = await checkDriveStaleness({
+        accessToken: cached.accessToken,
+        localVault: vaultRef.current,
+      });
+      if (res.stale && res.report) {
+        setStaleCloudAlert(res.report);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'AUTH_EXPIRED') {
+        clearCachedGoogleAuth();
+        setGoogleAuth(null);
+      }
+    }
+  };
+
+  // Push-only sync: pushes local changes to Drive WITHOUT ever pulling remote settings back into your open screen.
+  // If another device wrote to Drive with a later timestamp, halts safely and raises the staleness warning!
+  const pushChangesToDrive = async (opts: { quiet?: boolean } = {}) => {
+    if (syncingRef.current) {
+      pendingFollowUpPushRef.current = true;
+      return;
+    }
+    const cached = getCachedGoogleAuth();
+    if (!cached?.accessToken) return;
+
+    syncingRef.current = true;
+    setSyncing(true);
+    setSyncStatusText('Pushing changes to Drive…');
+    const startedEditVer = editVersionRef.current;
+
+    try {
+      const res = await pushVaultOnlyToGoogleDrive({
+        accessToken: cached.accessToken,
+        localVault: vaultRef.current,
+        onProgress: (msg) => setSyncStatusText(msg),
+      });
+
+      if (res.status === 'stale' && res.staleReport) {
+        setStaleCloudAlert(res.staleReport);
+        if (!opts.quiet) {
+          notify('Newer changes detected on Google Drive — tap Sync Newer Only to pull them safely.');
+        }
+        return;
+      }
+
+      // Pure metadata update ONLY: never touches live items, blocks, readerPrefs, or readerOverrides!
+      if (editVersionRef.current === startedEditVer) {
+        hasUnsyncedChangesRef.current = false;
+      } else {
+        pendingFollowUpPushRef.current = true;
+      }
+      setStaleCloudAlert(null);
+
+      skipNextAutoPushRef.current = true;
+      setVault((prev) => {
+        const next: VaultState = {
+          ...prev,
+          vaultConfig: {
+            ...prev.vaultConfig,
+            driveFolderId: res.folderId,
+            driveFilesFolderId: res.filesFolderId,
+            driveLibraryFileId: res.libraryFileId || prev.vaultConfig.driveLibraryFileId,
+            driveModifiedTime: res.remoteModifiedTime || prev.vaultConfig.driveModifiedTime,
+            lastSyncedAt: res.syncedAt,
+          },
+          items:
+            Object.keys(res.uploadedDriveFileIds).length > 0
+              ? prev.items.map((it) => {
+                  const upId = res.uploadedDriveFileIds[it.id];
+                  return upId && !it.driveFileId ? { ...it, driveFileId: upId } : it;
+                })
+              : prev.items,
+        };
+        vaultRef.current = next;
+        return next;
+      });
+
+      if (!opts.quiet) {
+        notify(`Saved changes to My Drive/${res.folderName}/`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Drive push failed.';
+      if (msg === 'AUTH_EXPIRED') {
+        clearCachedGoogleAuth();
+        setGoogleAuth(null);
+        if (!opts.quiet) notify('Google session expired — tap Sync to reconnect.');
+      } else if (!opts.quiet) {
+        notify(msg);
+      }
+    } finally {
+      syncingRef.current = false;
+      setSyncing(false);
+      setSyncStatusText(null);
+      if (pendingFollowUpPushRef.current) {
+        pendingFollowUpPushRef.current = false;
+        if (vaultRef.current.vaultConfig.provider === 'google' && getCachedGoogleAuth()?.accessToken) {
+          window.setTimeout(() => {
+            pushChangesToDrive({ quiet: true }).catch(() => {});
+          }, 300);
+        }
+      }
+    }
+  };
+
+  // Selective pull-merge + push: runs ONCE at session entry / fresh login, OR when user explicitly taps "Sync Newer Only" / Sync
   const runGoogleDriveSync = async (opts: {
     interactive?: boolean;
     quiet?: boolean;
@@ -374,6 +506,7 @@ export const App: React.FC = () => {
     syncingRef.current = true;
     setSyncing(true);
     setSyncStatusText('Connecting to Google Drive…');
+    const startedEditVer = editVersionRef.current;
 
     try {
       const token = await ensureGoogleToken(opts.interactive !== false);
@@ -393,14 +526,32 @@ export const App: React.FC = () => {
         onProgress: (msg) => setSyncStatusText(msg),
       });
 
-      skipNextAutoSyncRef.current = true;
-      hasUnsyncedChangesRef.current = false;
-      vaultRef.current = res.mergedVault;
-      setVault(res.mergedVault);
+      sessionPulledRef.current = true;
+      setStaleCloudAlert(null);
+
+      // If the user edited live state during the network call, re-merge against LIVE vaultRef so live edits ALWAYS win!
+      if (editVersionRef.current !== startedEditVer) {
+        const localBlobIds = await listLocalBlobIds();
+        const reMerged = mergeVaultStates(vaultRef.current, res.mergedVault, localBlobIds);
+        reMerged.vaultConfig = {
+          ...vaultRef.current.vaultConfig,
+          ...res.mergedVault.vaultConfig,
+        };
+        skipNextAutoPushRef.current = true;
+        vaultRef.current = reMerged;
+        setVault(reMerged);
+        pendingFollowUpPushRef.current = true;
+      } else {
+        skipNextAutoPushRef.current = true;
+        hasUnsyncedChangesRef.current = false;
+        vaultRef.current = res.mergedVault;
+        setVault(res.mergedVault);
+      }
 
       if (!opts.quiet) {
         const parts: string[] = [];
-        if (res.pulledNewItems > 0) parts.push(`+${res.pulledNewItems} material${res.pulledNewItems === 1 ? '' : 's'}`);
+        if (res.pulledNewItems > 0) parts.push(`+${res.pulledNewItems} new`);
+        if (res.pulledUpdatedItems > 0) parts.push(`↻${res.pulledUpdatedItems} updated`);
         if (res.pulledNewBookmarks > 0) parts.push(`+${res.pulledNewBookmarks} bookmark${res.pulledNewBookmarks === 1 ? '' : 's'}`);
         if (res.uploadedBlobs > 0) parts.push(`↑${res.uploadedBlobs} file${res.uploadedBlobs === 1 ? '' : 's'}`);
         notify(`Synced with My Drive/${res.folderName}/${parts.length > 0 ? ` (${parts.join(', ')})` : ''}`);
@@ -419,11 +570,11 @@ export const App: React.FC = () => {
       syncingRef.current = false;
       setSyncing(false);
       setSyncStatusText(null);
-      if (pendingFollowUpSyncRef.current) {
-        pendingFollowUpSyncRef.current = false;
+      if (pendingFollowUpPushRef.current) {
+        pendingFollowUpPushRef.current = false;
         if (vaultRef.current.vaultConfig.provider === 'google' && getCachedGoogleAuth()?.accessToken) {
           window.setTimeout(() => {
-            runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+            pushChangesToDrive({ quiet: true }).catch(() => {});
           }, 300);
         }
       }
@@ -1058,10 +1209,10 @@ export const App: React.FC = () => {
       return next;
     });
     if (vaultRef.current.vaultConfig.provider === 'google' && getCachedGoogleAuth()?.accessToken) {
-      notify('Formatted material saved — syncing to Google Drive…');
+      notify('Formatted material saved — pushing to Google Drive…');
       window.setTimeout(() => {
-        runGoogleDriveSync({ interactive: false, quiet: false }).catch(() => {});
-      }, 250);
+        pushChangesToDrive({ quiet: false }).catch(() => {});
+      }, 200);
     } else {
       notify('Formatted material saved');
     }
@@ -1212,7 +1363,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.9"
+          version="1.0.10"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1274,6 +1425,29 @@ export const App: React.FC = () => {
               ),
             }));
           }}
+          onApplyPrefsToAll={() => {
+            const now = new Date().toISOString();
+            const mergedDefaults: ReaderPrefs = {
+              ...vault.readerPrefs,
+              ...(activeItem.readerOverrides || {}),
+              pdfViewMode: 'original',
+            };
+            setVault((prev) => ({
+              ...prev,
+              readerPrefs: mergedDefaults,
+              readerPrefsUpdatedAt: now,
+              items: prev.items.map((it) => ({
+                ...it,
+                readerOverrides: {},
+                overridesUpdatedAt: now,
+              })),
+            }));
+          }}
+          staleAlert={staleCloudAlert}
+          onSyncNewerOnly={() => {
+            runGoogleDriveSync({ interactive: true, quiet: false }).catch(() => {});
+          }}
+          onDismissStale={() => setStaleCloudAlert(null)}
           onResetMaterialPrefs={() => {
             const now = new Date().toISOString();
             setVault((prev) => ({
@@ -1605,6 +1779,11 @@ export const App: React.FC = () => {
             : '☁ Tap to enable Google Drive cross-device sync')
         }
         onSyncNow={triggerSync}
+        staleAlert={staleCloudAlert}
+        onSyncNewerOnly={() => {
+          runGoogleDriveSync({ interactive: true, quiet: false }).catch(() => {});
+        }}
+        onDismissStale={() => setStaleCloudAlert(null)}
       />
 
       {screen === 'shelves' && (

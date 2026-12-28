@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrandMark } from './BrandMark';
 import type { CloudProvider, KoshAccessMode, ViewMode } from '../types/sanchaya';
+import type { StaleCloudReport } from '../lib/driveSync';
 
 interface TopBarProps {
   title: string;
@@ -31,6 +32,9 @@ interface TopBarProps {
   syncing: boolean;
   syncLabel?: string;
   onSyncNow: () => void;
+  staleAlert?: StaleCloudReport | null;
+  onSyncNewerOnly?: () => void;
+  onDismissStale?: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -62,6 +66,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   syncing,
   syncLabel,
   onSyncNow,
+  staleAlert,
+  onSyncNewerOnly,
+  onDismissStale,
 }) => {
   return (
     <header className="topbar-wrap">
@@ -178,6 +185,44 @@ export const TopBar: React.FC<TopBarProps> = ({
             : `${provider.toUpperCase()} SYNC`}
         </span>
       </div>
+      {staleAlert && (
+        <div className="stale-cloud-banner" role="alert">
+          <div className="stale-cloud-copy">
+            <strong>⚠ Newer updates on Google Drive</strong>
+            <span>
+              Another device updated{' '}
+              {staleAlert.newerItemCount > 0
+                ? `${staleAlert.newerItemCount} material${staleAlert.newerItemCount === 1 ? '' : 's'}${
+                    staleAlert.newerItemTitles.length > 0
+                      ? ` (${staleAlert.newerItemTitles.map((t) => `"${t.slice(0, 26)}${t.length > 26 ? '…' : ''}"`).join(', ')})`
+                      : ''
+                  }`
+                : staleAlert.newerBookmarkCount > 0
+                ? `${staleAlert.newerBookmarkCount} bookmark${staleAlert.newerBookmarkCount === 1 ? '' : 's'}`
+                : 'reader defaults'}
+              . Pull only newer items without overwriting your edits?
+            </span>
+          </div>
+          <div className="stale-cloud-actions">
+            <button
+              type="button"
+              className="stale-sync-btn"
+              disabled={syncing}
+              onClick={() => onSyncNewerOnly?.()}
+            >
+              {syncing ? 'Syncing…' : '↻ Sync Newer Only'}
+            </button>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => onDismissStale?.()}
+              aria-label="Dismiss staleness warning"
+            >
+              Later
+            </button>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

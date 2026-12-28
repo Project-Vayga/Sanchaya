@@ -22,6 +22,7 @@ import type {
 import { loadFileBlob } from '../lib/storage';
 import { koshLookupTerm, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
 import { extractYouTubeVideoId } from '../lib/importer';
+import type { StaleCloudReport } from '../lib/driveSync';
 import { PdfPageCanvas, type PdfDocHandle } from './PdfPageCanvas';
 import { SketchpadCanvas } from './SketchpadCanvas';
 import { ShrutiRecorder } from './ShrutiRecorder';
@@ -45,7 +46,11 @@ interface ReaderScreenProps {
   isLandscapeTablet: boolean;
   onUpdatePrefs: (patch: Partial<ReaderPrefs>) => void;
   onSaveAsDefaultPrefs: () => void;
+  onApplyPrefsToAll: () => void;
   onResetMaterialPrefs: () => void;
+  staleAlert?: StaleCloudReport | null;
+  onSyncNewerOnly?: () => void;
+  onDismissStale?: () => void;
   onUpdateProgress: (checkpoint: ReadingCheckpoint) => void;
   onBack: () => void;
   onToggleBookmark: () => void;
@@ -239,7 +244,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   isLandscapeTablet,
   onUpdatePrefs,
   onSaveAsDefaultPrefs,
+  onApplyPrefsToAll,
   onResetMaterialPrefs,
+  staleAlert,
+  onSyncNewerOnly,
+  onDismissStale,
   onUpdateProgress,
   onBack,
   onToggleBookmark,
@@ -1949,10 +1958,22 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 className="aa-scope-btn"
                 onClick={() => {
                   onSaveAsDefaultPrefs();
-                  notify('Saved as default for all new materials');
+                  notify('Saved as default for new & untouched materials');
                 }}
+                title="Save current settings as the default for new & untouched materials"
               >
                 Set Default
+              </button>
+              <button
+                type="button"
+                className="aa-scope-btn"
+                onClick={() => {
+                  onApplyPrefsToAll();
+                  notify('Applied settings to all articles & queued Drive push');
+                }}
+                title="Make this the App Default and clear older per-article overrides everywhere"
+              >
+                Apply All
               </button>
               {hasCustomPrefs && (
                 <button
@@ -2521,6 +2542,19 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
+      {staleAlert && (
+        <div className="reader-stale-pill" onClick={(e) => e.stopPropagation()} role="alert">
+          <span>
+            ⚠ Drive updated on another device ({staleAlert.newerItemCount > 0 ? `${staleAlert.newerItemCount} newer` : 'settings updated'})
+          </span>
+          <button type="button" className="stale-sync-btn" onClick={() => onSyncNewerOnly?.()}>
+            ↻ Sync Newer
+          </button>
+          <button type="button" className="reader-stale-close" onClick={() => onDismissStale?.()} aria-label="Dismiss">
+            ✕
+          </button>
+        </div>
+      )}
       {toast && <div className="toast-pill">{toast}</div>}
     </div>
   );

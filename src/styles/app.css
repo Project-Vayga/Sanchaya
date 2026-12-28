@@ -3069,3 +3069,84 @@
   color: #8f260c;
   font-weight: 500;
 }
+
+
+/* === Sanchaya v1.0.10: Multi-Device Cloud Staleness Warning Banner === */
+.stale-cloud-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  background: rgba(216, 155, 50, 0.16);
+  border-top: 1px solid rgba(216, 155, 50, 0.42);
+  color: #4a3408;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.stale-cloud-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.stale-cloud-copy strong {
+  font-size: 12.5px;
+  color: #7c3508;
+}
+
+.stale-cloud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.stale-sync-btn {
+  border: 1px solid var(--terracotta);
+  background: var(--terracotta);
+  color: #fff;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.stale-sync-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.reader-stale-pill {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 56;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: #2b2112;
+  color: #faf4e6;
+  border: 1px solid rgba(216, 155, 50, 0.6);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  font-size: 12px;
+}
+
+.reader-stale-close {
+  border: none;
+  background: transparent;
+  color: #d6cbb8;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 4px;
+}

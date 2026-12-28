@@ -1,7 +1,7 @@
 {
   "name": "sanchaya",
   "private": true,
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Sanchaya (VAYGA-006) \u2014 Calm Offline-First Library, Shelves, Universal Reader, Shruti Voice, Manthan Synthesis, Google Drive Sync & Android Native Shell",
   "type": "module",
   "scripts": {
