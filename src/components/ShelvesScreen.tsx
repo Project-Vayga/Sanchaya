@@ -83,6 +83,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
     return items.filter(
       (it) =>
         it.title.toLowerCase().includes(q) ||
+        it.materialType.toLowerCase().includes(q) ||
         it.tags.some((t) => t.toLowerCase().includes(q)) ||
         it.paragraphs.some((p) => p.toLowerCase().includes(q))
     );
@@ -113,12 +114,14 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
       {matchingItems.length > 0 && (
         <section className="search-hits">
-          <div className="section-kicker">MATCHING VAULT ITEMS ({matchingItems.length})</div>
+          <div className="section-kicker">MATCHING MATERIALS ({matchingItems.length})</div>
           <div className="list-stack">
             {matchingItems.map((it) => (
               <button key={it.id} className="list-row" onClick={() => onOpenItem(it.id)}>
                 <div>
-                  <div className="row-title">{it.title}</div>
+                  <div className="row-title">
+                    <span className="type-pill">{it.materialType}</span> {it.title}
+                  </div>
                   <div className="row-meta">{it.tags.join(' · ')} · {it.progress}%</div>
                 </div>
                 <span className="row-arrow">→</span>
@@ -131,12 +134,12 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
       {items.length === 0 ? (
         <section className="empty-vault-card">
           <div className="section-kicker">YOUR SANCHAYA VAULT IS CLEAN</div>
-          <h2 className="empty-vault-title">Import your first document, book, video, or review pack</h2>
-          <p className="modal-desc" style={{ maxWidth: 480, margin: '8px auto 18px' }}>
-            Pick files directly from your iPad, Pixel Fold, or local drive. PDFs, EPUBs, Word files, Markdown, HTML, local MP4 videos, and .ZIP packages normalize into one quiet study surface.
+          <h2 className="empty-vault-title">Add your first Material — PDF, EPUB, Web Article, Video, or ZIP</h2>
+          <p className="modal-desc" style={{ maxWidth: 500, margin: '8px auto 18px' }}>
+            Import files directly from local drive or clip any web article or YouTube link ad-free. PDFs preserve original visual pages with duplex book spreads, and every text material shares unified Aa controls.
           </p>
           <button className="primary-btn" onClick={onOpenImport}>
-            + Import from Local Drive
+            + Add Material
           </button>
         </section>
       ) : (
@@ -159,6 +162,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                   <article key={folder.tag} className="folder-card" onClick={() => onOpenFolder(folder.tag)}>
                     <div className="folder-cover-wrap">
                       <img src={coverUri} alt={folder.tag} className="folder-cover-img" />
+                      {lastItem && <span className="card-type-badge">{lastItem.materialType}</span>}
                       <button
                         className={`pin-badge ${folder.pinned ? 'pinned' : ''}`}
                         onClick={(e) => {
@@ -176,7 +180,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                         {lastItem ? `Resume: ${lastItem.title}` : 'Empty category'}
                       </div>
                       <div className="folder-card-meta">
-                        <span>{count} {count === 1 ? 'item' : 'items'}</span>
+                        <span>{count} {count === 1 ? 'material' : 'materials'}</span>
                         {lastItem && (
                           <button
                             className="mini-link"
@@ -204,7 +208,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                       {folder.tag}
                     </div>
                     <div className="row-meta">
-                      {count} items {lastItem ? `· Last: ${lastItem.title}` : ''}
+                      {count} materials {lastItem ? `· Last [${lastItem.materialType}]: ${lastItem.title}` : ''}
                     </div>
                   </div>
                   <span className="row-arrow">→</span>
@@ -223,10 +227,10 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
               <button className="icon-btn" onClick={onCloseTagDrawer}>✕</button>
             </div>
             <p className="modal-desc">
-              One item can belong to multiple category folders without duplicating storage. Merge overlapping tags below.
+              One material can belong to multiple category folders without duplicating storage. Merge overlapping tags below.
             </p>
             {folders.length === 0 ? (
-              <p className="modal-desc">Import a document to create your first category tags.</p>
+              <p className="modal-desc">Import a material to create your first category tags.</p>
             ) : (
               <>
                 <div className="tag-cloud">

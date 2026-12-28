@@ -18,7 +18,10 @@ interface TopBarProps {
   onCycleSort?: () => void;
   sortLabel?: string;
   onOpenImport?: () => void;
+  onOpenExport?: () => void;
   onOpenMandala?: () => void;
+  hasOpenRouterKey: boolean;
+  onOpenKeyVault: () => void;
   provider: CloudProvider;
   onOpenVault: () => void;
   syncing: boolean;
@@ -41,7 +44,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCycleSort,
   sortLabel,
   onOpenImport,
+  onOpenExport,
   onOpenMandala,
+  hasOpenRouterKey,
+  onOpenKeyVault,
   provider,
   onOpenVault,
   syncing,
@@ -70,7 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             className={`icon-btn ${searchOpen ? 'active' : ''}`}
             onClick={onToggleSearch}
-            title="Search"
+            title="Search Materials"
             aria-label="Search"
           >
             ⌕
@@ -95,13 +101,26 @@ export const TopBar: React.FC<TopBarProps> = ({
               ⇅
             </button>
           )}
+          {onOpenExport && (
+            <button className="icon-btn" onClick={onOpenExport} title="Combine & Export (PDF / EPUB / DOCX)" aria-label="Export">
+              ↗
+            </button>
+          )}
           {onOpenMandala && (
             <button className="icon-btn" onClick={onOpenMandala} title="Mandala & Manthan Studio" aria-label="Mandala">
               ✦
             </button>
           )}
+          <button
+            className={`icon-btn ${hasOpenRouterKey ? 'key-ready' : ''}`}
+            onClick={onOpenKeyVault}
+            title={hasOpenRouterKey ? 'Key Vault (OpenRouter Connected)' : 'Key Vault (Add OpenRouter Key)'}
+            aria-label="Key Vault"
+          >
+            🔑
+          </button>
           {onOpenImport && (
-            <button className="icon-btn accent-btn" onClick={onOpenImport} title="Import from Local Drive" aria-label="Import">
+            <button className="icon-btn accent-btn" onClick={onOpenImport} title="Add Material (Drive / Web / YouTube)" aria-label="Import">
               +
             </button>
           )}

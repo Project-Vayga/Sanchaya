@@ -31,7 +31,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
         <p className="modal-desc">
-          Local-first by default ({itemCount} item{itemCount === 1 ? '' : 's'} stored on device). Connect Google, Microsoft, or Apple when you want cross-device sync, or relocate your vault path anytime.
+          Local-first by default ({itemCount} material{itemCount === 1 ? '' : 's'} stored on device). Connect Google, Microsoft, or Apple when you want cross-device sync, or relocate your vault path anytime.
         </p>
 
         <div className="provider-grid">

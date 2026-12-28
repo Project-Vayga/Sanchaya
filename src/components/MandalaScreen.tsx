@@ -89,7 +89,7 @@ export const MandalaScreen: React.FC<MandalaScreenProps> = ({
             <div className="section-kicker">MANTHAN SYNTHESIS</div>
             <h2 className="empty-vault-title">No synthesis cards yet</h2>
             <p className="modal-desc">
-              As you highlight and graft notes from your imported materials, staged Accept / Hold / Reject synthesis cards will appear here.
+              As you highlight and graft notes from your materials, staged Accept / Hold / Reject synthesis cards will appear here.
             </p>
           </div>
         ) : (

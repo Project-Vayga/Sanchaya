@@ -58,8 +58,34 @@ export function generateProceduralCoverDataUri(title: string, seed: number, tag:
     <text x="22" y="34" font-family="monospace" font-size="8.5" letter-spacing="1.4" fill="${pal.ink}" fill-opacity="0.65">${cleanTag}</text>
     <text x="22" y="214" font-family="Georgia, serif" font-size="13.5" fill="${pal.ink}">${t1}</text>
     <text x="22" y="233" font-family="Georgia, serif" font-size="13.5" fill="${pal.ink}">${t2}</text>
-    <text x="22" y="256" font-family="monospace" font-size="7.5" fill="${pal.accent}">✦ AI EDITORIAL PLATE</text>
+    <text x="22" y="256" font-family="monospace" font-size="7.5" fill="${pal.accent}">✦ EDITORIAL PLATE</text>
   </svg>`;
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+export async function compressImageDataUrl(srcUrl: string, maxWidth = 420): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxWidth / Math.max(img.width, 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(srcUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch {
+        resolve(srcUrl);
+      }
+    };
+    img.onerror = () => resolve(srcUrl);
+    img.src = srcUrl;
+  });
 }

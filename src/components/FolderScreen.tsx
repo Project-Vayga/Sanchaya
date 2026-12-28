@@ -7,12 +7,16 @@ interface FolderScreenProps {
   items: SanchayaItem[];
   viewMode: ViewMode;
   searchQuery: string;
+  hasOpenRouterKey: boolean;
+  busyItemId: string | null;
   onOpenItem: (itemId: string) => void;
   onOpenImport: () => void;
+  onExportItem: (itemId: string) => void;
   onDownloadItem: (itemId: string) => void;
   onOffloadItem: (itemId: string) => void;
   onDeleteItem: (itemId: string) => void;
-  onRegenerateCover: (itemId: string) => void;
+  onRegenerateCover: (itemId: string, useAI: boolean) => void;
+  onAutoTagItem: (itemId: string) => void;
 }
 
 export const FolderScreen: React.FC<FolderScreenProps> = ({
@@ -20,12 +24,16 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
   items,
   viewMode,
   searchQuery,
+  hasOpenRouterKey,
+  busyItemId,
   onOpenItem,
   onOpenImport,
+  onExportItem,
   onDownloadItem,
   onOffloadItem,
   onDeleteItem,
   onRegenerateCover,
+  onAutoTagItem,
 }) => {
   const [activeSubTag, setActiveSubTag] = useState<string>('all');
   const [menuItemId, setMenuItemId] = useState<string | null>(null);
@@ -43,6 +51,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
       if (!q) return true;
       return (
         it.title.toLowerCase().includes(q) ||
+        it.materialType.toLowerCase().includes(q) ||
         it.author.toLowerCase().includes(q) ||
         it.paragraphs.some((p) => p.toLowerCase().includes(q))
       );
@@ -83,13 +92,13 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
           <div className="section-kicker">{folderTag.toUpperCase()}</div>
           <h2 className="empty-vault-title">No materials in this folder yet</h2>
           <button className="primary-btn" onClick={onOpenImport}>
-            + Import File into {folderTag}
+            + Add Material to {folderTag}
           </button>
         </section>
       ) : (
         <>
           <div className="section-head">
-            <span className="section-kicker">{filtered.length} MATERIALS · UNIFIED VIEW</span>
+            <span className="section-kicker">{filtered.length} MATERIALS</span>
             <span className="section-kicker">DOTTED CLOUD = IN CLOUD ONLY</span>
           </div>
 
@@ -99,11 +108,13 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                 const cover =
                   it.coverDataUrl ||
                   generateProceduralCoverDataUri(it.title, it.coverSeed, it.tags[0] || folderTag);
+                const isBusy = busyItemId === it.id;
                 return (
                   <article key={it.id} className="item-cover-card" onClick={() => handleOpenOrFetch(it)}>
                     <div className="cover-art-box">
                       <img src={cover} alt={it.title} className="cover-art-img" />
-                      {it.storage === 'cloud-only' ? (
+                      <span className="card-type-badge">{it.materialType}</span>
+                      {it.storage === 'cloud-only' && (
                         <button
                           className="cloud-dotted-badge"
                           title="In Cloud — tap to bring onto device"
@@ -114,19 +125,18 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                         >
                           ☁ Sync
                         </button>
-                      ) : (
-                        <span className="local-badge">On Device</span>
                       )}
-                      {!it.coverDataUrl && (
+                      {isBusy && <div className="busy-overlay">Working…</div>}
+                      {!it.coverDataUrl && !isBusy && (
                         <button
                           className="regen-btn"
-                          title="Regenerate AI editorial cover"
+                          title={hasOpenRouterKey ? 'Generate AI Cover via OpenRouter' : 'Regenerate Sutra Cover'}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onRegenerateCover(it.id);
+                            onRegenerateCover(it.id, hasOpenRouterKey);
                           }}
                         >
-                          ↻
+                          {hasOpenRouterKey ? '✦' : '↻'}
                         </button>
                       )}
                     </div>
@@ -149,6 +159,17 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
 
                     {menuItemId === it.id && (
                       <div className="context-menu" onClick={(e) => e.stopPropagation()}>
+                        <button onClick={() => { onExportItem(it.id); setMenuItemId(null); }}>
+                          ↗ Export / Combine
+                        </button>
+                        {hasOpenRouterKey && (
+                          <button onClick={() => { onAutoTagItem(it.id); setMenuItemId(null); }}>
+                            ✦ AI Auto-Tag
+                          </button>
+                        )}
+                        <button onClick={() => { onRegenerateCover(it.id, hasOpenRouterKey); setMenuItemId(null); }}>
+                          {hasOpenRouterKey ? '✦ Generate AI Cover' : '↻ Regenerate Cover'}
+                        </button>
                         {it.storage === 'cloud-only' ? (
                           <button onClick={() => { onDownloadItem(it.id); setMenuItemId(null); }}>
                             ↓ Download to Device
@@ -158,9 +179,6 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                             ☁ Remove from Device (Keep Cloud)
                           </button>
                         )}
-                        <button onClick={() => { onRegenerateCover(it.id); setMenuItemId(null); }}>
-                          ↻ Regenerate Cover
-                        </button>
                         <button className="danger" onClick={() => { onDeleteItem(it.id); setMenuItemId(null); }}>
                           ✕ Delete from Cloud &amp; Device
                         </button>
@@ -176,6 +194,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                 <div key={it.id} className="list-row" onClick={() => handleOpenOrFetch(it)}>
                   <div>
                     <div className="row-title">
+                      <span className="type-pill">{it.materialType}</span>{' '}
                       {it.bookmarked ? '🔖 ' : ''}
                       {it.title}
                     </div>
@@ -208,6 +227,16 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                     <button
                       className="text-btn"
                       style={{ marginLeft: 10 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onExportItem(it.id);
+                      }}
+                    >
+                      Export
+                    </button>
+                    <button
+                      className="text-btn"
+                      style={{ marginLeft: 8 }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onDeleteItem(it.id);

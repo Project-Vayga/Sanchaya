@@ -1,42 +1,54 @@
-import React, { useRef, useState } from 'react';
-import type { SanchayaItem } from '../types/sanchaya';
-import { importLocalFile, type ParsedImportResult } from '../lib/importer';
+import React, { useEffect, useRef, useState } from 'react';
+import type { KeyVaultConfig, SanchayaItem } from '../types/sanchaya';
+import {
+  clipWebOrYouTubeUrl,
+  importLocalFile,
+  markdownToBlocks,
+  type ParsedImportResult,
+} from '../lib/importer';
 
 interface ImportModalProps {
   existingTags: string[];
   defaultTag?: string;
   activeShelfId: string;
+  keyVault: KeyVaultConfig;
+  prefillShare?: { url?: string; title?: string; text?: string } | null;
   onClose: () => void;
-  onImportedFiles: (results: ParsedImportResult[]) => void;
-  onImportedManual: (payload: {
-    title: string;
-    kind: SanchayaItem['kind'];
-    tags: string[];
-    body: string;
-    videoUrl?: string;
-  }) => void;
+  onImportedFiles: (results: ParsedImportResult[], runAutoTag: boolean) => void;
 }
 
 export const ImportModal: React.FC<ImportModalProps> = ({
   existingTags,
   defaultTag,
   activeShelfId,
+  keyVault,
+  prefillShare,
   onClose,
   onImportedFiles,
-  onImportedManual,
 }) => {
-  const [mode, setMode] = useState<'file' | 'manual'>('file');
-  const [tagInput, setTagInput] = useState(defaultTag || existingTags[0] || 'Reading Room');
+  const [mode, setMode] = useState<'file' | 'url' | 'manual'>(prefillShare?.url ? 'url' : prefillShare?.text ? 'manual' : 'file');
+  const [tagInput, setTagInput] = useState(defaultTag || existingTags[0] || '');
+  const [useAiTags, setUseAiTags] = useState(Boolean(keyVault.openRouterApiKey && keyVault.autoTagOnImport));
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
-  const [manualTitle, setManualTitle] = useState('');
-  const [manualKind, setManualKind] = useState<SanchayaItem['kind']>('document');
-  const [manualVideoUrl, setManualVideoUrl] = useState('');
-  const [manualBody, setManualBody] = useState('');
+  const [urlInput, setUrlInput] = useState(prefillShare?.url || '');
+  const [manualTitle, setManualTitle] = useState(prefillShare?.title || '');
+  const [manualBody, setManualBody] = useState(prefillShare?.text || '');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (prefillShare?.url) {
+      setMode('url');
+      setUrlInput(prefillShare.url);
+    } else if (prefillShare?.text) {
+      setMode('manual');
+      setManualTitle(prefillShare.title || 'Shared Note');
+      setManualBody(prefillShare.text);
+    }
+  }, [prefillShare]);
 
   const parseTagList = () =>
     tagInput
@@ -49,7 +61,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     if (files.length === 0) return;
 
     setBusy(true);
-    setStatusMsg(`Importing ${files.length} file${files.length === 1 ? '' : 's'}…`);
+    setStatusMsg(`Importing ${files.length} material${files.length === 1 ? '' : 's'}…`);
 
     const results: ParsedImportResult[] = [];
     const errors: string[] = [];
@@ -72,15 +84,35 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setBusy(false);
 
     if (results.length > 0) {
-      onImportedFiles(results);
+      onImportedFiles(results, useAiTags && tags.length === 0);
       if (errors.length === 0) {
         onClose();
         return;
       }
     }
-
     if (errors.length > 0) {
       setStatusMsg(`Could not import: ${errors.join('; ')}`);
+    }
+  };
+
+  const handleClipUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!urlInput.trim()) return;
+    setBusy(true);
+    setStatusMsg('Clipping ad-free content…');
+    try {
+      const tags = parseTagList();
+      const parsed = await clipWebOrYouTubeUrl(urlInput.trim(), {
+        tags: tags.length > 0 ? tags : ['Web Clips'],
+        shelfId: activeShelfId,
+        jinaApiKey: keyVault.jinaApiKey,
+      });
+      setBusy(false);
+      onImportedFiles([parsed], useAiTags && tags.length === 0);
+      onClose();
+    } catch (err) {
+      setBusy(false);
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to clip URL.');
     }
   };
 
@@ -88,13 +120,32 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     e.preventDefault();
     if (!manualTitle.trim()) return;
     const tags = parseTagList();
-    onImportedManual({
+    const { blocks, leadImage } = markdownToBlocks(manualBody.trim() || 'Saved into Sanchaya.');
+    const now = new Date().toISOString();
+    const item: SanchayaItem = {
+      id: `mat-${Date.now()}`,
       title: manualTitle.trim(),
-      kind: manualKind,
+      author: 'Pasted Note / Clip',
+      kind: 'document',
+      materialType: 'MD',
       tags: tags.length > 0 ? tags : ['Reading Room'],
-      body: manualBody.trim() || 'Saved into your local Sanchaya vault.',
-      videoUrl: manualKind === 'video' ? manualVideoUrl.trim() || undefined : undefined,
-    });
+      shelfId: activeShelfId === 'all' ? 'study' : activeShelfId,
+      storage: 'local',
+      sizeLabel: '0.1 MB',
+      progress: 0,
+      lastPage: 1,
+      bookmarked: false,
+      lastOpenedAt: now,
+      language: 'en',
+      coverSeed: Math.floor(Math.random() * 900) + 100,
+      coverDataUrl: leadImage,
+      coverSource: leadImage ? 'native' : 'procedural',
+      paragraphs: blocks.filter((b) => b.text).map((b) => b.text!),
+      blocks,
+      highlights: [],
+      sketches: [],
+    };
+    onImportedFiles([{ item }], useAiTags && tags.length === 0);
     onClose();
   };
 
@@ -102,31 +153,34 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
       <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>Import to Sanchaya</h2>
+          <h2>Add Material to Sanchaya</h2>
           <button className="icon-btn" onClick={onClose} disabled={busy}>✕</button>
         </div>
 
         <div className="shelf-pills" style={{ paddingBottom: 10 }}>
           <button className={`pill ${mode === 'file' ? 'active' : ''}`} onClick={() => setMode('file')}>
-            📁 From Local Drive
+            📁 Local Drive
+          </button>
+          <button className={`pill ${mode === 'url' ? 'active' : ''}`} onClick={() => setMode('url')}>
+            🌐 Web / YouTube URL
           </button>
           <button className={`pill ${mode === 'manual' ? 'active' : ''}`} onClick={() => setMode('manual')}>
-            ✎ Paste Text / Video Link
+            ✎ Paste Text
           </button>
         </div>
 
-        <label className="form-stack" style={{ marginBottom: 12 }}>
-          <span>Category Folder Tag(s) — comma-separated</span>
+        <label className="form-stack" style={{ marginBottom: 10 }}>
+          <span>Category Folder Tag(s) {keyVault.openRouterApiKey ? '(leave blank for AI auto-tag)' : ''}</span>
           <input
             value={tagInput}
             onChange={(e) => setTagInput(e.target.value)}
-            placeholder="e.g., AI Models, Research"
+            placeholder={keyVault.openRouterApiKey ? 'Auto-tag via OpenRouter or type tags…' : 'e.g., AI Models, Research'}
             disabled={busy}
           />
         </label>
 
         {existingTags.length > 0 && (
-          <div className="tag-cloud" style={{ marginTop: 0, marginBottom: 12 }}>
+          <div className="tag-cloud" style={{ marginTop: 0, marginBottom: 10 }}>
             {existingTags.map((t) => (
               <button
                 key={t}
@@ -143,7 +197,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           </div>
         )}
 
-        {mode === 'file' ? (
+        {keyVault.openRouterApiKey && (
+          <label className="checkbox-row" style={{ marginBottom: 12 }}>
+            <input type="checkbox" checked={useAiTags} onChange={(e) => setUseAiTags(e.target.checked)} />
+            <span>✦ Auto-tag with OpenRouter when tag box is empty</span>
+          </label>
+        )}
+
+        {mode === 'file' && (
           <div>
             <input
               ref={fileInputRef}
@@ -175,10 +236,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             >
               <div className="dropzone-icon">↑</div>
               <div className="dropzone-title">
-                {busy ? statusMsg || 'Importing…' : 'Choose Files from Device / Drive'}
+                {busy ? statusMsg || 'Importing…' : 'Choose Materials from Device / Drive'}
               </div>
               <div className="dropzone-sub">
-                Supports PDF, EPUB, DOCX, TXT, Markdown, HTML, MP4 videos, Images &amp; .ZIP packages
+                PDF (original fidelity), EPUB, DOCX, MD, HTML, MP4 videos, Images &amp; .ZIP packages
               </div>
               {!busy && (
                 <button
@@ -194,10 +255,32 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 </button>
               )}
             </div>
-
-            {statusMsg && !busy && <p className="modal-desc" style={{ color: '#b91c1c' }}>{statusMsg}</p>}
           </div>
-        ) : (
+        )}
+
+        {mode === 'url' && (
+          <form onSubmit={handleClipUrl} className="form-stack">
+            <label>
+              <span>Web Article or YouTube URL</span>
+              <input
+                type="url"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="https://... or https://youtu.be/..."
+                required
+                disabled={busy}
+              />
+            </label>
+            <p className="modal-desc" style={{ margin: 0 }}>
+              Web articles are stripped of ads and navigation into clean Sanchaya reading format automatically. YouTube links save as video materials with thumbnail &amp; offline study notes.
+            </p>
+            <button type="submit" className="primary-btn" disabled={busy}>
+              {busy ? statusMsg || 'Clipping…' : 'Clip & Save Material'}
+            </button>
+          </form>
+        )}
+
+        {mode === 'manual' && (
           <form onSubmit={handleManualSubmit} className="form-stack">
             <label>
               <span>Title</span>
@@ -209,33 +292,20 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               />
             </label>
             <label>
-              <span>Media Type</span>
-              <select value={manualKind} onChange={(e) => setManualKind(e.target.value as SanchayaItem['kind'])}>
-                <option value="document">Document / Article / Note</option>
-                <option value="video">Linked Video (YouTube URL)</option>
-              </select>
-            </label>
-            {manualKind === 'video' && (
-              <label>
-                <span>YouTube URL</span>
-                <input
-                  value={manualVideoUrl}
-                  onChange={(e) => setManualVideoUrl(e.target.value)}
-                  placeholder="https://www.youtube.com/watch?v=..."
-                />
-              </label>
-            )}
-            <label>
-              <span>Text / Transcript / Notes</span>
+              <span>Text / Markdown Content</span>
               <textarea
-                rows={5}
+                rows={6}
                 value={manualBody}
                 onChange={(e) => setManualBody(e.target.value)}
-                placeholder="Paste article text or study notes…"
+                placeholder="Paste clean text or Markdown…"
               />
             </label>
-            <button type="submit" className="primary-btn">Save to Local Vault</button>
+            <button type="submit" className="primary-btn">Save Material</button>
           </form>
+        )}
+
+        {statusMsg && !busy && (
+          <p className="modal-desc" style={{ color: '#b91c1c', marginTop: 10 }}>{statusMsg}</p>
         )}
       </div>
     </div>

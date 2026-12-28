@@ -1,4 +1,18 @@
 export type MediaKind = 'document' | 'video' | 'package' | 'creation' | 'image';
+
+export type MaterialType =
+  | 'PDF'
+  | 'EPUB'
+  | 'DOCX'
+  | 'WEB'
+  | 'YT'
+  | 'VIDEO'
+  | 'IMAGE'
+  | 'ZIP'
+  | 'MD'
+  | 'TXT'
+  | 'CREATION';
+
 export type StorageState = 'local' | 'cloud-only';
 export type CloudProvider = 'local' | 'google' | 'microsoft' | 'apple';
 export type ViewMode = 'grid' | 'list';
@@ -6,12 +20,22 @@ export type SortMode = 'recent' | 'frequent' | 'alpha' | 'pinned';
 export type PaperTheme = 'white' | 'ivory' | 'sepia' | 'dark';
 export type FontFamilyKey = 'EB Garamond' | 'Literata' | 'Merriweather' | 'Inter';
 export type PageLayoutMode = 'auto' | '1-page' | '2-page';
+export type ReadingFlowMode = 'paginated' | 'scroll';
+export type PdfViewMode = 'original' | 'reflow';
 export type HighlightColor = 'amber' | 'sage' | 'indigo' | 'terracotta';
 export type GateStatus = 'pending' | 'accepted' | 'held' | 'rejected';
+
+export interface ContentBlock {
+  type: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li' | 'img' | 'hr';
+  text?: string;
+  src?: string;
+  alt?: string;
+}
 
 export interface HighlightItem {
   id: string;
   paragraphIndex: number;
+  pageNumber?: number;
   quote: string;
   color: HighlightColor;
   note?: string;
@@ -20,6 +44,7 @@ export interface HighlightItem {
 
 export interface SketchStroke {
   id: string;
+  pageNumber?: number;
   color: string;
   width: number;
   points: Array<{ x: number; y: number }>;
@@ -37,20 +62,26 @@ export interface SanchayaItem {
   title: string;
   author: string;
   kind: MediaKind;
+  materialType: MaterialType;
   tags: string[];
   shelfId: string;
   storage: StorageState;
   sizeLabel: string;
   progress: number;
+  lastPage?: number;
+  totalPages?: number;
   bookmarked: boolean;
   lastOpenedAt: string;
   language: string;
   coverSeed: number;
   coverDataUrl?: string;
+  coverSource?: 'native' | 'ai' | 'procedural';
   sourceFileName?: string;
+  sourceUrl?: string;
   mimeType?: string;
   hasLocalBlob?: boolean;
   paragraphs: string[];
+  blocks?: ContentBlock[];
   highlights: HighlightItem[];
   sketches: SketchStroke[];
   videoUrl?: string;
@@ -76,6 +107,8 @@ export interface ReaderPrefs {
   marginScale: number;
   justify: boolean;
   layout: PageLayoutMode;
+  readingFlow: ReadingFlowMode;
+  pdfViewMode: PdfViewMode;
   theme: PaperTheme;
   brightness: number;
   voiceLang: 'source' | 'en' | 'hi';
@@ -104,6 +137,15 @@ export interface VaultConfig {
   vaultPath: string;
   lastSyncedAt: string | null;
   autoSyncMinutes: number;
+}
+
+export interface KeyVaultConfig {
+  openRouterApiKey: string;
+  textModel: string;
+  imageModel: string;
+  jinaApiKey: string;
+  autoTagOnImport: boolean;
+  autoCoverWhenMissing: boolean;
 }
 
 export interface VaultState {

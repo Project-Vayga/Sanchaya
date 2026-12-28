@@ -5,6 +5,7 @@ on:
     branches: ['main']
     paths-ignore:
       - 'sanchaya-starter.zip'
+      - 'sanchaya-v*.zip'
       - 'docs/**'
       - 'brand/**'
   workflow_dispatch:

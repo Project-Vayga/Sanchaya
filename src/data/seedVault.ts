@@ -1,7 +1,7 @@
-import type { VaultState } from '../types/sanchaya';
+import type { KeyVaultConfig, VaultState } from '../types/sanchaya';
 
 export const EMPTY_VAULT: VaultState = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   shelves: [
     { id: 'all', name: 'All Folders' },
     { id: 'study', name: 'Active Study' },
@@ -10,11 +10,13 @@ export const EMPTY_VAULT: VaultState = {
   items: [],
   readerPrefs: {
     fontFamily: 'EB Garamond',
-    fontSizePct: 120,
-    lineHeight: 1.72,
+    fontSizePct: 115,
+    lineHeight: 1.7,
     marginScale: 1,
     justify: true,
     layout: 'auto',
+    readingFlow: 'paginated',
+    pdfViewMode: 'original',
     theme: 'sepia',
     brightness: 100,
     voiceLang: 'source',
@@ -28,6 +30,15 @@ export const EMPTY_VAULT: VaultState = {
     lastSyncedAt: null,
     autoSyncMinutes: 15,
   },
+};
+
+export const DEFAULT_KEY_VAULT: KeyVaultConfig = {
+  openRouterApiKey: '',
+  textModel: 'google/gemini-2.5-flash',
+  imageModel: 'google/gemini-2.5-flash-image-preview',
+  jinaApiKey: '',
+  autoTagOnImport: true,
+  autoCoverWhenMissing: false,
 };
 
 export const LEGACY_DUMMY_ITEM_IDS = new Set([

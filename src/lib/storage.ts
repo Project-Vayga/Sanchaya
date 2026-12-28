@@ -1,4 +1,4 @@
-import type { VaultState } from '../types/sanchaya';
+import type { MaterialType, SanchayaItem, VaultState } from '../types/sanchaya';
 import {
   EMPTY_VAULT,
   LEGACY_DUMMY_CARD_IDS,
@@ -11,6 +11,23 @@ const DB_VERSION = 2;
 const STATE_STORE = 'state';
 const BLOB_STORE = 'blobs';
 const KEY = 'root';
+
+function inferMaterialType(item: Partial<SanchayaItem>): MaterialType {
+  if (item.materialType) return item.materialType;
+  const fn = (item.sourceFileName || '').toLowerCase();
+  if (fn.endsWith('.pdf')) return 'PDF';
+  if (fn.endsWith('.epub')) return 'EPUB';
+  if (fn.endsWith('.docx')) return 'DOCX';
+  if (fn.endsWith('.md') || fn.endsWith('.markdown')) return 'MD';
+  if (fn.endsWith('.html') || fn.endsWith('.htm')) return 'WEB';
+  if (fn.endsWith('.zip') || item.kind === 'package') return 'ZIP';
+  if (item.kind === 'image') return 'IMAGE';
+  if (item.kind === 'creation') return 'CREATION';
+  if (item.kind === 'video') return item.videoUrl ? 'YT' : 'VIDEO';
+  if (item.sourceUrl) return 'WEB';
+  if ((item.author || '').toLowerCase().includes('pdf')) return 'PDF';
+  return 'TXT';
+}
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -31,9 +48,19 @@ function openDb(): Promise<IDBDatabase> {
 
 function migrateVault(raw: VaultState | undefined): VaultState {
   if (!raw) return EMPTY_VAULT;
-  if ((raw.schemaVersion || 1) >= 2) return raw;
 
-  const cleanedItems = (raw.items || []).filter((it) => !LEGACY_DUMMY_ITEM_IDS.has(it.id));
+  const cleanedItems = (raw.items || [])
+    .filter((it) => !LEGACY_DUMMY_ITEM_IDS.has(it.id))
+    .map((it) => ({
+      ...it,
+      materialType: inferMaterialType(it),
+      coverSource: it.coverSource || (it.coverDataUrl ? 'native' : 'procedural'),
+      blocks:
+        it.blocks && it.blocks.length > 0
+          ? it.blocks
+          : (it.paragraphs || []).map((text) => ({ type: 'p' as const, text })),
+    }));
+
   const usedTags = new Set<string>();
   const usedShelves = new Set<string>();
   cleanedItems.forEach((it) => {
@@ -51,7 +78,11 @@ function migrateVault(raw: VaultState | undefined): VaultState {
   return {
     ...EMPTY_VAULT,
     ...raw,
-    schemaVersion: 2,
+    schemaVersion: 3,
+    readerPrefs: {
+      ...EMPTY_VAULT.readerPrefs,
+      ...(raw.readerPrefs || {}),
+    },
     shelves: cleanedShelves.length > 0 ? cleanedShelves : EMPTY_VAULT.shelves,
     folders: cleanedFolders,
     items: cleanedItems,
@@ -73,7 +104,7 @@ export async function loadVault(): Promise<VaultState> {
       req.onerror = () => resolve(undefined);
     });
     const migrated = migrateVault(raw);
-    if (!raw || (raw.schemaVersion || 1) < 2) {
+    if (!raw || (raw.schemaVersion || 1) < 3) {
       await saveVault(migrated);
     }
     return migrated;
@@ -87,12 +118,12 @@ export async function saveVault(state: VaultState): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STATE_STORE, 'readwrite');
-      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 2 }, KEY);
+      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 3 }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // Ignore if private browsing blocks storage
+    // Ignore private browsing errors
   }
 }
 
@@ -106,7 +137,7 @@ export async function saveFileBlob(itemId: string, blob: Blob): Promise<void> {
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // Ignore quota errors cleanly
+    // Ignore quota errors
   }
 }
 
