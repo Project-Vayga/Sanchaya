@@ -1,6 +1,7 @@
 import type { KoshPrefs, KoshProcessId, KoshRuntimeSession } from '../types/sanchaya';
 import { DEFAULT_GOOGLE_CLIENT_ID, DEFAULT_KOSH_PREFS } from '../data/seedVault';
 import { canonicalProviderId } from './koshCatalog';
+import { isNativeAndroid, requestAndroidBrowserGoogleToken } from './nativeBridge';
 
 export const DESIGNATED_VAULT_FOLDER = 'YantraVault';
 const KOSH_PREFS_KEY = 'sanchaya_kosh_prefs_v2';
@@ -505,7 +506,25 @@ export async function fetchGoogleUserEmail(accessToken: string): Promise<string>
   }
 }
 
-export function requestGoogleDriveToken(clientId: string, prompt: '' | 'consent' | 'select_account' = ''): Promise<string> {
+export async function requestGoogleDriveToken(clientId: string, prompt: '' | 'consent' | 'select_account' = ''): Promise<string> {
+  const effectiveClientId = clientId.trim() || DEFAULT_GOOGLE_CLIENT_ID;
+
+  // On native Android APK, use the system Chrome OAuth bridge (avoids WebView origin_mismatch & disallowed_useragent!)
+  if (isNativeAndroid()) {
+    const { accessToken, expiresInSec } = await requestAndroidBrowserGoogleToken(
+      effectiveClientId,
+      GOOGLE_DRIVE_SCOPES,
+      prompt
+    );
+    const email = await fetchGoogleUserEmail(accessToken);
+    setCachedGoogleAuth({
+      accessToken,
+      expiresAt: Date.now() + expiresInSec * 1000,
+      email,
+    });
+    return accessToken;
+  }
+
   return new Promise((resolve, reject) => {
     const oauth2 = window.google?.accounts?.oauth2;
     if (!oauth2) {
@@ -513,7 +532,7 @@ export function requestGoogleDriveToken(clientId: string, prompt: '' | 'consent'
       return;
     }
     const client = oauth2.initTokenClient({
-      client_id: clientId.trim() || DEFAULT_GOOGLE_CLIENT_ID,
+      client_id: effectiveClientId,
       scope: GOOGLE_DRIVE_SCOPES,
       callback: async (resp) => {
         if (resp.error || !resp.access_token) {

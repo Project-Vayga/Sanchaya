@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Sanchaya — Connect Google Drive</title>
+    <style>
+      :root {
+        --bg: #faf8f3;
+        --ink: #1c1e21;
+        --muted: #5a5d62;
+        --accent: #d8522b;
+        --ok: #2f855a;
+        --border: rgba(28, 30, 33, 0.14);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 440px;
+        background: #fff;
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 26px 22px;
+        box-shadow: 0 12px 32px rgba(28, 30, 33, 0.08);
+        text-align: center;
+      }
+      .kicker {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        letter-spacing: 0.12em;
+        color: var(--accent);
+        text-transform: uppercase;
+        margin-bottom: 8px;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-family: Georgia, serif;
+        font-size: 24px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 18px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      .btn {
+        display: inline-block;
+        width: 100%;
+        border: none;
+        border-radius: 999px;
+        padding: 13px 18px;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        color: #fff;
+        background: var(--accent);
+      }
+      .btn.ok { background: var(--ok); }
+      .btn:disabled { opacity: 0.55; cursor: default; }
+      .status {
+        margin-top: 14px;
+        font-size: 13px;
+        color: var(--muted);
+        min-height: 20px;
+      }
+      .status.err { color: #b91c1c; }
+      .status.ok { color: var(--ok); font-weight: 500; }
+    </style>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+  </head>
+  <body>
+    <main class="card">
+      <div class="kicker">SANCHAYA ANDROID · SECURE BRIDGE</div>
+      <h1>Connect Google Drive</h1>
+      <p>
+        Sign in with Google in your trusted browser, then return automatically to the Sanchaya app with your encrypted Drive token.
+      </p>
+      <button id="signInBtn" class="btn" type="button">Continue with Google</button>
+      <a id="returnLink" class="btn ok" style="display: none; margin-top: 10px;" href="#">Return to Sanchaya App ↗</a>
+      <div id="status" class="status">Ready to connect.</div>
+    </main>
+
+    <script>
+      (function () {
+        const params = new URLSearchParams(window.location.search);
+        const clientId = (params.get('client_id') || '').trim();
+        const scope = (params.get('scope') || 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email').trim();
+        const promptMode = (params.get('prompt') || '').trim();
+
+        const signInBtn = document.getElementById('signInBtn');
+        const returnLink = document.getElementById('returnLink');
+        const statusEl = document.getElementById('status');
+
+        function setStatus(msg, cls) {
+          statusEl.textContent = msg;
+          statusEl.className = 'status' + (cls ? ' ' + cls : '');
+        }
+
+        function handOffToApp(hashQuery) {
+          const deepLink = 'sanchaya://oauth#' + hashQuery;
+          returnLink.href = deepLink;
+          returnLink.style.display = 'inline-block';
+          signInBtn.style.display = 'none';
+          setStatus('Signed in! Returning to Sanchaya…', 'ok');
+          window.location.href = deepLink;
+        }
+
+        signInBtn.addEventListener('click', function () {
+          if (!clientId) {
+            setStatus('Missing Google Client ID in bridge URL.', 'err');
+            return;
+          }
+          const oauth2 = window.google && window.google.accounts && window.google.accounts.oauth2;
+          if (!oauth2) {
+            setStatus('Google Sign-In script is still loading. Tap again in 2 seconds.', 'err');
+            return;
+          }
+          signInBtn.disabled = true;
+          setStatus('Opening Google account chooser…');
+
+          try {
+            const client = oauth2.initTokenClient({
+              client_id: clientId,
+              scope: scope,
+              callback: function (resp) {
+                signInBtn.disabled = false;
+                if (resp && resp.access_token) {
+                  const qp = new URLSearchParams();
+                  qp.set('access_token', resp.access_token);
+                  qp.set('expires_in', String(resp.expires_in || 3500));
+                  handOffToApp(qp.toString());
+                } else {
+                  const errMsg = (resp && resp.error) ? resp.error : 'Sign-in cancelled.';
+                  setStatus('Google sign-in error: ' + errMsg, 'err');
+                }
+              },
+              error_callback: function (err) {
+                signInBtn.disabled = false;
+                setStatus('Popup blocked or closed (' + (err && err.type ? err.type : 'cancelled') + '). Tap Continue again.', 'err');
+              }
+            });
+            client.requestAccessToken({ prompt: promptMode });
+          } catch (e) {
+            signInBtn.disabled = false;
+            setStatus('Could not start Google Sign-In: ' + (e && e.message ? e.message : String(e)), 'err');
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -6,9 +6,19 @@ export interface IncomingAndroidShare {
   text?: string;
 }
 
+export interface AndroidOAuthResult {
+  accessToken?: string;
+  expiresIn?: string;
+  error?: string;
+}
+
 declare global {
   interface Window {
     __SANCHAYA_PENDING_SHARE__?: { text?: string; title?: string; url?: string };
+    __SANCHAYA_PENDING_OAUTH__?: AndroidOAuthResult;
+    SanchayaAndroid?: {
+      openExternalUrl: (url: string) => void;
+    };
   }
 }
 
@@ -137,4 +147,82 @@ export function subscribeAndroidShare(onShare: (payload: IncomingAndroidShare) =
 
   window.addEventListener('sanchaya-android-share', handler);
   return () => window.removeEventListener('sanchaya-android-share', handler);
+}
+
+
+export const ANDROID_OAUTH_BRIDGE_BASE = 'https://project-vayga.github.io/Sanchaya/oauth-bridge.html';
+
+export function openExternalBrowserUrl(url: string): boolean {
+  if (typeof window !== 'undefined' && window.SanchayaAndroid?.openExternalUrl) {
+    window.SanchayaAndroid.openExternalUrl(url);
+    return true;
+  }
+  if (typeof window !== 'undefined') {
+    window.open(url, '_blank', 'noopener');
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Launches Sanchaya's trusted-browser OAuth bridge on GitHub Pages in Chrome, then resolves
+ * automatically when Chrome hands the Google Drive token back via `sanchaya://oauth#...`.
+ */
+export function requestAndroidBrowserGoogleToken(
+  clientId: string,
+  scope: string,
+  prompt = ''
+): Promise<{ accessToken: string; expiresInSec: number }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener('sanchaya-android-oauth', onOAuth);
+      window.clearTimeout(timer);
+    };
+
+    const finish = (detail: AndroidOAuthResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (detail.accessToken) {
+        resolve({
+          accessToken: detail.accessToken,
+          expiresInSec: Number(detail.expiresIn || 3500) || 3500,
+        });
+      } else {
+        reject(new Error(detail.error || 'Google sign-in was cancelled.'));
+      }
+    };
+
+    const onOAuth = (ev: Event) => {
+      const detail = (ev as CustomEvent<AndroidOAuthResult>).detail;
+      if (detail) finish(detail);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(new Error('Google sign-in timed out. Complete sign-in in Chrome and tap "Return to Sanchaya App".'));
+      }
+    }, 180_000);
+
+    window.addEventListener('sanchaya-android-oauth', onOAuth);
+
+    // Clear any stale token left from an earlier flow before launching Chrome
+    window.__SANCHAYA_PENDING_OAUTH__ = undefined;
+
+    const qp = new URLSearchParams();
+    qp.set('client_id', clientId);
+    qp.set('scope', scope);
+    if (prompt) qp.set('prompt', prompt);
+
+    const bridgeUrl = `${ANDROID_OAUTH_BRIDGE_BASE}?${qp.toString()}`;
+    const opened = openExternalBrowserUrl(bridgeUrl);
+    if (!opened) {
+      settled = true;
+      cleanup();
+      reject(new Error('Could not open system browser for Google Sign-In.'));
+    }
+  });
 }

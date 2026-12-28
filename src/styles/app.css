@@ -2853,3 +2853,17 @@
   word-break: break-word;
   margin: 0;
 }
+
+
+/* === Sanchaya v1.0.3: Edge-to-Edge Safe-Area Protection (Android 15/16 + iPadOS/iOS PWA) === */
+.topbar-wrap {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.reader-hud-top {
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+}
+
+.reader-hud-bottom {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
