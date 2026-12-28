@@ -52,10 +52,27 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+function stripInlineMd(s: string): string {
+  return s
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .trim();
+}
+
 function blocksToParagraphs(blocks: ContentBlock[]): string[] {
-  return blocks
-    .filter((b) => b.type !== 'img' && b.type !== 'hr' && b.text && b.text.trim().length > 0)
-    .map((b) => b.text!.trim());
+  const out: string[] = [];
+  for (const b of blocks) {
+    if (b.type === 'table' && b.headers && b.rows) {
+      const head = b.headers.join(' | ');
+      const body = b.rows.slice(0, 8).map((r) => r.join(' | ')).join(' ; ');
+      out.push(`Table: ${head}${body ? ' — ' + body : ''}`);
+    } else if (b.type !== 'img' && b.type !== 'hr' && b.text && b.text.trim().length > 0) {
+      out.push(stripInlineMd(b.text));
+    }
+  }
+  return out;
 }
 
 function makeShortDescription(blocks: ContentBlock[], fallback: string, title = ''): string {
@@ -85,6 +102,23 @@ function detectLoginWall(text: string): boolean {
   return patterns.some((p) => sample.includes(p)) && text.trim().length < 1800;
 }
 
+function parsePipeRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((c) => c.trim().replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'));
+}
+
+function isTableDividerLine(line: string): boolean {
+  const t = line.trim();
+  if (!t.includes('|')) return false;
+  const cells = parsePipeRow(t);
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c.replace(/\s+/g, '')));
+}
+
+function preserveInlineLinks(text: string): string {
+  // Replace [label](url) with label while KEEPING **bold**, *italic*, and `code` intact!
+  return text.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1').trim();
+}
+
 export function markdownToBlocks(markdown: string): { blocks: ContentBlock[]; leadImage?: string } {
   const lines = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const blocks: ContentBlock[] = [];
@@ -94,23 +128,70 @@ export function markdownToBlocks(markdown: string): { blocks: ContentBlock[]; le
   const flushParagraph = () => {
     if (paragraphBuf.length > 0) {
       const joined = paragraphBuf.join(' ').replace(/\s+/g, ' ').trim();
-      if (joined) blocks.push({ type: 'p', text: joined });
+      if (joined) {
+        // Standalone **Bold Line** with no trailing period -> promote to H2 subheading
+        const boldOnly = joined.match(/^\*\*([^*]{4,84})\*\*$/);
+        if (boldOnly && !/[.!?,;]$/.test(boldOnly[1].trim())) {
+          blocks.push({ type: 'h2', text: boldOnly[1].trim() });
+        } else {
+          blocks.push({ type: 'p', text: joined });
+        }
+      }
       paragraphBuf = [];
     }
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
     if (!line) {
       flushParagraph();
       continue;
     }
 
-    const imgMatch = line.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/);
-    if (imgMatch) {
+    // 1. Markdown Pipe Table detection (Header row + |---|---| divider + body rows)
+    if (line.includes('|') && i + 1 < lines.length && isTableDividerLine(lines[i + 1])) {
       flushParagraph();
-      if (!leadImage) leadImage = imgMatch[2];
-      blocks.push({ type: 'img', alt: imgMatch[1] || 'Illustration', src: imgMatch[2] });
+      const headers = parsePipeRow(line);
+      const rows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length) {
+        const rLine = lines[j].trim();
+        if (!rLine || !rLine.includes('|')) break;
+        const cells = parsePipeRow(rLine);
+        if (cells.some(Boolean)) rows.push(cells);
+        j++;
+      }
+      if (headers.length >= 2) {
+        blocks.push({ type: 'table', headers, rows });
+        i = j - 1;
+        continue;
+      }
+    }
+
+    // 2. Linked image [![alt](imgUrl)](href) OR standalone image ![alt](imgUrl "optional title")
+    const linkedImg = line.match(/^\[\s*!\[([^\]]*)\]\((https?:\/\/[^)\s]+)(?:\s+"[^"]*")?\)\s*\]\([^)]+\)/);
+    const plainImg = !linkedImg ? line.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)(?:\s+"([^"]*)")?\)/) : null;
+    const imgSrc = linkedImg?.[2] || plainImg?.[2];
+    const imgAlt = (linkedImg?.[1] || plainImg?.[1] || '').trim();
+    const imgCap = (plainImg?.[3] || '').trim();
+
+    if (imgSrc) {
+      flushParagraph();
+      // Filter out tiny tracking pixels / avatar icons
+      if (!/(?:1x1|pixel|spacer|favicon|emoji)/i.test(imgSrc)) {
+        if (!leadImage) leadImage = imgSrc;
+        let caption = imgCap || (imgAlt.length > 8 && !/^image$/i.test(imgAlt) ? imgAlt : '');
+        // Pair an immediately following italic caption line (*Figure 1: ...*)
+        if (!caption && i + 1 < lines.length) {
+          const nextL = lines[i + 1].trim();
+          const capM = nextL.match(/^[*_]([^*_]{6,140})[*_]$/);
+          if (capM) {
+            caption = capM[1].trim();
+            i++;
+          }
+        }
+        blocks.push({ type: 'img', src: imgSrc, alt: imgAlt || 'Diagram', caption: caption || undefined });
+      }
       continue;
     }
 
@@ -123,41 +204,50 @@ export function markdownToBlocks(markdown: string): { blocks: ContentBlock[]; le
     const h1 = line.match(/^#\s+(.+)/);
     if (h1) {
       flushParagraph();
-      blocks.push({ type: 'h1', text: h1[1].replace(/[*_`]/g, '').trim() });
+      blocks.push({ type: 'h1', text: stripInlineMd(preserveInlineLinks(h1[1])) });
       continue;
     }
     const h2 = line.match(/^##\s+(.+)/);
     if (h2) {
       flushParagraph();
-      blocks.push({ type: 'h2', text: h2[1].replace(/[*_`]/g, '').trim() });
+      blocks.push({ type: 'h2', text: stripInlineMd(preserveInlineLinks(h2[1])) });
       continue;
     }
     const h3 = line.match(/^#{3,6}\s+(.+)/);
     if (h3) {
       flushParagraph();
-      blocks.push({ type: 'h3', text: h3[1].replace(/[*_`]/g, '').trim() });
+      blocks.push({ type: 'h3', text: stripInlineMd(preserveInlineLinks(h3[1])) });
       continue;
     }
 
     const quote = line.match(/^>\s*(.+)/);
     if (quote) {
       flushParagraph();
-      blocks.push({ type: 'blockquote', text: quote[1].replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim() });
+      blocks.push({ type: 'blockquote', text: preserveInlineLinks(quote[1]) });
       continue;
     }
 
     const li = line.match(/^(?:[-*+]|\d+\.)\s+(.+)/);
     if (li) {
       flushParagraph();
-      blocks.push({ type: 'li', text: li[1].replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim() });
+      blocks.push({ type: 'li', text: preserveInlineLinks(li[1]) });
       continue;
     }
 
-    const cleanText = line
-      .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/[*_`~]/g, '')
-      .trim();
+    // Check if an inline image is embedded inside a paragraph line
+    const embeddedImg = line.match(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/);
+    if (embeddedImg) {
+      const before = preserveInlineLinks(line.slice(0, embeddedImg.index)).trim();
+      const after = preserveInlineLinks(line.slice((embeddedImg.index || 0) + embeddedImg[0].length)).trim();
+      if (before) paragraphBuf.push(before);
+      flushParagraph();
+      if (!leadImage) leadImage = embeddedImg[2];
+      blocks.push({ type: 'img', src: embeddedImg[2], alt: embeddedImg[1] || 'Diagram' });
+      if (after) paragraphBuf.push(after);
+      continue;
+    }
+
+    const cleanText = preserveInlineLinks(line);
     if (cleanText) paragraphBuf.push(cleanText);
   }
   flushParagraph();
@@ -492,22 +582,43 @@ async function parseDocxFile(file: File): Promise<{ title: string; author: strin
 
   if (xml) {
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
-    const pNodes = doc.getElementsByTagNameNS('*', 'p');
-    for (let i = 0; i < pNodes.length; i++) {
-      const pNode = pNodes[i];
-      const pStyle = pNode.getElementsByTagNameNS('*', 'pStyle')[0]?.getAttribute('w:val') || '';
-      const hasNumPr = pNode.getElementsByTagNameNS('*', 'numPr').length > 0;
-      const textRuns = pNode.getElementsByTagNameNS('*', 't');
-      let line = '';
-      for (let j = 0; j < textRuns.length; j++) line += textRuns[j].textContent || '';
-      const clean = line.replace(/\s+/g, ' ').trim();
-      if (!clean) continue;
-      if (/^Heading1|Title/i.test(pStyle)) blocks.push({ type: 'h1', text: clean });
-      else if (/^Heading2|Subtitle/i.test(pStyle)) blocks.push({ type: 'h2', text: clean });
-      else if (/^Heading3|Heading4/i.test(pStyle)) blocks.push({ type: 'h3', text: clean });
-      else if (hasNumPr || /List/i.test(pStyle)) blocks.push({ type: 'li', text: clean });
-      else if (/Quote/i.test(pStyle)) blocks.push({ type: 'blockquote', text: clean });
-      else blocks.push({ type: 'p', text: clean });
+    const body = doc.getElementsByTagNameNS('*', 'body')[0];
+    const children = body ? Array.from(body.childNodes) : [];
+    for (const node of children) {
+      if (node.nodeType !== 1) continue;
+      const el = node as Element;
+      const local = el.localName || el.tagName.replace(/^.*:/, '');
+      if (local === 'tbl') {
+        const trNodes = Array.from(el.getElementsByTagNameNS('*', 'tr'));
+        const matrix: string[][] = [];
+        for (const tr of trNodes) {
+          const tcs = Array.from(tr.getElementsByTagNameNS('*', 'tc'));
+          const rowCells = tcs.map((tc) => {
+            const ts = tc.getElementsByTagNameNS('*', 't');
+            let cellTxt = '';
+            for (let k = 0; k < ts.length; k++) cellTxt += ts[k].textContent || '';
+            return cellTxt.replace(/\s+/g, ' ').trim();
+          });
+          if (rowCells.some(Boolean)) matrix.push(rowCells);
+        }
+        if (matrix.length >= 1) {
+          blocks.push({ type: 'table', headers: matrix[0], rows: matrix.slice(1) });
+        }
+      } else if (local === 'p') {
+        const pStyle = el.getElementsByTagNameNS('*', 'pStyle')[0]?.getAttribute('w:val') || '';
+        const hasNumPr = el.getElementsByTagNameNS('*', 'numPr').length > 0;
+        const textRuns = el.getElementsByTagNameNS('*', 't');
+        let line = '';
+        for (let j = 0; j < textRuns.length; j++) line += textRuns[j].textContent || '';
+        const clean = line.replace(/\s+/g, ' ').trim();
+        if (!clean) continue;
+        if (/^Heading1|Title/i.test(pStyle)) blocks.push({ type: 'h1', text: clean });
+        else if (/^Heading2|Subtitle/i.test(pStyle)) blocks.push({ type: 'h2', text: clean });
+        else if (/^Heading3|Heading4/i.test(pStyle)) blocks.push({ type: 'h3', text: clean });
+        else if (hasNumPr || /List/i.test(pStyle)) blocks.push({ type: 'li', text: clean });
+        else if (/Quote/i.test(pStyle)) blocks.push({ type: 'blockquote', text: clean });
+        else blocks.push({ type: 'p', text: clean });
+      }
     }
   }
 
@@ -528,8 +639,24 @@ async function parseHtmlFile(file: File): Promise<{ title: string; author: strin
   doc.querySelectorAll('script, style, nav, footer, header, aside').forEach((el) => el.remove());
 
   const blocks: ContentBlock[] = [];
-  doc.querySelectorAll('h1, h2, h3, h4, p, blockquote, li').forEach((el) => {
+  doc.querySelectorAll('h1, h2, h3, h4, p, blockquote, li, table, img').forEach((el) => {
     const tag = el.tagName.toLowerCase();
+    if (tag !== 'table' && el.closest('table')) return;
+    if (tag === 'table') {
+      const trs = Array.from(el.querySelectorAll('tr'));
+      const matrix = trs
+        .map((tr) => Array.from(tr.querySelectorAll('th, td')).map((c) => (c.textContent || '').replace(/\s+/g, ' ').trim()))
+        .filter((r) => r.some(Boolean));
+      if (matrix.length >= 1) blocks.push({ type: 'table', headers: matrix[0], rows: matrix.slice(1) });
+      return;
+    }
+    if (tag === 'img') {
+      const src = el.getAttribute('src') || '';
+      if (/^(?:https?:|data:image)/i.test(src)) {
+        blocks.push({ type: 'img', src, alt: el.getAttribute('alt') || 'Diagram' });
+      }
+      return;
+    }
     const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
     if (txt.length < 2) return;
     if (tag === 'h1') blocks.push({ type: 'h1', text: txt });
@@ -637,7 +764,7 @@ function enhanceStructuredBlocks(rawBlocks: ContentBlock[], articleTitle = ''): 
 
   for (let i = 0; i < rawBlocks.length; i++) {
     const blk = rawBlocks[i];
-    if (blk.type === 'img' || blk.type === 'hr') {
+    if (blk.type === 'img' || blk.type === 'hr' || blk.type === 'table') {
       out.push(blk);
       continue;
     }
@@ -688,11 +815,29 @@ async function fetchXPostMetadata(handle: string, statusId: string): Promise<Ext
             title?: string;
             preview_text?: string;
             cover_media?: { media_info?: { original_img_url?: string } };
+            media_entities?: Array<{
+              media_id?: string;
+              media_info?: { original_img_url?: string; url?: string };
+            }>;
             content?: {
               blocks?: Array<{
                 type?: string;
                 text?: string;
+                inlineStyleRanges?: Array<{ offset: number; length: number; style: string }>;
+                entityRanges?: Array<{ key: number | string; offset: number; length: number }>;
               }>;
+              entityMap?: Record<
+                string,
+                {
+                  type?: string;
+                  data?: {
+                    mediaItems?: Array<{ mediaId?: string; url?: string }>;
+                    url?: string;
+                    caption?: string;
+                    markdown?: string;
+                  };
+                }
+              >;
             };
           };
           raw_text?: { facets?: Array<{ replacement?: string; original?: string }> };
@@ -714,25 +859,102 @@ async function fetchXPostMetadata(handle: string, statusId: string): Promise<Ext
           externalUrl = urlMatches.find((u) => !/(?:x\.com|twitter\.com|t\.co)/i.test(u));
         }
 
-        // Preserve native Draft.js block types (header-one, header-two, header-three, blockquote, lists)
+        // Preserve native Draft.js headings, bold/italic styles, AND in-place atomic diagrams/images!
         let articleBlocks: ContentBlock[] | undefined;
         let articleBody = '';
         if (tw.article?.content?.blocks && Array.isArray(tw.article.content.blocks)) {
+          const mediaById = new Map<string, string>();
+          for (const me of tw.article.media_entities || []) {
+            const u = me.media_info?.original_img_url || me.media_info?.url;
+            if (me.media_id && u) mediaById.set(String(me.media_id), u);
+          }
+          const rawEntityMap = tw.article.content.entityMap || {};
+          const getEntity = (k: number | string) => {
+            if (Array.isArray(rawEntityMap)) {
+              const found = (rawEntityMap as Array<{ key?: string; value?: unknown }>).find(
+                (e) => String(e?.key) === String(k)
+              );
+              return (found?.value || found) as { type?: string; data?: { mediaItems?: Array<{ mediaId?: string; url?: string }>; url?: string; caption?: string; markdown?: string } } | undefined;
+            }
+            return rawEntityMap[String(k)];
+          };
+
           const mapped: ContentBlock[] = [];
           for (const b of tw.article.content.blocks) {
-            const txt = (b.text || '').replace(/\s+/g, ' ').trim();
-            if (!txt) continue;
             const t = (b.type || 'unstyled').toLowerCase();
-            if (t === 'header-one') mapped.push({ type: 'h1', text: txt });
-            else if (t === 'header-two') mapped.push({ type: 'h2', text: txt });
-            else if (t === 'header-three' || t === 'header-four') mapped.push({ type: 'h3', text: txt });
-            else if (t === 'blockquote') mapped.push({ type: 'blockquote', text: txt });
-            else if (t === 'unordered-list-item' || t === 'ordered-list-item') mapped.push({ type: 'li', text: txt });
-            else if (t !== 'atomic') mapped.push({ type: 'p', text: txt });
+
+            // Resolve Draft.js atomic media / diagram / markdown table blocks in exact position!
+            if (t === 'atomic') {
+              for (const er of b.entityRanges || []) {
+                const ent = getEntity(er.key);
+                if (!ent?.data) continue;
+                if (ent.data.markdown) {
+                  mapped.push(...markdownToBlocks(ent.data.markdown).blocks);
+                  continue;
+                }
+                const items = ent.data.mediaItems || [];
+                let pushed = false;
+                for (const mi of items) {
+                  const imgU = mi.url || (mi.mediaId ? mediaById.get(String(mi.mediaId)) : undefined);
+                  if (imgU) {
+                    mapped.push({ type: 'img', src: imgU, alt: ent.data.caption || 'Diagram', caption: ent.data.caption });
+                    pushed = true;
+                  }
+                }
+                if (!pushed && ent.data.url && /\.(png|jpe?g|webp|gif)/i.test(ent.data.url)) {
+                  mapped.push({ type: 'img', src: ent.data.url, alt: ent.data.caption || 'Diagram', caption: ent.data.caption });
+                }
+              }
+              continue;
+            }
+
+            const rawText = b.text || '';
+            const trimmed = rawText.replace(/\s+/g, ' ').trim();
+            if (!trimmed) continue;
+
+            // Detect bold-only short lines (X authors frequently style subheadings with Draft.js BOLD!)
+            const ranges = b.inlineStyleRanges || [];
+            const isFullBold =
+              t === 'unstyled' &&
+              trimmed.length >= 4 &&
+              trimmed.length <= 84 &&
+              !/[.!?,;]$/.test(trimmed) &&
+              ranges.some((r) => r.style === 'BOLD' && r.offset <= 1 && r.length >= rawText.trim().length - 2);
+
+            if (t === 'header-one') {
+              mapped.push({ type: 'h1', text: trimmed });
+            } else if (t === 'header-two' || isFullBold) {
+              mapped.push({ type: 'h2', text: trimmed });
+            } else if (t === 'header-three' || t === 'header-four') {
+              mapped.push({ type: 'h3', text: trimmed });
+            } else if (t === 'blockquote') {
+              mapped.push({ type: 'blockquote', text: trimmed });
+            } else if (t === 'unordered-list-item' || t === 'ordered-list-item') {
+              mapped.push({ type: 'li', text: trimmed });
+            } else {
+              // Apply inline **bold** / *italic* markers from Draft.js ranges cleanly
+              let styled = rawText;
+              const sortedRanges = [...ranges]
+                .filter((r) => r.length > 0 && (r.style === 'BOLD' || r.style === 'ITALIC' || r.style === 'CODE'))
+                .sort((a, b2) => b2.offset - a.offset);
+              const appliedIntervals: Array<[number, number]> = [];
+              for (const r of sortedRanges) {
+                const start = Math.max(0, r.offset);
+                const end = Math.min(styled.length, r.offset + r.length);
+                if (end <= start) continue;
+                if (appliedIntervals.some(([s, e]) => start < e && end > s)) continue;
+                const seg = styled.slice(start, end);
+                if (!seg.trim()) continue;
+                const wrap = r.style === 'BOLD' ? '**' : r.style === 'ITALIC' ? '*' : '`';
+                styled = styled.slice(0, start) + wrap + seg.trim() + wrap + styled.slice(end);
+                appliedIntervals.push([start, end]);
+              }
+              mapped.push({ type: 'p', text: styled.replace(/\s+/g, ' ').trim() });
+            }
           }
           if (mapped.length > 0) {
             articleBlocks = enhanceStructuredBlocks(mapped, tw.article.title || '');
-            articleBody = mapped.map((b) => b.text || '').join('\n\n');
+            articleBody = mapped.map((b) => b.text || '').filter(Boolean).join('\n\n');
           }
         } else if (tw.article?.preview_text) {
           articleBody = tw.article.preview_text;

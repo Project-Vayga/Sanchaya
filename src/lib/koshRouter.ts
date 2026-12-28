@@ -4,6 +4,8 @@ import type {
   KoshPrefs,
   KoshProcessId,
   KoshRuntimeSession,
+  MaterialSummary,
+  SanchayaItem,
 } from '../types/sanchaya';
 import { canonicalProviderId, findProviderInCatalog } from './koshCatalog';
 import { compressImageDataUrl, sanitizeAiSvgToDataUri } from './coverGenerator';
@@ -360,9 +362,13 @@ export async function koshCleanFormatBlocks(
   }
 
   const origImages = blocks.filter((b) => b.type === 'img' && b.src);
+  const origTables = blocks.filter((b) => b.type === 'table' && b.headers);
   const cleaned = parsed.blocks.filter((b) => b && b.type && (b.text || b.src));
   if (origImages.length > 0 && !cleaned.some((b) => b.type === 'img')) {
     cleaned.splice(Math.min(1, cleaned.length), 0, origImages[0]);
+  }
+  if (origTables.length > 0 && !cleaned.some((b) => b.type === 'table')) {
+    cleaned.push(...origTables);
   }
   return { blocks: cleaned, description: parsed.description?.trim() };
 }
@@ -570,4 +576,83 @@ export async function koshTranslatePassage(
     prefs,
     session
   );
+}
+
+
+export async function koshGenerateMaterialSummary(
+  item: SanchayaItem,
+  catalog: KoshCatalog,
+  prefs: KoshPrefs,
+  session: KoshRuntimeSession
+): Promise<{ summary: MaterialSummary; blurb?: string }> {
+  const blocks = item.blocks && item.blocks.length > 0 ? item.blocks : item.paragraphs.map((text) => ({ type: 'p' as const, text }));
+  const headings = blocks
+    .filter((b) => (b.type === 'h1' || b.type === 'h2' || b.type === 'h3') && b.text)
+    .map((b) => b.text!.trim())
+    .slice(0, 24);
+
+  const prose = item.paragraphs.filter((p) => p && p.trim().length > 18);
+  const sampled: string[] = [];
+  if (prose.length <= 28) {
+    sampled.push(...prose);
+  } else {
+    sampled.push(...prose.slice(0, 10));
+    const step = Math.max(1, Math.floor((prose.length - 14) / 10));
+    for (let i = 10; i < prose.length - 4 && sampled.length < 22; i += step) {
+      sampled.push(prose[i]);
+    }
+    sampled.push(...prose.slice(-4));
+  }
+
+  const userNotes = (item.notes || []).map((n) => n.text).join('\n');
+  const isVideo = item.kind === 'video';
+  const hasRichTranscript = sampled.join(' ').length > 350;
+
+  const sys = [
+    'You produce a crisp, high-signal reading brief for Sanchaya.',
+    'Return ONLY a strict JSON object with no markdown fences:',
+    '{"blurb": "1-sentence cover description (max 110 chars, never repeat title)", "overview": "2 to 3 concise sentences capturing the core thesis and scope.", "takeaways": ["Key takeaway 1", "Key takeaway 2", "Key takeaway 3", "Key takeaway 4"]}.',
+    'Keep takeaways concrete, specific, and scannable (3 to 5 bullets max).',
+  ].join(' ');
+
+  const user = [
+    `Title: ${item.title}`,
+    `Type: ${item.materialType} | Author/Source: ${item.author}`,
+    item.tags.length > 0 ? `Shelves/Tags: ${item.tags.join(', ')}` : '',
+    headings.length > 0 ? `Section Headings:\n- ${headings.join('\n- ')}` : '',
+    userNotes ? `User Notes:\n${userNotes.slice(0, 1200)}` : '',
+    `Sampled Content:\n${sampled.join('\n\n').slice(0, 9500)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session, 950);
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) {
+    throw new Error('Summary model did not return structured JSON. Try again or pick a Flash/Mini model in Yantra Kosh.');
+  }
+  const parsed = JSON.parse(match[0]) as { overview?: string; takeaways?: unknown; blurb?: string };
+  const overview = String(parsed.overview || '').trim();
+  const takeaways = Array.isArray(parsed.takeaways)
+    ? parsed.takeaways.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 5)
+    : [];
+
+  if (!overview && takeaways.length === 0) {
+    throw new Error('Model returned an empty summary.');
+  }
+
+  return {
+    blurb: typeof parsed.blurb === 'string' && parsed.blurb.trim().length > 6 ? parsed.blurb.trim().slice(0, 140) : undefined,
+    summary: {
+      overview: overview || item.description,
+      takeaways,
+      generatedAt: new Date().toISOString(),
+      sourceNote:
+        isVideo && !hasRichTranscript
+          ? 'Generated from video title, channel & notes (paste transcript or notes for a deeper brief)'
+          : item.totalPages && item.totalPages > 12
+          ? `Synthesized from headings & sampled passages across ${item.totalPages} pages`
+          : undefined,
+    },
+  };
 }

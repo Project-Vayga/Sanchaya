@@ -13,6 +13,7 @@ interface FolderScreenProps {
   busyItemId: string | null;
   onOpenItem: (itemId: string) => void;
   onEditItem: (itemId: string) => void;
+  onOpenSummary: (itemId: string) => void;
   onOpenImport: () => void;
   onExportItem: (itemId: string) => void;
   onDownloadItem: (itemId: string) => void;
@@ -35,6 +36,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
   busyItemId,
   onOpenItem,
   onEditItem,
+  onOpenSummary,
   onOpenImport,
   onExportItem,
   onDownloadItem,
@@ -162,20 +164,32 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                       )}
                       <div className="item-card-meta">
                         <span>{it.sizeLabel} · {it.progress}%</span>
-                        <button
-                          className="dots-btn"
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          {it.summary && (
+                            <button
+                              className="mini-summary-btn"
+                              title="View Saved Summary"
+                              onClick={(e) => { e.stopPropagation(); onOpenSummary(it.id); }}
+                            >
+                              📋
+                            </button>
+                          )}
+                          <button
+                            className="dots-btn"
                           onClick={(e) => {
                             e.stopPropagation();
                             setMenuItemId(menuItemId === it.id ? null : it.id);
                           }}
-                        >
-                          ⋯
-                        </button>
+                          >
+                            ⋯
+                          </button>
+                        </div>
                       </div>
                     </div>
 
                     {menuItemId === it.id && (
                       <div className="context-menu" onClick={(e) => e.stopPropagation()}>
+                        <button onClick={() => { onOpenSummary(it.id); setMenuItemId(null); }}>📋 Summary &amp; Brief</button>
                         <button onClick={() => { onEditItem(it.id); setMenuItemId(null); }}>✎ Edit Material, Tags &amp; Cover</button>
                         <button onClick={() => { onAutoTagItem(it.id); setMenuItemId(null); }}>✦ Kosh Auto-Tag &amp; Summary</button>
                         <button onClick={() => { onGenerateSvgCover(it.id); setMenuItemId(null); }}>✦ Free AI SVG Cover ($0)</button>

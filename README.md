@@ -6,12 +6,9 @@
 
 **Sanchaya** is a calm, offline-first **Library, Shelves, Universal Reader, Sketchpad, Bookmarks & Yantra Kosh Studio** inside **Project-Vayga** under **Project Sutra**.
 
-## What's New in v0.7
+## What's New in v0.8
 
-- **Mandala Moved Strictly Inside Export (`↗`):** Decluttered Top Bar and text selection bar. Export selected Materials, highlights, typed notes, and handwritten sketches directly as `.mandala.json` or open the built-in Mandala & Manthan canvas from Export.
-- **Unified Progressive Selection & Exact-Word Highlighting:** Selecting text opens one clean row (`Highlight | Note | Copy | Lookup | Translate | Search`). Tapping `Highlight` marks only the exact selected phrase (never the full paragraph) and opens the Highlight Style Box (4 colors, `Highlight | Underline` toggle, `+ Note`, `🗑 Delete`). Tapping any highlighted phrase on the page reopens that box for color change or deletion; highlights are also deletable inside `Notes & Sketches`.
-- **Two Distinct Sketch & Annotation Modes (Finger + Stylus):**
-  - **On-Page Annotation (`✎ Annotate`):** Underlines, circles, and marker highlights lock directly to the PDF page coordinates (scroll and zoom with the page), with automatic Apple Pencil detection and explicit finger/stylus mode on Pixel Fold.
-  - **Dedicated Handwritten / Sketchpad Box (`🗒 → Sketchpad`):** Separate dot-grid drawing canvas for handwritten notes & freehand diagrams, saved as thumbnail cards per page and embedded in PDF/Mandala exports.
-- **Independent Shelf Cover Art:** Every Shelf renders its own distinct mineral editorial banner (never borrowing a Material's cover), with `✦ AI Shelf Cover ($0 SVG)` and `🖼 Upload Shelf Image` in each Shelf's `⋯` menu.
-- **Native Structured Clipped Articles + 10-Font Reading Suite:** Preserves X Long-Form Article Draft.js headings (`H1/H2/H3`), blockquotes, and lists, strips duplicate titles, adds `↻ Re-clip Structure` inside `▤ Format`, and expands `Aa` to 6 Serifs + 4 Sans-Serifs (`EB Garamond`, `Literata`, `Source Serif 4`, `Lora`, `Crimson Pro`, `Merriweather`, `Inter`, `IBM Plex Sans`, `DM Sans`, `Lexend`).
+- **Original PDF Visual Fidelity Protected:** PDFs always open in **Original Page** fidelity by default—changing fonts or spacing inside `Aa` never silently flattens a PDF into Reflow mode (Clean Reflow is strictly opt-in per session).
+- **Range-Aware Multi-Block Highlighting:** Tapping `🖍 Highlight` preserves selection across focus/tap events, spans multiple paragraphs cleanly regardless of drag direction, and visibly highlights the exact selected words immediately before opening the Highlight Style Box.
+- **In-Place Tables, Diagrams, Images & Rich Article Formatting:** Retains Markdown, HTML, and DOCX tables as clean responsive Sutra tables; preserves X Long-Form Article Draft.js inline images (`atomic` media entities), linked web diagrams (`[![alt](img)](href)`), inline **bold** / *italic* / `code` styling, and bold-line subheadings—with tap-to-zoom lightbox preview for diagrams.
+- **On-Demand Material Summary & Blurb (`📋`):** Generate and save a structured offline brief (**1-line Cover Blurb + 2–3 sentence overview + 3–5 crisp key takeaways**) via Yantra Kosh for PDFs, clipped articles, and videos—accessible from every Shelf card, inside the Reader, and optionally included in PDF/EPUB/DOCX/Mandala exports.

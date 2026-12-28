@@ -135,7 +135,12 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
             <div key={idx} className="formatter-block">
               {blk.type === 'img' ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span className="row-meta">🖼 Embedded Image ({blk.alt || 'illustration'})</span>
+                  <span className="row-meta">🖼 Embedded Diagram / Image ({blk.caption || blk.alt || 'illustration'})</span>
+                  <button type="button" className="text-btn" onClick={() => deleteBlock(idx)}>Delete</button>
+                </div>
+              ) : blk.type === 'table' ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span className="row-meta">▤ Table ({blk.headers?.length || 0} cols × {blk.rows?.length || 0} rows)</span>
                   <button type="button" className="text-btn" onClick={() => deleteBlock(idx)}>Delete</button>
                 </div>
               ) : blk.type === 'hr' ? (
@@ -187,7 +192,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
                 title: title.trim() || item.title,
                 author: author.trim() || item.author,
                 description: description.trim() || item.description,
-                blocks: blocks.filter((b) => b.type === 'img' || b.type === 'hr' || (b.text && b.text.trim().length > 0)),
+                blocks: blocks.filter((b) => b.type === 'img' || b.type === 'hr' || b.type === 'table' || (b.text && b.text.trim().length > 0)),
               });
               onClose();
             }}

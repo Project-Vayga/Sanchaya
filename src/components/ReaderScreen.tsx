@@ -61,6 +61,7 @@ interface ReaderScreenProps {
   onAutoTag: () => Promise<void>;
   onGenerateSvgCover: () => Promise<void>;
   onAttachOfflineVideo: (file: File) => Promise<void>;
+  onOpenSummary: () => void;
   onOpenEditMaterial: () => void;
   onOpenFormatter: () => void;
   onOpenExport: () => void;
@@ -97,58 +98,117 @@ interface CurlState {
   animating: boolean;
 }
 
-/** Renders exact inline <mark> highlights & underlines inside a reflowed paragraph (never colors the whole block!) */
+interface InlineRun {
+  text: string;
+  kind: 'normal' | 'bold' | 'italic' | 'code';
+}
+
+function parseInlineMarkdownRuns(raw: string): InlineRun[] {
+  const runs: InlineRun[] = [];
+  const tokenRe = /(\*{2}[^*]+\*{2}|`[^`]+`|\*[^*\n]+\*)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(raw)) !== null) {
+    if (m.index > last) runs.push({ text: raw.slice(last, m.index), kind: 'normal' });
+    const tok = m[0];
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      runs.push({ text: tok.slice(2, -2), kind: 'bold' });
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      runs.push({ text: tok.slice(1, -1), kind: 'code' });
+    } else if (tok.startsWith('*') && tok.endsWith('*')) {
+      runs.push({ text: tok.slice(1, -1), kind: 'italic' });
+    } else {
+      runs.push({ text: tok, kind: 'normal' });
+    }
+    last = m.index + tok.length;
+  }
+  if (last < raw.length) runs.push({ text: raw.slice(last), kind: 'normal' });
+  return runs.length > 0 ? runs : [{ text: raw, kind: 'normal' }];
+}
+
+function wrapStyledRun(text: string, kind: InlineRun['kind'], key: string): React.ReactNode {
+  if (kind === 'bold') return <strong key={key}>{text}</strong>;
+  if (kind === 'italic') return <em key={key}>{text}</em>;
+  if (kind === 'code') return <code key={key} className="inline-code">{text}</code>;
+  return <React.Fragment key={key}>{text}</React.Fragment>;
+}
+
+/** Renders inline **bold** / *italic* / `code` AND exact whitespace-tolerant <mark> highlights & underlines */
 function renderInlineHighlights(
-  text: string,
+  rawText: string,
   highlights: HighlightItem[],
   onTapHighlight: (h: HighlightItem) => void
 ): React.ReactNode {
-  if (!text || highlights.length === 0) return text;
-  const lower = text.toLowerCase();
+  if (!rawText) return rawText;
+  const runs = parseInlineMarkdownRuns(rawText);
+  const plainText = runs.map((r) => r.text).join('');
 
   const matches: Array<{ start: number; end: number; hl: HighlightItem }> = [];
   for (const hl of highlights) {
-    const needle = hl.quote.trim().toLowerCase();
-    if (needle.length < 2) continue;
-    const idx = lower.indexOf(needle);
-    if (idx !== -1) {
-      matches.push({ start: idx, end: idx + needle.length, hl });
+    const cleanNeedle = hl.quote.replace(/\s+/g, ' ').trim();
+    if (cleanNeedle.length < 2) continue;
+    const escaped = cleanNeedle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
+    try {
+      const m = new RegExp(escaped, 'i').exec(plainText);
+      if (m) matches.push({ start: m.index, end: m.index + m[0].length, hl });
+    } catch {
+      const idx = plainText.toLowerCase().indexOf(cleanNeedle.toLowerCase());
+      if (idx !== -1) matches.push({ start: idx, end: idx + cleanNeedle.length, hl });
     }
   }
-  if (matches.length === 0) return text;
+
+  if (matches.length === 0) {
+    return runs.map((r, i) => wrapStyledRun(r.text, r.kind, `r-${i}`));
+  }
 
   matches.sort((a, b) => a.start - b.start || b.end - a.end);
   const nonOverlapping: typeof matches = [];
-  let cursor = 0;
+  let cur = 0;
   for (const m of matches) {
-    if (m.start >= cursor) {
+    if (m.start >= cur) {
       nonOverlapping.push(m);
-      cursor = m.end;
+      cur = m.end;
     }
   }
 
   const out: React.ReactNode[] = [];
-  let pos = 0;
-  nonOverlapping.forEach((m, i) => {
-    if (m.start > pos) out.push(text.slice(pos, m.start));
-    const st = m.hl.style === 'underline' ? 'style-underline' : 'style-highlight';
-    out.push(
-      <mark
-        key={`${m.hl.id}-${i}`}
-        className={`inline-hl hl-${m.hl.color} ${st}`}
-        onClick={(e) => {
-          const sel = window.getSelection()?.toString().trim();
-          if (sel && sel.length > 1) return;
-          e.stopPropagation();
-          onTapHighlight(m.hl);
-        }}
-      >
-        {text.slice(m.start, m.end)}
-      </mark>
-    );
-    pos = m.end;
+  let offset = 0;
+  runs.forEach((run, rIdx) => {
+    const runStart = offset;
+    const runEnd = offset + run.text.length;
+    offset = runEnd;
+
+    let pos = runStart;
+    for (const m of nonOverlapping) {
+      if (m.end <= pos || m.start >= runEnd) continue;
+      if (m.start > pos) {
+        out.push(wrapStyledRun(run.text.slice(pos - runStart, m.start - runStart), run.kind, `r-${rIdx}-${pos}`));
+      }
+      const segStart = Math.max(pos, m.start);
+      const segEnd = Math.min(runEnd, m.end);
+      const segTxt = run.text.slice(segStart - runStart, segEnd - runStart);
+      const st = m.hl.style === 'underline' ? 'style-underline' : 'style-highlight';
+      out.push(
+        <mark
+          key={`hl-${m.hl.id}-${rIdx}-${segStart}`}
+          className={`inline-hl hl-${m.hl.color} ${st}`}
+          onClick={(e) => {
+            const sel = window.getSelection()?.toString().trim();
+            if (sel && sel.length > 1) return;
+            e.stopPropagation();
+            onTapHighlight(m.hl);
+          }}
+        >
+          {wrapStyledRun(segTxt, run.kind, `in-${rIdx}-${segStart}`)}
+        </mark>
+      );
+      pos = segEnd;
+    }
+    if (pos < runEnd) {
+      out.push(wrapStyledRun(run.text.slice(pos - runStart), run.kind, `r-${rIdx}-tail-${pos}`));
+    }
   });
-  if (pos < text.length) out.push(text.slice(pos));
+
   return out;
 }
 
@@ -178,6 +238,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onAutoTag,
   onGenerateSvgCover,
   onAttachOfflineVideo,
+  onOpenSummary,
   onOpenEditMaterial,
   onOpenFormatter,
   onOpenExport,
@@ -200,13 +261,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [noteDraft, setNoteDraft] = useState('');
   const [noteAttachPage, setNoteAttachPage] = useState(true);
   const [previewSketchUrl, setPreviewSketchUrl] = useState<string | null>(null);
+  const [previewDiagram, setPreviewDiagram] = useState<{ src: string; caption?: string } | null>(null);
+  const [diagramZoomed, setDiagramZoomed] = useState(false);
+  const [inlineSummaryOpen, setInlineSummaryOpen] = useState(false);
+  const [sessionPdfMode, setSessionPdfMode] = useState<PdfViewMode>('original');
 
-  // Unified Progressive Selection & Highlight Style Box
+  // Unified Progressive Selection & Highlight Style Box (range-aware across multiple paragraphs!)
   const [selectionState, setSelectionState] = useState<{
     text: string;
     pIdx: number;
     pageNum?: number;
     rects?: HighlightRect[];
+    segments?: Array<{ pIdx: number; text: string }>;
   } | null>(null);
   const [editingHighlightId, setEditingHighlightId] = useState<string | null>(null);
 
@@ -258,7 +324,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   });
 
   const isPdfMaterial = item.materialType === 'PDF' && Boolean(item.hasLocalBlob);
-  const showOriginalPdf = isPdfMaterial && prefs.pdfViewMode === 'original' && !pdfError;
+  const showOriginalPdf = isPdfMaterial && sessionPdfMode === 'original' && !pdfError;
   const isMediaOnly = item.kind === 'video' || item.kind === 'image';
   const useTwoCol = !isMediaOnly && (prefs.layout === '2-page' || (prefs.layout === 'auto' && isLandscapeTablet));
   const isPaginatedReflow = !showOriginalPdf && !isMediaOnly && prefs.readingFlow === 'paginated';
@@ -277,6 +343,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   useEffect(() => {
     setTagDraft(item.tags.join(', '));
     setPdfZoom(1.0);
+    setSessionPdfMode('original');
+    setInlineSummaryOpen(false);
     setEditingHighlightId(null);
     setSelectionState(null);
   }, [item.id, item.tags]);
@@ -559,12 +627,37 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         return;
       }
 
-      const docBlk = anchorEl?.closest('[data-block-idx]') as HTMLElement | null;
-      const pIdx = docBlk ? Number(docBlk.getAttribute('data-block-idx') || 0) : 0;
+      const range = sel.getRangeAt(0);
+      const blockEls = Array.from(stage.querySelectorAll('[data-block-idx]')) as HTMLElement[];
+      const segments: Array<{ pIdx: number; text: string }> = [];
+
+      for (const blkEl of blockEls) {
+        try {
+          if (!range.intersectsNode(blkEl)) continue;
+          const sub = document.createRange();
+          sub.selectNodeContents(blkEl);
+          if (range.compareBoundaryPoints(Range.START_TO_START, sub) > 0) {
+            sub.setStart(range.startContainer, range.startOffset);
+          }
+          if (range.compareBoundaryPoints(Range.END_TO_END, sub) < 0) {
+            sub.setEnd(range.endContainer, range.endOffset);
+          }
+          const segText = sub.toString().replace(/\s+/g, ' ').trim();
+          const idxNum = Number(blkEl.getAttribute('data-block-idx') || 0);
+          if (segText.length >= 2) {
+            segments.push({ pIdx: idxNum, text: segText });
+          }
+        } catch {
+          // Skip out-of-tree node
+        }
+      }
+
+      const primaryIdx = segments[0]?.pIdx ?? Number((anchorEl?.closest('[data-block-idx]') as HTMLElement | null)?.getAttribute('data-block-idx') || 0);
+      const primaryClean = (segments[0]?.text || cleanSel).toLowerCase();
       const existing = item.highlights.find(
         (h) =>
-          h.paragraphIndex === pIdx &&
-          (h.quote.toLowerCase().includes(cleanSel) || cleanSel.includes(h.quote.toLowerCase()))
+          h.paragraphIndex === primaryIdx &&
+          (h.quote.toLowerCase().includes(primaryClean) || primaryClean.includes(h.quote.toLowerCase()))
       );
       if (existing) {
         setSelectionState(null);
@@ -573,7 +666,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       }
 
       setEditingHighlightId(null);
-      setSelectionState({ text: txt, pIdx, pageNum: currentLogicalPage });
+      setSelectionState({
+        text: txt.replace(/\s+/g, ' ').trim(),
+        pIdx: primaryIdx,
+        pageNum: currentLogicalPage,
+        segments: segments.length > 0 ? segments : undefined,
+      });
     };
 
     const onSelChange = () => {
@@ -604,7 +702,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
 
     const target = e.target as HTMLElement;
-    if (target.closest('button, input, video, iframe, a, mark, .pdf-hl-rect, .selection-popup, .lookup-card')) return;
+    if (target.closest('button, input, video, iframe, a, mark, table, figure, .pdf-hl-rect, .selection-popup, .lookup-card, .inline-summary-card')) return;
 
     const now = Date.now();
     if (showOriginalPdf && now - lastTapAtRef.current < 300) {
@@ -788,11 +886,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   };
 
   const handleTypoPrefChange = (patch: Partial<ReaderPrefs>) => {
-    if (isPdfMaterial && prefs.pdfViewMode === 'original') {
-      onUpdatePrefs({ ...patch, pdfViewMode: 'reflow' });
-      notify('Switched to Clean Reflow for custom typography (tap Original anytime)');
-    } else {
-      onUpdatePrefs(patch);
+    onUpdatePrefs(patch);
+    if (isPdfMaterial && sessionPdfMode === 'original') {
+      notify('Saved for Reflow & Articles (Original PDF preserved)');
     }
   };
 
@@ -845,12 +941,90 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
         <h2 className="doc-title">{item.title}</h2>
         <div className="doc-author">{item.author}</div>
+
+        {/* Quiet Collapsible Summary Strip (expands saved brief or launches SummaryModal) */}
+        <div className="inline-summary-row" onClick={(e) => e.stopPropagation()}>
+          {item.summary ? (
+            <button
+              type="button"
+              className="inline-summary-pill"
+              onClick={() => setInlineSummaryOpen((v) => !v)}
+            >
+              {inlineSummaryOpen ? '▾ Hide Summary' : '▸ Summary & Takeaways'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="inline-summary-pill"
+              onClick={onOpenSummary}
+            >
+              📋 Summary
+            </button>
+          )}
+          <button type="button" className="inline-summary-pill" onClick={onOpenFormatter}>
+            ▤ Format
+          </button>
+        </div>
+
+        {item.summary && inlineSummaryOpen && (
+          <div className="inline-summary-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span className="section-kicker" style={{ color: 'var(--terracotta)' }}>READING BRIEF</span>
+              <button type="button" className="text-btn" style={{ fontSize: 11 }} onClick={onOpenSummary}>
+                Edit / Refresh
+              </button>
+            </div>
+            <p className="inline-summary-overview">{item.summary.overview}</p>
+            {item.summary.takeaways.length > 0 && (
+              <ul className="inline-summary-list">
+                {item.summary.takeaways.map((tk, i) => <li key={i}>{tk}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
       </header>
 
       {contentBlocks.map((blk, idx) => {
         if (blk.type === 'hr') return <hr key={idx} className="doc-hr" />;
         if (blk.type === 'img' && blk.src) {
-          return <img key={idx} src={blk.src} alt={blk.alt || ''} className="doc-inline-img" />;
+          return (
+            <figure key={idx} className="doc-figure" onClick={(e) => e.stopPropagation()}>
+              <img
+                src={blk.src}
+                alt={blk.alt || 'Diagram'}
+                className="doc-inline-img zoomable"
+                onClick={() => {
+                  setDiagramZoomed(false);
+                  setPreviewDiagram({ src: blk.src!, caption: blk.caption || blk.alt });
+                }}
+              />
+              {blk.caption && <figcaption className="doc-figcaption">{blk.caption}</figcaption>}
+            </figure>
+          );
+        }
+        if (blk.type === 'table' && blk.headers) {
+          return (
+            <div key={idx} className="doc-table-wrap" onClick={(e) => e.stopPropagation()}>
+              <table className="doc-table">
+                <thead>
+                  <tr>
+                    {blk.headers.map((h, hIdx) => (
+                      <th key={hIdx}>{renderInlineHighlights(h, [], () => {})}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(blk.rows || []).map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {blk.headers!.map((_, cIdx) => (
+                        <td key={cIdx}>{renderInlineHighlights(row[cIdx] || '', [], () => {})}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
         }
         const txt = blk.text || '';
         const blockHls = item.highlights.filter((h) => h.paragraphIndex === idx);
@@ -898,13 +1072,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           <div className="hud-right">
             {isPdfMaterial && (
               <div className="hud-seg">
-                <button className={prefs.pdfViewMode === 'original' ? 'active' : ''} onClick={() => onUpdatePrefs({ pdfViewMode: 'original' })}>Original</button>
-                <button className={prefs.pdfViewMode === 'reflow' ? 'active' : ''} onClick={() => onUpdatePrefs({ pdfViewMode: 'reflow' })}>Reflow</button>
+                <button className={sessionPdfMode === 'original' ? 'active' : ''} onClick={() => setSessionPdfMode('original')}>Original</button>
+                <button className={sessionPdfMode === 'reflow' ? 'active' : ''} onClick={() => setSessionPdfMode('reflow')}>Reflow</button>
               </div>
             )}
             {!showOriginalPdf && !isMediaOnly && (
               <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenFormatter(); }}>▤ Format</button>
             )}
+            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenSummary(); }}>📋 Summary</button>
             <button className="hud-btn" onClick={() => { setRailOpen(true); setActivePanel('aa'); setHudVisible(false); }}>Aa</button>
             <button className="hud-btn" onClick={onOpenExport}>↗ Export</button>
           </div>
@@ -1187,25 +1362,45 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         )}
       </footer>
 
-      {/* STEP 1: Unified Clean Selection Bar (Single Row — NO Graft!) */}
+      {/* STEP 1: Unified Clean Selection Bar (Single Row — Zero Selection Drop on Tap!) */}
       {selectionState && !editingHighlight && (
-        <div className="selection-popup" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="selection-popup"
+          onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="sel-row">
             <button
               className="sel-btn accent"
               onClick={() => {
-                const newId = onAddHighlight(
-                  selectionState.pIdx,
-                  selectionState.text,
-                  'amber',
-                  'highlight',
-                  undefined,
-                  selectionState.pageNum || currentLogicalPage,
-                  selectionState.rects
-                );
+                let firstId = '';
+                if (!showOriginalPdf && selectionState.segments && selectionState.segments.length > 0) {
+                  selectionState.segments.forEach((seg, sIdx) => {
+                    const id = onAddHighlight(
+                      seg.pIdx,
+                      seg.text,
+                      'amber',
+                      'highlight',
+                      undefined,
+                      selectionState.pageNum || currentLogicalPage
+                    );
+                    if (sIdx === 0) firstId = id;
+                  });
+                } else {
+                  firstId = onAddHighlight(
+                    selectionState.pIdx,
+                    selectionState.text,
+                    'amber',
+                    'highlight',
+                    undefined,
+                    selectionState.pageNum || currentLogicalPage,
+                    selectionState.rects
+                  );
+                }
                 setSelectionState(null);
                 try { window.getSelection()?.removeAllRanges(); } catch {}
-                setEditingHighlightId(newId);
+                if (firstId) setEditingHighlightId(firstId);
               }}
             >
               🖍 Highlight
@@ -1410,6 +1605,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           >
             ✎
           </button>
+          <button className="rail-btn" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenSummary(); }} title="Material Summary & Brief">📋</button>
           <button className={`rail-btn ${activePanel === 'notes' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'notes' ? 'none' : 'notes')} title="Notes, Sketchpad & Highlights">🗒</button>
           <button className={`rail-btn ${activePanel === 'voice' || speaking ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'voice' ? 'none' : 'voice')} title="Voice Narration">🎧</button>
           <button className={`rail-btn ${activePanel === 'search' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'search' ? 'none' : 'search')} title="Search in Material">⌕</button>
@@ -1425,7 +1621,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             <>
               <div className="stepper-row" style={{ marginBottom: 8 }}>
                 {(['original', 'reflow'] as PdfViewMode[]).map((m) => (
-                  <button key={m} className={prefs.pdfViewMode === m ? 'active' : ''} onClick={() => onUpdatePrefs({ pdfViewMode: m })}>
+                  <button key={m} className={sessionPdfMode === m ? 'active' : ''} onClick={() => setSessionPdfMode(m)}>
                     {m === 'original' ? 'Original Page' : 'Clean Reflow'}
                   </button>
                 ))}
@@ -1706,6 +1902,34 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       )}
 
       {/* Fullscreen Preview for Saved Handwritten Sketch */}
+            {/* Fullscreen Tap-to-Zoom Lightbox for Clipped Diagrams & Charts */}
+      {previewDiagram && (
+        <div className="modal-backdrop" onClick={() => setPreviewDiagram(null)}>
+          <div className="modal-sheet wide-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>Diagram &amp; Figure Viewer</h2>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="pill" onClick={() => setDiagramZoomed((z) => !z)}>
+                  {diagramZoomed ? '100% Fit' : '180% Zoom'}
+                </button>
+                <button className="icon-btn" onClick={() => setPreviewDiagram(null)}>✕</button>
+              </div>
+            </div>
+            <div className="diagram-lightbox-scroll">
+              <img
+                src={previewDiagram.src}
+                alt={previewDiagram.caption || 'Diagram'}
+                className={`diagram-lightbox-img ${diagramZoomed ? 'zoomed' : ''}`}
+                onClick={() => setDiagramZoomed((z) => !z)}
+              />
+            </div>
+            {previewDiagram.caption && (
+              <p className="modal-desc" style={{ marginTop: 10, marginBottom: 0 }}>{previewDiagram.caption}</p>
+            )}
+          </div>
+        </div>
+      )}
+
       {previewSketchUrl && (
         <div className="modal-backdrop" onClick={() => setPreviewSketchUrl(null)}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>

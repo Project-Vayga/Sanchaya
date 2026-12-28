@@ -40,10 +40,20 @@ export type HighlightStyle = 'highlight' | 'underline';
 export type GateStatus = 'pending' | 'accepted' | 'held' | 'rejected';
 
 export interface ContentBlock {
-  type: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li' | 'img' | 'hr';
+  type: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li' | 'img' | 'hr' | 'table';
   text?: string;
   src?: string;
   alt?: string;
+  caption?: string;
+  headers?: string[];
+  rows?: string[][];
+}
+
+export interface MaterialSummary {
+  overview: string;
+  takeaways: string[];
+  generatedAt: string;
+  sourceNote?: string;
 }
 
 export interface HighlightRect {
@@ -127,6 +137,7 @@ export interface SanchayaItem {
   hasLocalBlob?: boolean;
   paragraphs: string[];
   blocks?: ContentBlock[];
+  summary?: MaterialSummary;
   highlights: HighlightItem[];
   notes?: NoteItem[];
   sketchNotes?: SketchNoteItem[];

@@ -17,6 +17,7 @@ import {
   koshAutoTagAndDescribe,
   koshBundleImportEnrich,
   koshGenerateBespokeSvgCover,
+  koshGenerateMaterialSummary,
   koshGenerateRasterCoverArt,
 } from './lib/koshRouter';
 import { reExtractPdfCoverFromBlob } from './lib/coverGenerator';
@@ -36,6 +37,7 @@ import type {
   KoshCatalogModel,
   KoshPrefs,
   KoshRuntimeSession,
+  MaterialSummary,
   ReaderPrefs,
   SanchayaItem,
   SketchStroke,
@@ -55,9 +57,10 @@ import { KoshModal } from './components/KoshModal';
 import { ExportModal } from './components/ExportModal';
 import { FormatterModal } from './components/FormatterModal';
 import { EditMaterialModal } from './components/EditMaterialModal';
+import { SummaryModal } from './components/SummaryModal';
 
 type Screen = 'shelves' | 'folder' | 'bookmarks' | 'reader' | 'mandala';
-type ActiveModal = 'none' | 'import' | 'kosh' | 'vault' | 'export' | 'tags' | 'formatter' | 'edit';
+type ActiveModal = 'none' | 'import' | 'kosh' | 'vault' | 'export' | 'tags' | 'formatter' | 'edit' | 'summary';
 
 interface NavSnapshot {
   app: 'sanchaya';
@@ -98,6 +101,7 @@ export const App: React.FC = () => {
   const [activeShelfKey, setActiveShelfKey] = useState<string>('');
   const [activeItemId, setActiveItemId] = useState<string>('');
   const [editingItemId, setEditingItemId] = useState<string>('');
+  const [summaryItemId, setSummaryItemId] = useState<string>('');
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [importDefaultMode, setImportDefaultMode] = useState<'file' | 'url' | 'manual'>('file');
   const [prefillShare, setPrefillShare] = useState<{ url?: string; title?: string; text?: string } | null>(null);
@@ -230,6 +234,7 @@ export const App: React.FC = () => {
 
   const activeItem = vault.items.find((i) => i.id === activeItemId);
   const editingItem = vault.items.find((i) => i.id === editingItemId);
+  const summaryItem = vault.items.find((i) => i.id === summaryItemId);
   const koshKeyCount = Object.keys(koshSession.keys).filter((k) => Boolean(koshSession.keys[k])).length;
   const koshUnlocked = koshSession.accessMode !== 'locked' && koshKeyCount > 0;
   const existingShelfNames = vault.folders.map((f) => f.tag);
@@ -607,6 +612,46 @@ export const App: React.FC = () => {
     pushSnapshot({ screen: 'reader', itemId, modal: 'none' });
   };
 
+  const openSummaryModal = (itemId: string) => {
+    setSummaryItemId(itemId);
+    pushSnapshot({ modal: 'summary' });
+  };
+
+  const handleSaveMaterialSummary = (itemId: string, blurb: string, summary: MaterialSummary) => {
+    setVault((prev) => ({
+      ...prev,
+      items: prev.items.map((it) =>
+        it.id === itemId ? { ...it, description: blurb || it.description, summary } : it
+      ),
+    }));
+    notify('Summary saved offline');
+  };
+
+  const handleGenerateMaterialSummary = async (itemId: string) => {
+    const target = vault.items.find((i) => i.id === itemId);
+    if (!target) return;
+    if (!koshUnlocked) {
+      notify('Unlock Yantra Kosh (🔑) to generate a reading brief.');
+      pushSnapshot({ modal: 'kosh' });
+      return;
+    }
+    setBusyItemId(itemId);
+    try {
+      const res = await koshGenerateMaterialSummary(target, koshCatalog, koshPrefs, koshSession);
+      setVault((prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === itemId
+            ? { ...it, description: res.blurb || it.description, summary: res.summary }
+            : it
+        ),
+      }));
+      notify('Summary & blurb saved offline');
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
   const openEditModal = (itemId: string) => {
     setEditingItemId(itemId);
     pushSnapshot({ modal: 'edit' });
@@ -755,6 +800,17 @@ export const App: React.FC = () => {
             setVault((prev) => ({ ...prev, bookmarks: [bm, ...prev.bookmarks] }));
             notify(`Saved "${bm.title}" to Bookmarks`);
           }}
+        />
+      )}
+
+      {activeModal === 'summary' && summaryItem && (
+        <SummaryModal
+          item={summaryItem}
+          koshUnlocked={koshUnlocked}
+          onClose={stepBack}
+          onGenerateSummary={() => handleGenerateMaterialSummary(summaryItem.id)}
+          onSaveSummary={(blurb, summary) => handleSaveMaterialSummary(summaryItem.id, blurb, summary)}
+          onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
         />
       )}
 
@@ -1015,6 +1071,7 @@ export const App: React.FC = () => {
               items: prev.items.map((it) => (it.id === activeItem.id ? { ...it, hasLocalBlob: true } : it)),
             }));
           }}
+          onOpenSummary={() => openSummaryModal(activeItem.id)}
           onOpenEditMaterial={() => openEditModal(activeItem.id)}
           onOpenFormatter={() => pushSnapshot({ modal: 'formatter' })}
           onOpenExport={() => {
@@ -1133,6 +1190,7 @@ export const App: React.FC = () => {
           }}
           onOpenItem={openItem}
           onEditItem={openEditModal}
+          onOpenSummary={openSummaryModal}
           onExportItem={(id) => {
             setExportInitialIds([id]);
             pushSnapshot({ modal: 'export' });
@@ -1179,6 +1237,7 @@ export const App: React.FC = () => {
           busyItemId={busyItemId}
           onOpenItem={openItem}
           onEditItem={openEditModal}
+          onOpenSummary={openSummaryModal}
           onOpenImport={() => {
             setImportDefaultMode('file');
             pushSnapshot({ modal: 'import' });

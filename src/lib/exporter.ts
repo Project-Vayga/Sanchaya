@@ -13,11 +13,15 @@ export interface CompileExportOptions {
   coverDate: string;
   coverImageDataUrl?: string;
   includeHighlights: boolean;
+  includeSummaries?: boolean;
   items: SanchayaItem[];
 }
 
 function sanitizeWinAnsi(input: string): string {
   return input
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/\u2014/g, ' -- ')
@@ -258,11 +262,50 @@ async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
     page.drawText(sanitizeWinAnsi(item.author), { x: margin, y, size: 10, font: serifItalic, color: muted });
     y -= 28;
 
+    if (opts.includeSummaries && item.summary) {
+      if (y < 120) {
+        page = pdfDoc.addPage([pageW, pageH]);
+        y = pageH - 64;
+      }
+      page.drawText('EXECUTIVE SUMMARY', { x: margin, y, size: 9.5, font: mono, color: terracotta });
+      y -= 16;
+      for (const l of wrapLines(item.summary.overview, 74)) {
+        if (y < 64) { page = pdfDoc.addPage([pageW, pageH]); y = pageH - 64; }
+        page.drawText(l, { x: margin, y, size: 11, font: serifItalic, color: muted });
+        y -= 16;
+      }
+      for (const tk of item.summary.takeaways) {
+        for (const l of wrapLines('* ' + tk, 72)) {
+          if (y < 64) { page = pdfDoc.addPage([pageW, pageH]); y = pageH - 64; }
+          page.drawText(l, { x: margin + 8, y, size: 10.5, font: serif, color: ink });
+          y -= 15;
+        }
+      }
+      y -= 10;
+    }
+
     const blocks = item.blocks && item.blocks.length > 0
       ? item.blocks
       : item.paragraphs.map((text) => ({ type: 'p' as const, text }));
 
     for (const blk of blocks) {
+      if (blk.type === 'table' && blk.headers) {
+        y -= 4;
+        for (const l of wrapLines(blk.headers.join(' | '), 74)) {
+          if (y < 64) { page = pdfDoc.addPage([pageW, pageH]); y = pageH - 64; }
+          page.drawText(l, { x: margin, y, size: 9.5, font: serifBold, color: terracotta });
+          y -= 14;
+        }
+        for (const row of blk.rows || []) {
+          for (const l of wrapLines(row.join(' | '), 74)) {
+            if (y < 64) { page = pdfDoc.addPage([pageW, pageH]); y = pageH - 64; }
+            page.drawText(l, { x: margin + 4, y, size: 9.5, font: serif, color: ink });
+            y -= 14;
+          }
+        }
+        y -= 8;
+        continue;
+      }
       if (!blk.text) continue;
       const isHeading = blk.type === 'h1' || blk.type === 'h2' || blk.type === 'h3';
       const font = isHeading ? serifBold : blk.type === 'blockquote' ? serifItalic : serif;
@@ -373,8 +416,25 @@ blockquote { border-left: 3px solid #d8522b; padding-left: 1em; font-style: ital
       ? item.blocks
       : item.paragraphs.map((text) => ({ type: 'p' as const, text }));
 
-    const bodyHtml = blocks
+    const summaryHtml =
+      opts.includeSummaries && item.summary
+        ? `<section style="background:#f3eee4;padding:10px 14px;border-left:3px solid #d8522b;margin:1em 0;">
+            <p style="font-size:0.8em;text-transform:uppercase;color:#d8522b;margin:0 0 6px;">Summary</p>
+            <p>${escapeXml(item.summary.overview)}</p>
+            ${item.summary.takeaways.length > 0 ? `<ul>${item.summary.takeaways.map((t) => `<li>${escapeXml(t)}</li>`).join('')}</ul>` : ''}
+          </section>`
+        : '';
+
+    const bodyHtml = summaryHtml + blocks
       .map((b) => {
+        if (b.type === 'img' && b.src) {
+          return `<figure><img src="${escapeXml(b.src)}" alt="${escapeXml(b.alt || 'Diagram')}" style="max-width:100%"/>${b.caption ? `<figcaption>${escapeXml(b.caption)}</figcaption>` : ''}</figure>`;
+        }
+        if (b.type === 'table' && b.headers) {
+          const ths = b.headers.map((h) => `<th style="border:1px solid #ccc;padding:4px 6px;background:#f3eee4;">${escapeXml(h)}</th>`).join('');
+          const trs = (b.rows || []).map((r) => `<tr>${r.map((c) => `<td style="border:1px solid #ccc;padding:4px 6px;">${escapeXml(c)}</td>`).join('')}</tr>`).join('');
+          return `<table style="border-collapse:collapse;width:100%;margin:1em 0;font-size:0.9em;"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+        }
         if (!b.text) return '';
         if (b.type === 'h1') return `<h2>${escapeXml(b.text)}</h2>`;
         if (b.type === 'h2' || b.type === 'h3') return `<h3>${escapeXml(b.text)}</h3>`;
@@ -461,7 +521,24 @@ async function exportAsDocx(opts: CompileExportOptions): Promise<void> {
       ? item.blocks
       : item.paragraphs.map((text) => ({ type: 'p' as const, text }));
 
+    if (opts.includeSummaries && item.summary) {
+      parts.push(wP('Executive Summary', 'Heading3', true, false, 22));
+      parts.push(wP(item.summary.overview, undefined, false, true, 21));
+      item.summary.takeaways.forEach((tk) => parts.push(wP(`• ${tk}`, undefined, false, false, 21)));
+    }
+
     blocks.forEach((b) => {
+      if (b.type === 'table' && b.headers) {
+        const allRows = [b.headers, ...(b.rows || [])];
+        const rowsXml = allRows
+          .map(
+            (r, rIdx) =>
+              `<w:tr>${r.map((c) => `<w:tc>${wP(c, undefined, rIdx === 0, false, 20)}</w:tc>`).join('')}</w:tr>`
+          )
+          .join('');
+        parts.push(`<w:tbl>${rowsXml}</w:tbl>`);
+        return;
+      }
       if (!b.text) return;
       if (b.type === 'h1') parts.push(wP(b.text, 'Heading2', true, false, 28));
       else if (b.type === 'h2' || b.type === 'h3') parts.push(wP(b.text, 'Heading3', true, false, 24));
@@ -572,6 +649,16 @@ async function exportAsMandalaJson(opts: CompileExportOptions): Promise<void> {
       note: item.description,
       tags: item.tags,
     });
+
+    if (opts.includeSummaries && item.summary) {
+      nodes.push({
+        id: `sum-${item.id}`,
+        parentId: matNodeId,
+        label: `Summary: ${item.summary.overview.slice(0, 140)}`,
+        kind: 'note',
+        note: [item.summary.overview, ...item.summary.takeaways.map((t) => `• ${t}`)].join('\n'),
+      });
+    }
 
     if (opts.includeHighlights) {
       item.highlights.forEach((h) => {

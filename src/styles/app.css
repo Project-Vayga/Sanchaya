@@ -2452,3 +2452,209 @@
 .mini-hl-dot.dot-sage { background: #7DA070; }
 .mini-hl-dot.dot-indigo { background: #637EB8; }
 .mini-hl-dot.dot-terracotta { background: #D8522B; }
+
+
+/* === Sanchaya v0.8: In-Place Tables, Zoomable Diagrams, Inline Code & Material Summary === */
+.inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: rgba(28, 30, 33, 0.08);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.theme-dark .inline-code {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* Structured Responsive Sutra Tables */
+.doc-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 1.1em 0;
+  border: 1px solid rgba(28, 30, 33, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.52);
+  break-inside: avoid;
+  -webkit-overflow-scrolling: touch;
+}
+
+.theme-dark .doc-table-wrap {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-sans);
+  font-size: 0.82em;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.doc-table thead th {
+  background: rgba(216, 82, 43, 0.10);
+  color: inherit;
+  font-weight: 600;
+  padding: 9px 11px;
+  border-bottom: 1px solid rgba(28, 30, 33, 0.16);
+  white-space: nowrap;
+}
+
+.theme-dark .doc-table thead th {
+  background: rgba(216, 82, 43, 0.22);
+  border-bottom-color: rgba(255, 255, 255, 0.18);
+}
+
+.doc-table tbody td {
+  padding: 8px 11px;
+  border-bottom: 1px solid rgba(28, 30, 33, 0.08);
+  vertical-align: top;
+}
+
+.theme-dark .doc-table tbody td {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.doc-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Inline Figures, Captions & Tap-to-Zoom Lightbox */
+.doc-figure {
+  margin: 1.1em 0;
+  padding: 0;
+  break-inside: avoid;
+}
+
+.doc-inline-img.zoomable {
+  cursor: zoom-in;
+  display: block;
+  max-width: 100%;
+  max-height: 54dvh;
+  margin: 0 auto;
+  border-radius: 10px;
+  border: 1px solid rgba(28, 30, 33, 0.12);
+}
+
+.doc-figcaption {
+  margin-top: 6px;
+  font-family: var(--font-sans);
+  font-size: 0.78em;
+  color: var(--ink-muted);
+  text-align: center;
+  font-style: italic;
+}
+
+.diagram-lightbox-scroll {
+  max-height: 68dvh;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  text-align: center;
+  padding: 8px;
+}
+
+.diagram-lightbox-img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  cursor: zoom-in;
+  transition: width 0.2s ease;
+}
+
+.diagram-lightbox-img.zoomed {
+  max-width: none;
+  width: 180%;
+  cursor: zoom-out;
+}
+
+/* Material Summary & Blurb UI (Reader + Shelf Cards + Modal) */
+.inline-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.inline-summary-pill {
+  border: 1px solid rgba(28, 30, 33, 0.18);
+  background: rgba(28, 30, 33, 0.05);
+  color: inherit;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.theme-dark .inline-summary-pill {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.inline-summary-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border-left: 3px solid var(--terracotta);
+  background: rgba(216, 82, 43, 0.06);
+  font-family: var(--font-sans);
+  font-size: 0.85em;
+  line-height: 1.5;
+  text-align: left;
+  break-inside: avoid;
+}
+
+.theme-dark .inline-summary-card {
+  background: rgba(216, 82, 43, 0.14);
+}
+
+.inline-summary-overview {
+  margin: 0 0 8px;
+}
+
+.inline-summary-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mini-summary-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 4px;
+  opacity: 0.82;
+}
+
+.summary-blurb-line {
+  margin: 6px 0 0;
+  font-family: var(--font-serif);
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.summary-overview-text {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.58;
+  color: var(--ink);
+}
+
+.summary-takeaways-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.8px;
+  line-height: 1.5;
+  color: var(--ink);
+}

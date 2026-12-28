@@ -25,6 +25,7 @@ interface ShelvesScreenProps {
   onOpenShelf: (shelfKey: string) => void;
   onOpenItem: (itemId: string) => void;
   onEditItem: (itemId: string) => void;
+  onOpenSummary: (itemId: string) => void;
   onExportItem: (itemId: string) => void;
   onDeleteItem: (itemId: string) => void;
   onGenerateSvgCover: (itemId: string) => void;
@@ -65,6 +66,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onOpenShelf,
   onOpenItem,
   onEditItem,
+  onOpenSummary,
   onExportItem,
   onDeleteItem,
   onGenerateSvgCover,
@@ -414,20 +416,32 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                       )}
                       <div className="item-card-meta">
                         <span>{it.sizeLabel} · {it.progress}%</span>
-                        <button
-                          className="dots-btn"
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          {it.summary && (
+                            <button
+                              className="mini-summary-btn"
+                              title="View Saved Summary"
+                              onClick={(e) => { e.stopPropagation(); onOpenSummary(it.id); }}
+                            >
+                              📋
+                            </button>
+                          )}
+                          <button
+                            className="dots-btn"
                           onClick={(e) => {
                             e.stopPropagation();
                             setItemMenuId(itemMenuId === it.id ? null : it.id);
                           }}
-                        >
-                          ⋯
-                        </button>
+                          >
+                            ⋯
+                          </button>
+                        </div>
                       </div>
                     </div>
 
                     {itemMenuId === it.id && (
                       <div className="context-menu" onClick={(e) => e.stopPropagation()}>
+                        <button onClick={() => { onOpenSummary(it.id); setItemMenuId(null); }}>📋 Summary &amp; Brief</button>
                         <button onClick={() => { onEditItem(it.id); setItemMenuId(null); }}>✎ Edit Material, Tags &amp; Cover</button>
                         <button onClick={() => { onGenerateSvgCover(it.id); setItemMenuId(null); }}>
                           {koshUnlocked ? '✦ Free AI SVG Cover' : '🔑 Unlock Kosh for AI SVG Cover'}

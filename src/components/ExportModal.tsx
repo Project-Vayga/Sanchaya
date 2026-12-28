@@ -38,6 +38,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     items.find((i) => i.id === initialSelectedIds?.[0])?.coverDataUrl
   );
   const [includeHighlights, setIncludeHighlights] = useState(true);
+  const [includeSummaries, setIncludeSummaries] = useState(true);
   const [format, setFormat] = useState<ExportFormat>('pdf');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -102,6 +103,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         coverDate,
         coverImageDataUrl: coverImage,
         includeHighlights,
+        includeSummaries,
         items: orderedItems,
       });
       setStatus(
@@ -197,6 +199,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <label className="checkbox-row">
                 <input type="checkbox" checked={includeHighlights} onChange={(e) => setIncludeHighlights(e.target.checked)} />
                 <span>Include Highlights, Typed Notes &amp; Handwritten Sketches</span>
+              </label>
+              <label className="checkbox-row">
+                <input type="checkbox" checked={includeSummaries} onChange={(e) => setIncludeSummaries(e.target.checked)} />
+                <span>Include Material Summaries (when saved)</span>
               </label>
             </div>
           </div>

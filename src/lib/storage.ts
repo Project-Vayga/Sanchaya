@@ -40,7 +40,7 @@ function inferMaterialType(item: Partial<SanchayaItem>): MaterialType {
 function isBadDescription(desc: string, title: string): boolean {
   const d = desc.trim().toLowerCase();
   const t = title.trim().toLowerCase();
-  if (d.length < 7) return true;
+  if (d.length < 8) return true;
   if (d.startsWith('linked youtube material saved')) return true;
   if (d.startsWith('youtube video study material')) return true;
   if (t.length > 14 && (d === t || d.startsWith(t.slice(0, Math.min(28, t.length))))) return true;
@@ -124,10 +124,18 @@ function migrateVault(raw: VaultState | undefined): VaultState {
         notes: Array.isArray(it.notes) ? it.notes : [],
         sketchNotes: Array.isArray(it.sketchNotes) ? it.sketchNotes : [],
         highlights: (it.highlights || []).map((h) => ({ ...h, style: h.style || 'highlight' })),
-        blocks:
-          it.blocks && it.blocks.length > 0
-            ? it.blocks
-            : (it.paragraphs || []).map((text) => ({ type: 'p' as const, text })),
+        blocks: (() => {
+          const rawBlocks =
+            it.blocks && it.blocks.length > 0
+              ? it.blocks
+              : (it.paragraphs || []).map((text) => ({ type: 'p' as const, text }));
+          if (rawBlocks.length > 1 && rawBlocks[0].text) {
+            const normA = rawBlocks[0].text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+            const normB = (it.title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+            if (normB.length > 8 && normA === normB) return rawBlocks.slice(1);
+          }
+          return rawBlocks;
+        })(),
       };
     });
 
@@ -148,10 +156,11 @@ function migrateVault(raw: VaultState | undefined): VaultState {
   return {
     ...EMPTY_VAULT,
     ...raw,
-    schemaVersion: 7,
+    schemaVersion: 8,
     readerPrefs: {
       ...EMPTY_VAULT.readerPrefs,
       ...(raw.readerPrefs || {}),
+      pdfViewMode: 'original',
       pdfFitMode: raw.readerPrefs?.pdfFitMode || 'fit-width',
       pdfAutoCrop: Boolean(raw.readerPrefs?.pdfAutoCrop),
     },
@@ -175,7 +184,7 @@ export async function loadVault(): Promise<VaultState> {
       req.onerror = () => resolve(undefined);
     });
     const migrated = migrateVault(raw);
-    if (!raw || (raw.schemaVersion || 1) < 7) await saveVault(migrated);
+    if (!raw || (raw.schemaVersion || 1) < 8) await saveVault(migrated);
     return migrated;
   } catch {
     return EMPTY_VAULT;
@@ -187,7 +196,7 @@ export async function saveVault(state: VaultState): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STATE_STORE, 'readwrite');
-      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 7 }, KEY);
+      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 8 }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
