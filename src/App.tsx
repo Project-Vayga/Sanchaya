@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EMPTY_KOSH_SESSION, EMPTY_VAULT, SMART_SHELF_UNSORTED, SMART_SHELF_VIDEOS } from './data/seedVault';
-import { deleteFileBlob, loadFileBlob, loadVault, saveFileBlob, saveVault } from './lib/storage';
+import { deleteFileBlob, listLocalBlobIds, loadFileBlob, loadVault, saveFileBlob, saveVault } from './lib/storage';
 import {
   fetchOpenRouterImageModels,
   fetchOpenRouterLiveModels,
@@ -8,11 +8,21 @@ import {
   loadKoshCatalog,
 } from './lib/koshCatalog';
 import {
+  clearCachedGoogleAuth,
+  getCachedGoogleAuth,
   loadKoshPrefs,
   loadLegacyOpenRouterKey,
+  requestGoogleDriveToken,
   saveKoshPrefs,
   tryAutoUnlockSavedSession,
 } from './lib/koshVault';
+import {
+  downloadCloudItemBlob,
+  exportLocalBackupJson,
+  mergeVaultStates,
+  parseLocalBackupJson,
+  syncVaultWithGoogleDrive,
+} from './lib/driveSync';
 import {
   koshAutoTagAndDescribe,
   koshBundleImportEnrich,
@@ -112,7 +122,12 @@ export const App: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [syncStatusText, setSyncStatusText] = useState<string | null>(null);
+  const [googleAuth, setGoogleAuth] = useState(() => getCachedGoogleAuth());
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const vaultRef = useRef<VaultState>(EMPTY_VAULT);
+  const syncingRef = useRef(false);
+  const skipNextAutoSyncRef = useRef(true);
   const [busyShelfName, setBusyShelfName] = useState<string | null>(null);
   const [downloadingBmId, setDownloadingBmId] = useState<string | null>(null);
   const [globalToast, setGlobalToast] = useState<string | null>(null);
@@ -128,8 +143,16 @@ export const App: React.FC = () => {
   // Load Vault + Auto-Unlock remembered Yantra Kosh Vault + Sync Live Catalog & Image Models
   useEffect(() => {
     loadVault().then((loaded) => {
+      vaultRef.current = loaded;
       setVault(loaded);
       setHydrated(true);
+      const cached = getCachedGoogleAuth();
+      if (cached) setGoogleAuth(cached);
+      if (loaded.vaultConfig.provider === 'google' && cached?.accessToken) {
+        window.setTimeout(() => {
+          runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+        }, 700);
+      }
     });
     tryAutoUnlockSavedSession().then((restored) => {
       if (restored) setKoshSession(restored);
@@ -147,8 +170,32 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    vaultRef.current = vault;
     if (hydrated) saveVault(vault);
   }, [vault, hydrated]);
+
+  // Quiet background auto-sync 6s after edits when Google Drive is active & token is valid
+  useEffect(() => {
+    if (!hydrated || vault.vaultConfig.provider !== 'google') return;
+    if (skipNextAutoSyncRef.current) {
+      skipNextAutoSyncRef.current = false;
+      return;
+    }
+    const cached = getCachedGoogleAuth();
+    if (!cached?.accessToken) return;
+    const timer = window.setTimeout(() => {
+      if (!syncingRef.current) {
+        runGoogleDriveSync({ interactive: false, quiet: true }).catch(() => {});
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [
+    hydrated,
+    vault.items,
+    vault.bookmarks,
+    vault.folders,
+    vault.vaultConfig.provider,
+  ]);
 
   // Anchored In-App Back History Stack
   useEffect(() => {
@@ -252,12 +299,154 @@ export const App: React.FC = () => {
     return it.tags.includes(activeShelfKey);
   });
 
-  const triggerSync = () => {
+  const ensureGoogleToken = async (interactive = true): Promise<string> => {
+    const cached = getCachedGoogleAuth();
+    if (cached?.accessToken) {
+      setGoogleAuth(cached);
+      return cached.accessToken;
+    }
+    if (!interactive) throw new Error('AUTH_NEEDED');
+    const token = await requestGoogleDriveToken(koshPrefs.googleClientId, '');
+    const fresh = getCachedGoogleAuth();
+    if (fresh) setGoogleAuth(fresh);
+    return token;
+  };
+
+  const runGoogleDriveSync = async (opts: {
+    interactive?: boolean;
+    quiet?: boolean;
+    overrideFolderName?: string;
+  } = {}) => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
     setSyncing(true);
-    window.setTimeout(() => {
-      setVault((prev) => ({ ...prev, vaultConfig: { ...prev.vaultConfig, lastSyncedAt: new Date().toISOString() } }));
+    setSyncStatusText('Connecting to Google Drive…');
+
+    try {
+      const token = await ensureGoogleToken(opts.interactive !== false);
+      const latestAuth = getCachedGoogleAuth();
+      const baseVault = vaultRef.current;
+      const workingVault: VaultState = opts.overrideFolderName
+        ? {
+            ...baseVault,
+            vaultConfig: createRelocatedConfig('google', opts.overrideFolderName, baseVault.vaultConfig),
+          }
+        : baseVault;
+
+      const res = await syncVaultWithGoogleDrive({
+        accessToken: token,
+        localVault: workingVault,
+        googleEmail: latestAuth?.email,
+        onProgress: (msg) => setSyncStatusText(msg),
+      });
+
+      skipNextAutoSyncRef.current = true;
+      vaultRef.current = res.mergedVault;
+      setVault(res.mergedVault);
+
+      if (!opts.quiet) {
+        const parts: string[] = [];
+        if (res.pulledNewItems > 0) parts.push(`+${res.pulledNewItems} material${res.pulledNewItems === 1 ? '' : 's'}`);
+        if (res.pulledNewBookmarks > 0) parts.push(`+${res.pulledNewBookmarks} bookmark${res.pulledNewBookmarks === 1 ? '' : 's'}`);
+        if (res.uploadedBlobs > 0) parts.push(`↑${res.uploadedBlobs} file${res.uploadedBlobs === 1 ? '' : 's'}`);
+        notify(`Synced with My Drive/${res.folderName}/${parts.length > 0 ? ` (${parts.join(', ')})` : ''}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Drive sync failed.';
+      if (msg === 'AUTH_EXPIRED') {
+        clearCachedGoogleAuth();
+        setGoogleAuth(null);
+        if (!opts.quiet) notify('Google session expired — tap Sync to reconnect.');
+      } else if (msg !== 'AUTH_NEEDED' && !opts.quiet) {
+        notify(msg);
+      }
+      if (!opts.quiet) throw err;
+    } finally {
+      syncingRef.current = false;
       setSyncing(false);
-    }, 550);
+      setSyncStatusText(null);
+    }
+  };
+
+  const triggerSync = () => {
+    if (vault.vaultConfig.provider !== 'google') {
+      pushSnapshot({ modal: 'vault' });
+      return;
+    }
+    runGoogleDriveSync({ interactive: true, quiet: false }).catch(() => {});
+  };
+
+  const handleDownloadCloudItem = async (itemId: string): Promise<boolean> => {
+    const target = vaultRef.current.items.find((i) => i.id === itemId);
+    if (!target) return false;
+    if (target.storage !== 'cloud-only') return true;
+    if (!target.driveFileId) {
+      setVault((prev) => ({
+        ...prev,
+        items: prev.items.map((it) => (it.id === itemId ? { ...it, storage: 'local' } : it)),
+      }));
+      return true;
+    }
+
+    setBusyItemId(itemId);
+    try {
+      const token = await ensureGoogleToken(true);
+      notify(`Downloading ${target.sourceFileName || target.title} from Google Drive…`);
+      const ok = await downloadCloudItemBlob(token, target);
+      if (ok) {
+        setVault((prev) => ({
+          ...prev,
+          items: prev.items.map((it) => (it.id === itemId ? { ...it, storage: 'local', hasLocalBlob: true } : it)),
+        }));
+        notify('Downloaded offline');
+      }
+      return ok;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not download file from Drive.';
+      if (msg === 'AUTH_EXPIRED') {
+        clearCachedGoogleAuth();
+        setGoogleAuth(null);
+        notify('Google session expired — tap again to reconnect and download.');
+      } else {
+        notify(msg);
+      }
+      return false;
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const handleDownloadAllCloudFiles = async () => {
+    const pending = vaultRef.current.items.filter((i) => i.storage === 'cloud-only' && i.driveFileId);
+    if (pending.length === 0) return;
+    setSyncing(true);
+    try {
+      const token = await ensureGoogleToken(true);
+      let done = 0;
+      for (const it of pending) {
+        setSyncStatusText(`Downloading ${done + 1}/${pending.length}: ${it.title.slice(0, 28)}…`);
+        await downloadCloudItemBlob(token, it);
+        done++;
+        setVault((prev) => ({
+          ...prev,
+          items: prev.items.map((x) => (x.id === it.id ? { ...x, storage: 'local', hasLocalBlob: true } : x)),
+        }));
+      }
+      notify(`Downloaded ${done} file${done === 1 ? '' : 's'} for offline reading`);
+    } finally {
+      setSyncing(false);
+      setSyncStatusText(null);
+    }
+  };
+
+  const handleImportBackupFile = async (file: File) => {
+    const raw = await file.text();
+    const parsed = parseLocalBackupJson(raw);
+    const localBlobIds = await listLocalBlobIds();
+    const merged = mergeVaultStates(vaultRef.current, parsed, localBlobIds);
+    vaultRef.current = merged;
+    setVault(merged);
+    notify(`Imported backup (${merged.items.length} materials, ${merged.bookmarks.length} bookmarks)`);
   };
 
   const handleCreateShelf = (name: string) => {
@@ -602,7 +791,12 @@ export const App: React.FC = () => {
     }
   };
 
-  const openItem = (itemId: string) => {
+  const openItem = async (itemId: string) => {
+    const target = vaultRef.current.items.find((i) => i.id === itemId);
+    if (target && target.storage === 'cloud-only' && target.driveFileId) {
+      const downloaded = await handleDownloadCloudItem(itemId);
+      if (!downloaded) return;
+    }
     setVault((prev) => ({
       ...prev,
       items: prev.items.map((it) => (it.id === itemId ? { ...it, lastOpenedAt: new Date().toISOString() } : it)),
@@ -745,7 +939,11 @@ export const App: React.FC = () => {
         shelfId: 'all',
         jinaApiKey: koshPrefs.jinaApiKey,
       });
-      setVault((prev) => ({ ...prev, bookmarks: prev.bookmarks.filter((b) => b.id !== bm.id) }));
+      setVault((prev) => ({
+        ...prev,
+        bookmarks: prev.bookmarks.filter((b) => b.id !== bm.id),
+        deletedBookmarkIds: { ...(prev.deletedBookmarkIds || {}), [bm.id]: new Date().toISOString() },
+      }));
       await commitImportedItems([clipped], clipped.item.tags.length === 0);
       notify(`Moved "${clipped.item.title}" to Library`);
     } catch (err) {
@@ -877,10 +1075,35 @@ export const App: React.FC = () => {
           config={vault.vaultConfig}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
+          cloudOnlyCount={vault.items.filter((i) => i.storage === 'cloud-only').length}
+          googleConnected={Boolean(googleAuth?.accessToken && googleAuth.expiresAt > Date.now())}
+          googleEmail={googleAuth?.email || vault.vaultConfig.googleEmail || ''}
+          syncing={syncing}
+          syncStatusText={syncStatusText}
           onClose={stepBack}
-          onSaveVaultConfig={(provider: CloudProvider, customPath?: string) =>
-            setVault((prev) => ({ ...prev, vaultConfig: createRelocatedConfig(provider, customPath) }))
+          onConnectAndSyncGoogle={async (folderName: string) => {
+            await runGoogleDriveSync({ interactive: true, quiet: false, overrideFolderName: folderName });
+          }}
+          onSyncNow={async () => {
+            await runGoogleDriveSync({ interactive: true, quiet: false });
+          }}
+          onDownloadAllCloudFiles={handleDownloadAllCloudFiles}
+          onDisconnectGoogle={() => {
+            clearCachedGoogleAuth();
+            setGoogleAuth(null);
+            setVault((prev) => ({
+              ...prev,
+              vaultConfig: createRelocatedConfig('local', prev.vaultConfig.driveFolderName, prev.vaultConfig),
+            }));
+          }}
+          onSaveVaultConfig={(provider: CloudProvider, folderName?: string) =>
+            setVault((prev) => ({
+              ...prev,
+              vaultConfig: createRelocatedConfig(provider, folderName, prev.vaultConfig),
+            }))
           }
+          onExportBackup={() => exportLocalBackupJson(vault)}
+          onImportBackup={handleImportBackupFile}
         />
       )}
 
@@ -1164,6 +1387,14 @@ export const App: React.FC = () => {
         provider={vault.vaultConfig.provider}
         onOpenVault={() => pushSnapshot({ modal: 'vault' })}
         syncing={syncing}
+        syncLabel={
+          syncStatusText ||
+          (vault.vaultConfig.provider === 'google'
+            ? vault.vaultConfig.lastSyncedAt
+              ? `↻ Synced ${vault.vaultConfig.driveFolderName || 'Sanchaya'} · ${new Date(vault.vaultConfig.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+              : `↻ Tap to sync My Drive/${vault.vaultConfig.driveFolderName || 'Sanchaya'}/`
+            : '☁ Tap to enable Google Drive cross-device sync')
+        }
         onSyncNow={triggerSync}
       />
 
@@ -1189,6 +1420,7 @@ export const App: React.FC = () => {
             pushSnapshot({ screen: 'folder', folderTag: key, modal: 'none' });
           }}
           onOpenItem={openItem}
+          onDownloadItem={(id) => { handleDownloadCloudItem(id); }}
           onEditItem={openEditModal}
           onOpenSummary={openSummaryModal}
           onExportItem={(id) => {
@@ -1197,7 +1429,12 @@ export const App: React.FC = () => {
           }}
           onDeleteItem={(id) => {
             deleteFileBlob(id);
-            setVault((prev) => ({ ...prev, items: prev.items.filter((it) => it.id !== id) }));
+            const now = new Date().toISOString();
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.filter((it) => it.id !== id),
+              deletedItemIds: { ...(prev.deletedItemIds || {}), [id]: now },
+            }));
           }}
           onGenerateSvgCover={(id) => { handleGenerateSvgCover(id).catch(() => {}); }}
           onRestoreOriginalCover={(id) => { handleRestoreOriginalCover(id); }}
@@ -1246,21 +1483,28 @@ export const App: React.FC = () => {
             setExportInitialIds([id]);
             pushSnapshot({ modal: 'export' });
           }}
-          onDownloadItem={(id) =>
-            setVault((prev) => ({
-              ...prev,
-              items: prev.items.map((it) => (it.id === id ? { ...it, storage: 'local' } : it)),
-            }))
-          }
-          onOffloadItem={(id) =>
+          onDownloadItem={(id) => { handleDownloadCloudItem(id); }}
+          onOffloadItem={(id) => {
+            const target = vaultRef.current.items.find((i) => i.id === id);
+            if (!target?.driveFileId) {
+              notify('Sync to Google Drive first before removing the local copy.');
+              return;
+            }
+            deleteFileBlob(id);
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) => (it.id === id ? { ...it, storage: 'cloud-only' } : it)),
-            }))
-          }
+            }));
+            notify('Removed local copy — stays safe in Google Drive (☁ Sync)');
+          }}
           onDeleteItem={(id) => {
             deleteFileBlob(id);
-            setVault((prev) => ({ ...prev, items: prev.items.filter((it) => it.id !== id) }));
+            const now = new Date().toISOString();
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.filter((it) => it.id !== id),
+              deletedItemIds: { ...(prev.deletedItemIds || {}), [id]: now },
+            }));
           }}
           onGenerateSvgCover={(id) => { handleGenerateSvgCover(id).catch(() => {}); }}
           onGenerateRasterCover={(id) => { handleGenerateRasterCover(id).catch(() => {}); }}
@@ -1280,7 +1524,14 @@ export const App: React.FC = () => {
           searchQuery={searchQuery}
           downloadingId={downloadingBmId}
           onDownloadToReadingRoom={handleDownloadBookmarkToLibrary}
-          onDeleteBookmark={(id) => setVault((prev) => ({ ...prev, bookmarks: prev.bookmarks.filter((b) => b.id !== id) }))}
+          onDeleteBookmark={(id) => {
+            const now = new Date().toISOString();
+            setVault((prev) => ({
+              ...prev,
+              bookmarks: prev.bookmarks.filter((b) => b.id !== id),
+              deletedBookmarkIds: { ...(prev.deletedBookmarkIds || {}), [id]: now },
+            }));
+          }}
           onOpenAddBookmark={() => {
             setImportDefaultMode('url');
             pushSnapshot({ modal: 'import' });

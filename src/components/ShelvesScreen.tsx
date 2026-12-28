@@ -24,6 +24,7 @@ interface ShelvesScreenProps {
   onResetShelfCover: (shelfName: string) => void;
   onOpenShelf: (shelfKey: string) => void;
   onOpenItem: (itemId: string) => void;
+  onDownloadItem?: (itemId: string) => void;
   onEditItem: (itemId: string) => void;
   onOpenSummary: (itemId: string) => void;
   onExportItem: (itemId: string) => void;
@@ -65,6 +66,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onResetShelfCover,
   onOpenShelf,
   onOpenItem,
+  onDownloadItem,
   onEditItem,
   onOpenSummary,
   onExportItem,
@@ -404,6 +406,15 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                     <div className={cov.isNativeBook ? 'cover-art-box' : 'editorial-art-box'}>
                       <img src={cov.src} alt={it.title} className="cover-art-img" onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = '0'; }} />
                       <span className="card-type-badge">{it.materialType}</span>
+                      {it.storage === 'cloud-only' && (
+                        <button
+                          className="cloud-dotted-badge"
+                          title="In Google Drive — tap to download offline"
+                          onClick={(e) => { e.stopPropagation(); onDownloadItem?.(it.id); }}
+                        >
+                          ☁ Sync
+                        </button>
+                      )}
                       {isBusy && <div className="busy-overlay">Working…</div>}
                     </div>
                     <div className="item-card-foot">

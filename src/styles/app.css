@@ -2658,3 +2658,20 @@
   line-height: 1.5;
   color: var(--ink);
 }
+
+
+/* === Sanchaya v0.9: Google Drive Sync Console === */
+.drive-prefix-pill {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.provider-card.planned-card {
+  opacity: 0.65;
+}

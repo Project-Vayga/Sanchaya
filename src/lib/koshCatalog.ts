@@ -131,12 +131,14 @@ export function getModelsForProvider(
   const seen = new Set<string>();
 
   if (canon === 'openrouter' && capabilityFilter === 'image_gen') {
-    const fallbackImageModels: KoshCatalogModel[] = [
-      { id: 'black-forest-labs/flux.1-schnell', name: 'FLUX.1 Schnell (Fast Paid Raster)', capabilities: ['image_gen'] },
-      { id: 'google/gemini-2.5-flash-image-preview', name: 'Gemini 2.5 Flash Image (Paid Raster)', capabilities: ['image_gen'] },
-      { id: 'bytedance-seed/seedream-4.5', name: 'Seedream 4.5 (Paid Raster)', capabilities: ['image_gen'] },
+    const recommendedImageModels: KoshCatalogModel[] = [
+      { id: 'recraft/recraft-v4.1-flash-v2', name: 'Recraft V4.1 Flash V2 ($0.007/img · Best Value)', capabilities: ['image_gen'] },
+      { id: 'meta/muse-image-2', name: 'Meta Muse Image 2 ($0.01/img · Editorial)', capabilities: ['image_gen'] },
+      { id: 'openai/gpt-image-2.5-flare', name: 'GPT Image 2.5 Flare (Fast)', capabilities: ['image_gen'] },
+      { id: 'google/gemini-nano-banana-3', name: 'Google Nano Banana 3 (Premium)', capabilities: ['image_gen'] },
+      { id: 'bytedance-seed/seedream-5.5', name: 'ByteDance Seedream 5.5 ($0.02/img)', capabilities: ['image_gen'] },
     ];
-    for (const m of [...liveOpenRouterImageModels, ...fallbackImageModels]) {
+    for (const m of [...recommendedImageModels, ...liveOpenRouterImageModels]) {
       if (/:batch$/i.test(m.id)) continue;
       if (!seen.has(m.id)) {
         seen.add(m.id);
@@ -144,6 +146,20 @@ export function getModelsForProvider(
       }
     }
     return out;
+  }
+
+  if (canon === 'google' && capabilityFilter === 'image_gen') {
+    const googleExtras: KoshCatalogModel[] = [
+      { id: 'gemini-nano-banana-3', name: 'Nano Banana 3 (Direct Gemini API · $0.0336)', capabilities: ['image_gen'] },
+      { id: 'gemini-nano-banana-2.1', name: 'Nano Banana 2.1 (Direct Gemini API)', capabilities: ['image_gen'] },
+      { id: 'imagen-4', name: 'Imagen 4 (Direct Gemini API)', capabilities: ['image_gen'] },
+    ];
+    for (const gm of googleExtras) {
+      if (!seen.has(gm.id)) {
+        seen.add(gm.id);
+        out.push(gm);
+      }
+    }
   }
 
   if (provider) {

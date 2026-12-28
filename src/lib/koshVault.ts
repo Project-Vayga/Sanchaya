@@ -454,22 +454,83 @@ declare global {
   }
 }
 
-export function requestGoogleDriveToken(clientId: string): Promise<string> {
+const GOOGLE_TOKEN_CACHE_KEY = 'sanchaya_google_oauth_v1';
+
+export interface CachedGoogleAuth {
+  accessToken: string;
+  expiresAt: number;
+  email: string;
+}
+
+export function getCachedGoogleAuth(): CachedGoogleAuth | null {
+  try {
+    const raw = window.sessionStorage.getItem(GOOGLE_TOKEN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedGoogleAuth;
+    if (parsed.accessToken && parsed.expiresAt > Date.now() + 60_000) {
+      return parsed;
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+export function setCachedGoogleAuth(auth: CachedGoogleAuth): void {
+  try {
+    window.sessionStorage.setItem(GOOGLE_TOKEN_CACHE_KEY, JSON.stringify(auth));
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearCachedGoogleAuth(): void {
+  try {
+    window.sessionStorage.removeItem(GOOGLE_TOKEN_CACHE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function fetchGoogleUserEmail(accessToken: string): Promise<string> {
+  try {
+    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return '';
+    const data = (await res.json()) as { email?: string };
+    return data.email || '';
+  } catch {
+    return '';
+  }
+}
+
+export function requestGoogleDriveToken(clientId: string, prompt: '' | 'consent' | 'select_account' = ''): Promise<string> {
   return new Promise((resolve, reject) => {
     const oauth2 = window.google?.accounts?.oauth2;
     if (!oauth2) {
-      reject(new Error('Google Sign-In script is still loading or blocked. You can also load a local .yantra-vault file below.'));
+      reject(new Error('Google Sign-In script is still loading or blocked. Check network or disable strict ad-blocking for accounts.google.com.'));
       return;
     }
     const client = oauth2.initTokenClient({
       client_id: clientId.trim() || DEFAULT_GOOGLE_CLIENT_ID,
       scope: GOOGLE_DRIVE_SCOPES,
-      callback: (resp) => {
-        if (resp.error || !resp.access_token) reject(new Error(resp.error || 'Google sign-in was cancelled.'));
-        else resolve(resp.access_token);
+      callback: async (resp) => {
+        if (resp.error || !resp.access_token) {
+          reject(new Error(resp.error || 'Google sign-in was cancelled.'));
+        } else {
+          const expiresInSec = Number(resp.expires_in || 3500);
+          const email = await fetchGoogleUserEmail(resp.access_token);
+          setCachedGoogleAuth({
+            accessToken: resp.access_token,
+            expiresAt: Date.now() + expiresInSec * 1000,
+            email,
+          });
+          resolve(resp.access_token);
+        }
       },
     });
-    client.requestAccessToken({ prompt: 'consent' });
+    client.requestAccessToken({ prompt });
   });
 }
 

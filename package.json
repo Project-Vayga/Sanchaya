@@ -1,8 +1,8 @@
 {
   "name": "sanchaya",
   "private": true,
-  "version": "0.8.0",
-  "description": "Sanchaya (VAYGA-006) \u2014 Calm Offline-First Library, Shelves, Universal Reader, Tables/Diagrams, Summaries & Yantra Kosh Studio",
+  "version": "0.9.0",
+  "description": "Sanchaya (VAYGA-006) \u2014 Calm Offline-First Library, Shelves, Universal Reader, Google Drive Sync & Yantra Kosh Studio",
   "type": "module",
   "scripts": {
     "dev": "vite",

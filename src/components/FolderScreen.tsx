@@ -73,7 +73,6 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
   }, [items, activeSubTag, searchQuery]);
 
   const handleOpenOrFetch = (it: SanchayaItem) => {
-    if (it.storage === 'cloud-only') onDownloadItem(it.id);
     onOpenItem(it.id);
   };
 

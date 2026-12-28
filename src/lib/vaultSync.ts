@@ -1,33 +1,53 @@
 import type { CloudProvider, VaultConfig } from '../types/sanchaya';
 
-export const PROVIDER_DEFAULTS: Record<CloudProvider, { label: string; defaultPath: string; note: string }> = {
+export const DEFAULT_DRIVE_FOLDER_NAME = 'Sanchaya';
+
+export const PROVIDER_DEFAULTS: Record<CloudProvider, { label: string; defaultPath: string; note: string; live: boolean }> = {
   local: {
     label: 'Local Only (No Sign-In)',
     defaultPath: 'On This Device › Sanchaya',
-    note: 'Stored offline in IndexedDB (or On My iPad › Sanchaya in Capacitor).',
+    note: 'Stored offline in IndexedDB on this device only.',
+    live: true,
   },
   google: {
-    label: 'Google Drive (G)',
-    defaultPath: 'My Drive/.yantra-vault/sanchaya/',
-    note: 'OAuth 2.0 PKCE delta sync via Google Drive REST API.',
+    label: 'Google Drive (Live Sync)',
+    defaultPath: 'My Drive/Sanchaya/',
+    note: 'Live cross-device sync via Google Drive (top-level sibling to YantraVault). Heavy PDFs/EPUBs sync on-demand.',
+    live: true,
   },
   microsoft: {
-    label: 'Microsoft OneDrive (M)',
-    defaultPath: 'Apps/YantraVault/sanchaya/',
-    note: 'MSAL OAuth 2.0 PKCE delta sync via Microsoft Graph API.',
+    label: 'Microsoft OneDrive (Planned)',
+    defaultPath: 'Apps/Sanchaya/',
+    note: 'Planned for upcoming MSAL / native shell release.',
+    live: false,
   },
   apple: {
-    label: 'Apple iCloud Vault (A)',
-    defaultPath: 'iCloud.sutra.sanchaya (Private DB)',
-    note: 'Sign in with Apple + CloudKit private container across iPad & Web.',
+    label: 'Apple iCloud Vault (Planned)',
+    defaultPath: 'iCloud › Sanchaya',
+    note: 'Planned for Capacitor iPadOS / iOS native shell.',
+    live: false,
   },
 };
 
-export function createRelocatedConfig(provider: CloudProvider, customPath?: string): VaultConfig {
+export function createRelocatedConfig(
+  provider: CloudProvider,
+  driveFolderName?: string,
+  prev?: VaultConfig
+): VaultConfig {
+  const cleanFolder = (driveFolderName || prev?.driveFolderName || DEFAULT_DRIVE_FOLDER_NAME)
+    .replace(/[\\/]+/g, '')
+    .trim() || DEFAULT_DRIVE_FOLDER_NAME;
+  const folderChanged = cleanFolder !== (prev?.driveFolderName || DEFAULT_DRIVE_FOLDER_NAME);
+
   return {
     provider,
-    vaultPath: customPath?.trim() || PROVIDER_DEFAULTS[provider].defaultPath,
-    lastSyncedAt: new Date().toISOString(),
+    vaultPath: provider === 'google' ? `My Drive/${cleanFolder}/` : PROVIDER_DEFAULTS[provider].defaultPath,
+    driveFolderName: cleanFolder,
+    driveFolderId: folderChanged ? undefined : prev?.driveFolderId,
+    driveFilesFolderId: folderChanged ? undefined : prev?.driveFilesFolderId,
+    driveLibraryFileId: folderChanged ? undefined : prev?.driveLibraryFileId,
+    googleEmail: provider === 'google' ? prev?.googleEmail : undefined,
+    lastSyncedAt: prev?.lastSyncedAt || null,
     autoSyncMinutes: 15,
   };
 }

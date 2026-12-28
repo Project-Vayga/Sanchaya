@@ -28,6 +28,7 @@ interface TopBarProps {
   provider: CloudProvider;
   onOpenVault: () => void;
   syncing: boolean;
+  syncLabel?: string;
   onSyncNow: () => void;
 }
 
@@ -57,6 +58,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   provider,
   onOpenVault,
   syncing,
+  syncLabel,
   onSyncNow,
 }) => {
   return (
@@ -145,7 +147,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
 
       <div className="sync-bar" onClick={onSyncNow} role="button" tabIndex={0}>
-        <span>{syncing ? '↻ Syncing vault deltas…' : '↓ Pull or tap to sync vault'}</span>
+        <span>{syncing ? (syncLabel || '↻ Syncing with Google Drive…') : (syncLabel || (provider === 'google' ? '↻ Tap to sync with Google Drive' : '☁ Tap to set up Google Drive sync'))}</span>
         <span className="mono-chip">
           {koshAccessMode === 'shared'
             ? 'KOSH SHARED'

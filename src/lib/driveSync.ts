@@ -1,0 +1,481 @@
+import type {
+  BookmarkItem,
+  FolderMeta,
+  HighlightItem,
+  MandalaNode,
+  ManthanCard,
+  NoteItem,
+  SanchayaItem,
+  SketchNoteItem,
+  SketchStroke,
+  VaultState,
+} from '../types/sanchaya';
+import { listLocalBlobIds, loadFileBlob, saveFileBlob } from './storage';
+import { DEFAULT_DRIVE_FOLDER_NAME } from './vaultSync';
+
+const LIBRARY_FILENAME = 'sanchaya-library.json';
+const FILES_SUBFOLDER_NAME = 'files';
+
+function escapeDriveQuery(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export async function ensureDriveFolder(
+  accessToken: string,
+  folderName: string,
+  parentId = 'root'
+): Promise<string> {
+  const escaped = escapeDriveQuery(folderName);
+  const q = `trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${escaped}' and '${parentId}' in parents`;
+  const searchRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (searchRes.status === 401) throw new Error('AUTH_EXPIRED');
+  const searchData = (await searchRes.json().catch(() => ({}))) as { files?: Array<{ id: string }> };
+  if (searchRes.ok && searchData.files?.[0]?.id) return searchData.files[0].id;
+
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: folderName,
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: [parentId],
+    }),
+  });
+  if (createRes.status === 401) throw new Error('AUTH_EXPIRED');
+  const created = (await createRes.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
+  if (!createRes.ok || !created.id) {
+    throw new Error(created.error?.message || `Could not create Google Drive folder "${folderName}".`);
+  }
+  return created.id;
+}
+
+async function findFileInFolder(
+  accessToken: string,
+  folderId: string,
+  fileName: string
+): Promise<{ id: string; modifiedTime?: string } | null> {
+  const escaped = escapeDriveQuery(fileName);
+  const q = `trashed = false and name = '${escaped}' and '${folderId}' in parents`;
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&pageSize=1`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (res.status === 401) throw new Error('AUTH_EXPIRED');
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => ({}))) as { files?: Array<{ id: string; modifiedTime?: string }> };
+  return data.files?.[0] || null;
+}
+
+export async function uploadDriveBlobMultipart(params: {
+  accessToken: string;
+  fileId?: string;
+  folderId: string;
+  fileName: string;
+  blob: Blob;
+  mimeType: string;
+}): Promise<string> {
+  const boundary = `sanchaya_sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const metadata = params.fileId
+    ? { name: params.fileName, mimeType: params.mimeType }
+    : { name: params.fileName, mimeType: params.mimeType, parents: [params.folderId] };
+
+  const headerPart =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${params.mimeType}\r\n\r\n`;
+  const footerPart = `\r\n--${boundary}--`;
+
+  const multipartBody = new Blob([headerPart, params.blob, footerPart], {
+    type: `multipart/related; boundary=${boundary}`,
+  });
+
+  const url = params.fileId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(params.fileId)}?uploadType=multipart&fields=id`
+    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id';
+
+  const res = await fetch(url, {
+    method: params.fileId ? 'PATCH' : 'POST',
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body: multipartBody,
+  });
+  if (res.status === 401) throw new Error('AUTH_EXPIRED');
+  const data = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
+  if (!res.ok || !data.id) {
+    throw new Error(data.error?.message || `Drive upload failed for ${params.fileName} (HTTP ${res.status}).`);
+  }
+  return data.id;
+}
+
+export async function downloadDriveFileBlob(accessToken: string, fileId: string): Promise<Blob> {
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status === 401) throw new Error('AUTH_EXPIRED');
+  if (!res.ok) throw new Error(`Could not download file from Google Drive (HTTP ${res.status}).`);
+  return await res.blob();
+}
+
+function unionById<T extends { id: string }>(a: T[] = [], b: T[] = []): T[] {
+  const map = new Map<string, T>();
+  for (const x of a) map.set(x.id, x);
+  for (const x of b) {
+    if (!map.has(x.id)) map.set(x.id, x);
+  }
+  return Array.from(map.values());
+}
+
+function newestIso(a?: string, b?: string): string {
+  if (!a) return b || '';
+  if (!b) return a;
+  return a >= b ? a : b;
+}
+
+function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary: boolean): SanchayaItem {
+  const localTs = local.updatedAt || local.lastOpenedAt || '';
+  const remoteTs = remote.updatedAt || remote.lastOpenedAt || '';
+  const primary = localTs >= remoteTs ? local : remote;
+  const secondary = primary === local ? remote : local;
+
+  const mergedHighlights = unionById<HighlightItem>(primary.highlights, secondary.highlights);
+  const mergedNotes = unionById<NoteItem>(primary.notes, secondary.notes);
+  const mergedSketchNotes = unionById<SketchNoteItem>(primary.sketchNotes, secondary.sketchNotes);
+  const mergedSketches = unionById<SketchStroke>(primary.sketches, secondary.sketches);
+
+  const driveFileId = local.driveFileId || remote.driveFileId;
+  const isHeavyBinary = Boolean(primary.hasLocalBlob || secondary.hasLocalBlob || driveFileId);
+  const storage: SanchayaItem['storage'] = isHeavyBinary
+    ? hasLocalBinary
+      ? 'local'
+      : 'cloud-only'
+    : 'local';
+
+  const latestOpened = newestIso(local.lastOpenedAt, remote.lastOpenedAt);
+  const useLocalProgress = (local.lastOpenedAt || '') >= (remote.lastOpenedAt || '');
+
+  return {
+    ...secondary,
+    ...primary,
+    driveFileId,
+    hasLocalBlob: isHeavyBinary,
+    storage,
+    lastOpenedAt: latestOpened,
+    updatedAt: newestIso(localTs, remoteTs) || latestOpened,
+    progress: useLocalProgress ? local.progress : remote.progress,
+    lastPage: useLocalProgress ? local.lastPage : remote.lastPage,
+    totalPages: primary.totalPages || secondary.totalPages,
+    nativeCoverDataUrl: primary.nativeCoverDataUrl || secondary.nativeCoverDataUrl,
+    aiSvgCoverDataUrl: primary.aiSvgCoverDataUrl || secondary.aiSvgCoverDataUrl,
+    aiRasterCoverDataUrl: primary.aiRasterCoverDataUrl || secondary.aiRasterCoverDataUrl,
+    coverDataUrl: primary.coverDataUrl || secondary.coverDataUrl,
+    summary:
+      primary.summary && secondary.summary
+        ? (primary.summary.generatedAt || '') >= (secondary.summary.generatedAt || '')
+          ? primary.summary
+          : secondary.summary
+        : primary.summary || secondary.summary,
+    highlights: mergedHighlights,
+    notes: mergedNotes,
+    sketchNotes: mergedSketchNotes,
+    sketches: mergedSketches,
+  };
+}
+
+export function mergeVaultStates(
+  local: VaultState,
+  remote: Partial<VaultState> | null,
+  localBlobIds: Set<string>
+): VaultState {
+  if (!remote) return local;
+
+  // 1. Merge delete tombstones (so deletions propagate cleanly across devices)
+  const deletedItems: Record<string, string> = {
+    ...(remote.deletedItemIds || {}),
+    ...(local.deletedItemIds || {}),
+  };
+  const deletedBookmarks: Record<string, string> = {
+    ...(remote.deletedBookmarkIds || {}),
+    ...(local.deletedBookmarkIds || {}),
+  };
+
+  // 2. Merge items by ID
+  const itemMap = new Map<string, SanchayaItem>();
+  for (const it of local.items) {
+    if (!deletedItems[it.id]) itemMap.set(it.id, it);
+  }
+  for (const rIt of remote.items || []) {
+    if (deletedItems[rIt.id]) continue;
+    const existing = itemMap.get(rIt.id);
+    const hasLocalBin = localBlobIds.has(rIt.id);
+    if (existing) {
+      itemMap.set(rIt.id, mergeTwoItems(existing, rIt, hasLocalBin));
+    } else {
+      const isHeavyBinary = Boolean(rIt.hasLocalBlob || rIt.driveFileId);
+      itemMap.set(rIt.id, {
+        ...rIt,
+        storage: isHeavyBinary ? (hasLocalBin ? 'local' : 'cloud-only') : 'local',
+      });
+    }
+  }
+  const mergedItems = Array.from(itemMap.values()).sort((a, b) =>
+    (b.lastOpenedAt || '').localeCompare(a.lastOpenedAt || '')
+  );
+
+  // 3. Merge bookmarks by ID
+  const bmMap = new Map<string, BookmarkItem>();
+  for (const bm of local.bookmarks || []) {
+    if (!deletedBookmarks[bm.id]) bmMap.set(bm.id, bm);
+  }
+  for (const rBm of remote.bookmarks || []) {
+    if (!deletedBookmarks[rBm.id] && !bmMap.has(rBm.id)) {
+      bmMap.set(rBm.id, rBm);
+    }
+  }
+  const mergedBookmarks = Array.from(bmMap.values()).sort((a, b) =>
+    (b.createdAt || '').localeCompare(a.createdAt || '')
+  );
+
+  // 4. Merge Shelf folders by tag
+  const folderMap = new Map<string, FolderMeta>();
+  for (const f of local.folders || []) folderMap.set(f.tag, f);
+  for (const rf of remote.folders || []) {
+    const ex = folderMap.get(rf.tag);
+    if (!ex) {
+      folderMap.set(rf.tag, rf);
+    } else {
+      folderMap.set(rf.tag, {
+        ...ex,
+        pinned: ex.pinned || rf.pinned,
+        usageCount: Math.max(ex.usageCount, rf.usageCount),
+        lastActiveAt: newestIso(ex.lastActiveAt, rf.lastActiveAt),
+        customCoverDataUrl: ex.customCoverDataUrl || rf.customCoverDataUrl,
+        coverSource: ex.customCoverDataUrl ? ex.coverSource : rf.coverSource,
+      });
+    }
+  }
+  // Ensure every item tag has a Shelf record
+  const now = new Date().toISOString();
+  for (const it of mergedItems) {
+    for (const tag of it.tags) {
+      if (tag && !folderMap.has(tag)) {
+        folderMap.set(tag, { tag, pinned: false, usageCount: 1, lastActiveAt: it.lastOpenedAt || now });
+      }
+    }
+  }
+
+  // 5. Merge Mandala nodes & Manthan cards
+  const mergedNodes = unionById<MandalaNode>(local.mandalaNodes, remote.mandalaNodes);
+  const mergedCards = unionById<ManthanCard>(local.manthanCards, remote.manthanCards);
+
+  return {
+    ...local,
+    schemaVersion: 9,
+    folders: Array.from(folderMap.values()),
+    items: mergedItems,
+    bookmarks: mergedBookmarks,
+    deletedItemIds: deletedItems,
+    deletedBookmarkIds: deletedBookmarks,
+    mandalaNodes: mergedNodes,
+    manthanCards: mergedCards,
+  };
+}
+
+export interface DriveSyncResult {
+  mergedVault: VaultState;
+  uploadedBlobs: number;
+  pulledNewItems: number;
+  pulledNewBookmarks: number;
+  folderName: string;
+}
+
+export async function syncVaultWithGoogleDrive(params: {
+  accessToken: string;
+  localVault: VaultState;
+  googleEmail?: string;
+  onProgress?: (msg: string) => void;
+}): Promise<DriveSyncResult> {
+  const { accessToken, localVault, googleEmail, onProgress } = params;
+  const folderName = (localVault.vaultConfig.driveFolderName || DEFAULT_DRIVE_FOLDER_NAME).trim() || DEFAULT_DRIVE_FOLDER_NAME;
+
+  onProgress?.(`Locating My Drive/${folderName}/…`);
+  const folderId =
+    localVault.vaultConfig.driveFolderId || (await ensureDriveFolder(accessToken, folderName, 'root'));
+  const filesFolderId =
+    localVault.vaultConfig.driveFilesFolderId || (await ensureDriveFolder(accessToken, FILES_SUBFOLDER_NAME, folderId));
+
+  // 1. Pull remote sanchaya-library.json if it exists
+  onProgress?.('Checking cloud library…');
+  let remoteVault: Partial<VaultState> | null = null;
+  let libraryFileId = localVault.vaultConfig.driveLibraryFileId;
+
+  if (!libraryFileId) {
+    const found = await findFileInFolder(accessToken, folderId, LIBRARY_FILENAME);
+    if (found?.id) libraryFileId = found.id;
+  }
+
+  if (libraryFileId) {
+    try {
+      const blob = await downloadDriveFileBlob(accessToken, libraryFileId);
+      const txt = await blob.text();
+      remoteVault = JSON.parse(txt) as Partial<VaultState>;
+    } catch (err) {
+      if (err instanceof Error && err.message === 'AUTH_EXPIRED') throw err;
+      // File may have been moved/deleted in Drive; search fresh
+      const refound = await findFileInFolder(accessToken, folderId, LIBRARY_FILENAME);
+      if (refound?.id) {
+        libraryFileId = refound.id;
+        const blob = await downloadDriveFileBlob(accessToken, libraryFileId);
+        remoteVault = JSON.parse(await blob.text()) as Partial<VaultState>;
+      } else {
+        libraryFileId = undefined;
+      }
+    }
+  }
+
+  // 2. Upload any local heavy binary blobs (PDF, EPUB, DOCX, ZIP, MP4) not yet in Drive
+  const localBlobIds = await listLocalBlobIds();
+  let uploadedBlobs = 0;
+  const localItemsWithDriveIds: SanchayaItem[] = [];
+
+  for (const it of localVault.items) {
+    if (it.hasLocalBlob && !it.driveFileId && localBlobIds.has(it.id)) {
+      const binBlob = await loadFileBlob(it.id);
+      if (binBlob) {
+        const safeName = (it.sourceFileName || `${it.id}.${it.materialType.toLowerCase()}`).replace(/[^a-zA-Z0-9._-]+/g, '_');
+        const driveName = `${it.id}__${safeName}`;
+        onProgress?.(`Uploading ${it.sourceFileName || it.title}…`);
+        const existingRemote = await findFileInFolder(accessToken, filesFolderId, driveName);
+        const uploadedId =
+          existingRemote?.id ||
+          (await uploadDriveBlobMultipart({
+            accessToken,
+            folderId: filesFolderId,
+            fileName: driveName,
+            blob: binBlob,
+            mimeType: binBlob.type || it.mimeType || 'application/octet-stream',
+          }));
+        uploadedBlobs++;
+        localItemsWithDriveIds.push({ ...it, driveFileId: uploadedId });
+        continue;
+      }
+    }
+    localItemsWithDriveIds.push(it);
+  }
+
+  const localPrepped: VaultState = {
+    ...localVault,
+    items: localItemsWithDriveIds,
+  };
+
+  // 3. Smart multi-device merge
+  const prevItemIds = new Set(localVault.items.map((i) => i.id));
+  const prevBmIds = new Set(localVault.bookmarks.map((b) => b.id));
+  const merged = mergeVaultStates(localPrepped, remoteVault, localBlobIds);
+  const pulledNewItems = merged.items.filter((i) => !prevItemIds.has(i.id)).length;
+  const pulledNewBookmarks = merged.bookmarks.filter((b) => !prevBmIds.has(b.id)).length;
+
+  const syncedAt = new Date().toISOString();
+  const nextConfig = {
+    ...merged.vaultConfig,
+    provider: 'google' as const,
+    vaultPath: `My Drive/${folderName}/`,
+    driveFolderName: folderName,
+    driveFolderId: folderId,
+    driveFilesFolderId: filesFolderId,
+    driveLibraryFileId: libraryFileId,
+    googleEmail: googleEmail || merged.vaultConfig.googleEmail,
+    lastSyncedAt: syncedAt,
+  };
+
+  const finalVault: VaultState = { ...merged, vaultConfig: nextConfig };
+
+  // 4. Push merged library index JSON to Drive (strip device-specific storage flags so each device resolves its own local cache)
+  onProgress?.('Saving merged library to Google Drive…');
+  const cloudPayload = {
+    schemaVersion: finalVault.schemaVersion,
+    syncedAt,
+    shelves: finalVault.shelves,
+    folders: finalVault.folders,
+    items: finalVault.items,
+    bookmarks: finalVault.bookmarks,
+    deletedItemIds: finalVault.deletedItemIds || {},
+    deletedBookmarkIds: finalVault.deletedBookmarkIds || {},
+    mandalaNodes: finalVault.mandalaNodes,
+    manthanCards: finalVault.manthanCards,
+  };
+
+  const jsonBlob = new Blob([JSON.stringify(cloudPayload)], { type: 'application/json' });
+  const savedLibraryFileId = await uploadDriveBlobMultipart({
+    accessToken,
+    fileId: libraryFileId,
+    folderId,
+    fileName: LIBRARY_FILENAME,
+    blob: jsonBlob,
+    mimeType: 'application/json',
+  });
+
+  finalVault.vaultConfig.driveLibraryFileId = savedLibraryFileId;
+
+  return {
+    mergedVault: finalVault,
+    uploadedBlobs,
+    pulledNewItems,
+    pulledNewBookmarks,
+    folderName,
+  };
+}
+
+export async function downloadCloudItemBlob(
+  accessToken: string,
+  item: SanchayaItem
+): Promise<boolean> {
+  if (!item.driveFileId) return false;
+  const blob = await downloadDriveFileBlob(accessToken, item.driveFileId);
+  await saveFileBlob(item.id, blob);
+  return true;
+}
+
+export function exportLocalBackupJson(vault: VaultState): void {
+  const payload = {
+    format: 'sanchaya-backup',
+    version: '1.0',
+    exportedAt: new Date().toISOString(),
+    vault: {
+      schemaVersion: vault.schemaVersion,
+      shelves: vault.shelves,
+      folders: vault.folders,
+      items: vault.items,
+      bookmarks: vault.bookmarks,
+      deletedItemIds: vault.deletedItemIds || {},
+      deletedBookmarkIds: vault.deletedBookmarkIds || {},
+      mandalaNodes: vault.mandalaNodes,
+      manthanCards: vault.manthanCards,
+    },
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `sanchaya-backup-${new Date().toISOString().slice(0, 10)}.sanchaya-backup.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function parseLocalBackupJson(rawText: string): Partial<VaultState> {
+  const parsed = JSON.parse(rawText) as { format?: string; vault?: Partial<VaultState> } & Partial<VaultState>;
+  if (parsed.format === 'sanchaya-backup' && parsed.vault) return parsed.vault;
+  if (Array.isArray(parsed.items)) return parsed;
+  throw new Error('File is not a valid Sanchaya backup JSON.');
+}

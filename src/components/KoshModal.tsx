@@ -15,6 +15,7 @@ import {
   downloadDriveVaultFile,
   encryptYantraEnvelope,
   extractKeysFromPayload,
+  getCachedGoogleAuth,
   listDriveYantraVaults,
   loadLocalEncryptedVault,
   mergeKeysIntoPayload,
@@ -99,7 +100,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  const [driveToken, setDriveToken] = useState('');
+  const [driveToken, setDriveToken] = useState(() => getCachedGoogleAuth()?.accessToken || '');
   const [driveFiles, setDriveFiles] = useState<DriveVaultFileInfo[]>([]);
   const [selectedDriveId, setSelectedDriveId] = useState('');
   const [passphrase, setPassphrase] = useState(() => readSharedPassphrase('default'));
@@ -130,7 +131,8 @@ export const KoshModal: React.FC<KoshModalProps> = ({
     setBusy(true);
     setStatus(null);
     try {
-      const token = await requestGoogleDriveToken(prefs.googleClientId);
+      const cached = getCachedGoogleAuth();
+      const token = cached?.accessToken || (await requestGoogleDriveToken(prefs.googleClientId, 'select_account'));
       setDriveToken(token);
       const files = await listDriveYantraVaults(token);
       setDriveFiles(files);

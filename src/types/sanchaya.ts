@@ -135,6 +135,8 @@ export interface SanchayaItem {
   sourceUrl?: string;
   mimeType?: string;
   hasLocalBlob?: boolean;
+  driveFileId?: string;
+  updatedAt?: string;
   paragraphs: string[];
   blocks?: ContentBlock[];
   summary?: MaterialSummary;
@@ -211,6 +213,11 @@ export interface ManthanCard {
 export interface VaultConfig {
   provider: CloudProvider;
   vaultPath: string;
+  driveFolderName?: string;
+  driveFolderId?: string;
+  driveFilesFolderId?: string;
+  driveLibraryFileId?: string;
+  googleEmail?: string;
   lastSyncedAt: string | null;
   autoSyncMinutes: number;
 }
@@ -284,6 +291,8 @@ export interface VaultState {
   folders: FolderMeta[];
   items: SanchayaItem[];
   bookmarks: BookmarkItem[];
+  deletedItemIds?: Record<string, string>;
+  deletedBookmarkIds?: Record<string, string>;
   readerPrefs: ReaderPrefs;
   mandalaNodes: MandalaNode[];
   manthanCards: ManthanCard[];

@@ -40,7 +40,7 @@ function inferMaterialType(item: Partial<SanchayaItem>): MaterialType {
 function isBadDescription(desc: string, title: string): boolean {
   const d = desc.trim().toLowerCase();
   const t = title.trim().toLowerCase();
-  if (d.length < 8) return true;
+  if (d.length < 9) return true;
   if (d.startsWith('linked youtube material saved')) return true;
   if (d.startsWith('youtube video study material')) return true;
   if (t.length > 14 && (d === t || d.startsWith(t.slice(0, Math.min(28, t.length))))) return true;
@@ -156,7 +156,7 @@ function migrateVault(raw: VaultState | undefined): VaultState {
   return {
     ...EMPTY_VAULT,
     ...raw,
-    schemaVersion: 8,
+    schemaVersion: 9,
     readerPrefs: {
       ...EMPTY_VAULT.readerPrefs,
       ...(raw.readerPrefs || {}),
@@ -168,6 +168,8 @@ function migrateVault(raw: VaultState | undefined): VaultState {
     folders: Array.from(folderMap.values()),
     items: cleanedItems,
     bookmarks: Array.isArray(raw.bookmarks) ? raw.bookmarks : [],
+    deletedItemIds: raw.deletedItemIds && typeof raw.deletedItemIds === 'object' ? raw.deletedItemIds : {},
+    deletedBookmarkIds: raw.deletedBookmarkIds && typeof raw.deletedBookmarkIds === 'object' ? raw.deletedBookmarkIds : {},
     mandalaNodes: cleanedNodes,
     manthanCards: cleanedCards,
   };
@@ -184,7 +186,7 @@ export async function loadVault(): Promise<VaultState> {
       req.onerror = () => resolve(undefined);
     });
     const migrated = migrateVault(raw);
-    if (!raw || (raw.schemaVersion || 1) < 8) await saveVault(migrated);
+    if (!raw || (raw.schemaVersion || 1) < 9) await saveVault(migrated);
     return migrated;
   } catch {
     return EMPTY_VAULT;
@@ -196,7 +198,7 @@ export async function saveVault(state: VaultState): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STATE_STORE, 'readwrite');
-      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 8 }, KEY);
+      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 9 }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -244,5 +246,20 @@ export async function deleteFileBlob(itemId: string): Promise<void> {
     });
   } catch {
     // Ignore
+  }
+}
+
+
+export async function listLocalBlobIds(): Promise<Set<string>> {
+  try {
+    const db = await openDb();
+    return await new Promise<Set<string>>((resolve) => {
+      const tx = db.transaction(BLOB_STORE, 'readonly');
+      const req = tx.objectStore(BLOB_STORE).getAllKeys();
+      req.onsuccess = () => resolve(new Set((req.result || []).map((k) => String(k))));
+      req.onerror = () => resolve(new Set());
+    });
+  } catch {
+    return new Set();
   }
 }
