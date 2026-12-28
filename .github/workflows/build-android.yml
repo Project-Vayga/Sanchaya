@@ -1,45 +1,53 @@
-name: Deploy Sanchaya PWA to GitHub Pages
+name: Build Sanchaya Android APK (Capacitor)
 
 on:
-  push:
-    branches: ['main']
-    paths-ignore:
-      - 'sanchaya-starter.zip'
-      - 'sanchaya-v*.zip'
-      - 'docs/**'
-      - 'brand/**'
   workflow_dispatch:
-
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: 'pages'
-  cancel-in-progress: true
+  push:
+    tags:
+      - 'v*'
 
 jobs:
-  build:
+  build-android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-      - run: npm ci || npm install
-      - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: './dist'
+      - name: Checkout Sanchaya
+        uses: actions/checkout@v4
 
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Dependencies & Build Web Bundle
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Add Capacitor Android Platform & Wire Share Sheet
+        run: |
+          npm install --no-save @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node scripts/patch-android-share.mjs
+          npx cap sync android
+
+      - name: Compile Debug APK (Sideload-Ready for Pixel Fold)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Sanchaya Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sanchaya-v1.0-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
