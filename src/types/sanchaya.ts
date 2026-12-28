@@ -5,6 +5,7 @@ export type MaterialType =
   | 'EPUB'
   | 'DOCX'
   | 'WEB'
+  | 'X'
   | 'YT'
   | 'VIDEO'
   | 'IMAGE'
@@ -22,6 +23,7 @@ export type FontFamilyKey = 'EB Garamond' | 'Literata' | 'Merriweather' | 'Inter
 export type PageLayoutMode = 'auto' | '1-page' | '2-page';
 export type ReadingFlowMode = 'paginated' | 'scroll';
 export type PdfViewMode = 'original' | 'reflow';
+export type PdfFitMode = 'fit-width' | 'fit-page';
 export type HighlightColor = 'amber' | 'sage' | 'indigo' | 'terracotta';
 export type GateStatus = 'pending' | 'accepted' | 'held' | 'rejected';
 
@@ -60,6 +62,7 @@ export interface PackageEntry {
 export interface SanchayaItem {
   id: string;
   title: string;
+  description: string;
   author: string;
   kind: MediaKind;
   materialType: MaterialType;
@@ -88,6 +91,20 @@ export interface SanchayaItem {
   packageFiles?: PackageEntry[];
 }
 
+export interface BookmarkItem {
+  id: string;
+  url: string;
+  title: string;
+  description: string;
+  sourceLabel: string;
+  materialType: 'WEB' | 'X' | 'YT';
+  tags: string[];
+  coverDataUrl?: string;
+  coverSeed: number;
+  note?: string;
+  createdAt: string;
+}
+
 export interface Shelf {
   id: string;
   name: string;
@@ -109,6 +126,8 @@ export interface ReaderPrefs {
   layout: PageLayoutMode;
   readingFlow: ReadingFlowMode;
   pdfViewMode: PdfViewMode;
+  pdfFitMode: PdfFitMode;
+  pdfAutoCrop: boolean;
   theme: PaperTheme;
   brightness: number;
   voiceLang: 'source' | 'en' | 'hi';
@@ -139,13 +158,67 @@ export interface VaultConfig {
   autoSyncMinutes: number;
 }
 
-export interface KeyVaultConfig {
-  openRouterApiKey: string;
-  textModel: string;
-  imageModel: string;
+export interface KoshCatalogModel {
+  id: string;
+  name?: string;
+  active?: boolean;
+  capabilities?: string[];
+  contextWindow?: number;
+  notes?: string;
+}
+
+export interface KoshCatalogFamily {
+  id: string;
+  name: string;
+  categoryId?: string;
+  capabilities?: string[];
+  models: KoshCatalogModel[];
+}
+
+export interface KoshCatalogProvider {
+  id: string;
+  name: string;
+  protocol: 'openai-compatible' | 'google-gemini' | 'anthropic' | 'sarvam' | 'local' | string;
+  baseUrl?: string;
+  authHeader?: string;
+  authPrefix?: string;
+  families: KoshCatalogFamily[];
+}
+
+export interface KoshCatalog {
+  schemaVersion: string;
+  updatedAt?: string | null;
+  categories?: Array<{ id: string; label: string; description?: string }>;
+  providers: KoshCatalogProvider[];
+}
+
+export type KoshProcessId = 'tagging' | 'formatting' | 'cover_gen' | 'lookup_translate' | 'synthesis';
+
+export interface KoshProcessBinding {
+  providerId: string;
+  modelId: string;
+}
+
+export type KoshAccessMode = 'locked' | 'owned' | 'shared';
+
+export interface KoshPrefs {
+  bindings: Record<KoshProcessId, KoshProcessBinding>;
   jinaApiKey: string;
   autoTagOnImport: boolean;
   autoCoverWhenMissing: boolean;
+  googleClientId: string;
+}
+
+export interface KoshRuntimeSession {
+  accessMode: KoshAccessMode;
+  vaultName: string;
+  vaultSource: 'none' | 'drive' | 'local' | 'invite';
+  driveFileId?: string;
+  inviteLabel?: string;
+  inviteExpiresAt?: string;
+  keys: Record<string, string>;
+  rawPayload?: Record<string, unknown> | null;
+  passphrase?: string;
 }
 
 export interface VaultState {
@@ -153,6 +226,7 @@ export interface VaultState {
   shelves: Shelf[];
   folders: FolderMeta[];
   items: SanchayaItem[];
+  bookmarks: BookmarkItem[];
   readerPrefs: ReaderPrefs;
   mandalaNodes: MandalaNode[];
   manthanCards: ManthanCard[];

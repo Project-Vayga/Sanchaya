@@ -1,6 +1,6 @@
 import React from 'react';
 import { BrandMark } from './BrandMark';
-import type { CloudProvider, ViewMode } from '../types/sanchaya';
+import type { CloudProvider, KoshAccessMode, ViewMode } from '../types/sanchaya';
 
 interface TopBarProps {
   title: string;
@@ -19,9 +19,13 @@ interface TopBarProps {
   sortLabel?: string;
   onOpenImport?: () => void;
   onOpenExport?: () => void;
+  onOpenBookmarks?: () => void;
+  bookmarkCount: number;
+  inBookmarks?: boolean;
   onOpenMandala?: () => void;
-  hasOpenRouterKey: boolean;
-  onOpenKeyVault: () => void;
+  koshAccessMode: KoshAccessMode;
+  koshKeyCount: number;
+  onOpenKosh: () => void;
   provider: CloudProvider;
   onOpenVault: () => void;
   syncing: boolean;
@@ -45,9 +49,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   sortLabel,
   onOpenImport,
   onOpenExport,
+  onOpenBookmarks,
+  bookmarkCount,
+  inBookmarks,
   onOpenMandala,
-  hasOpenRouterKey,
-  onOpenKeyVault,
+  koshAccessMode,
+  koshKeyCount,
+  onOpenKosh,
   provider,
   onOpenVault,
   syncing,
@@ -58,13 +66,9 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="topbar">
         <div className="topbar-left">
           {showBack ? (
-            <button className="icon-btn" onClick={onBack} aria-label="Back" title="Back">
-              ←
-            </button>
+            <button className="icon-btn" onClick={onBack} aria-label="Back" title="Back">←</button>
           ) : (
-            <span className="brand-inline">
-              <BrandMark size={26} />
-            </span>
+            <span className="brand-inline"><BrandMark size={26} /></span>
           )}
           <div className="topbar-title-group">
             <h1 className="topbar-title">{title}</h1>
@@ -73,56 +77,52 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="topbar-actions">
-          <button
-            className={`icon-btn ${searchOpen ? 'active' : ''}`}
-            onClick={onToggleSearch}
-            title="Search Materials"
-            aria-label="Search"
-          >
-            ⌕
-          </button>
+          <button className={`icon-btn ${searchOpen ? 'active' : ''}`} onClick={onToggleSearch} title="Search" aria-label="Search">⌕</button>
           {onToggleViewMode && viewMode && (
-            <button
-              className="icon-btn"
-              onClick={onToggleViewMode}
-              title={`Switch to ${viewMode === 'grid' ? 'List' : 'Grid'} view`}
-              aria-label="Toggle Grid or List view"
-            >
+            <button className="icon-btn" onClick={onToggleViewMode} title={`Switch to ${viewMode === 'grid' ? 'List' : 'Grid'} view`} aria-label="Toggle View">
               {viewMode === 'grid' ? '☰' : '⊞'}
             </button>
           )}
-          {onOpenTags && (
-            <button className="icon-btn" onClick={onOpenTags} title="Tags & Reorganize" aria-label="Tags">
-              🏷
+          {onOpenBookmarks && (
+            <button
+              className={`icon-btn icon-badge-btn ${inBookmarks ? 'active' : ''}`}
+              onClick={onOpenBookmarks}
+              title={`Bookmarks Library (${bookmarkCount})`}
+              aria-label="Bookmarks Library"
+            >
+              🔖
+              {bookmarkCount > 0 && <span className="mini-count">{bookmarkCount}</span>}
             </button>
+          )}
+          {onOpenTags && (
+            <button className="icon-btn" onClick={onOpenTags} title="Tags & Reorganize" aria-label="Tags">🏷</button>
           )}
           {onCycleSort && (
-            <button className="icon-btn" onClick={onCycleSort} title={`Sort: ${sortLabel}`} aria-label="Sort">
-              ⇅
-            </button>
+            <button className="icon-btn" onClick={onCycleSort} title={`Sort: ${sortLabel}`} aria-label="Sort">⇅</button>
           )}
           {onOpenExport && (
-            <button className="icon-btn" onClick={onOpenExport} title="Combine & Export (PDF / EPUB / DOCX)" aria-label="Export">
-              ↗
-            </button>
+            <button className="icon-btn" onClick={onOpenExport} title="Combine & Export (PDF / EPUB / DOCX)" aria-label="Export">↗</button>
           )}
           {onOpenMandala && (
-            <button className="icon-btn" onClick={onOpenMandala} title="Mandala & Manthan Studio" aria-label="Mandala">
-              ✦
-            </button>
+            <button className="icon-btn" onClick={onOpenMandala} title="Mandala & Manthan Studio" aria-label="Mandala">✦</button>
           )}
           <button
-            className={`icon-btn ${hasOpenRouterKey ? 'key-ready' : ''}`}
-            onClick={onOpenKeyVault}
-            title={hasOpenRouterKey ? 'Key Vault (OpenRouter Connected)' : 'Key Vault (Add OpenRouter Key)'}
-            aria-label="Key Vault"
+            className={`icon-btn icon-badge-btn ${koshAccessMode !== 'locked' ? 'key-ready' : ''}`}
+            onClick={onOpenKosh}
+            title={
+              koshAccessMode === 'owned'
+                ? `Yantra Kosh Unlocked (${koshKeyCount} keys)`
+                : koshAccessMode === 'shared'
+                ? `Yantra Kosh Shared Access (${koshKeyCount} keys)`
+                : 'Yantra Kosh (Unlock Vault or Redeem Invite)'
+            }
+            aria-label="Yantra Kosh"
           >
             🔑
+            {koshKeyCount > 0 && <span className="mini-count ok">{koshKeyCount}</span>}
           </button>
           {onOpenImport && (
-            <button className="icon-btn accent-btn" onClick={onOpenImport} title="Add Material (Drive / Web / YouTube)" aria-label="Import">
-              +
-            </button>
+            <button className="icon-btn accent-btn" onClick={onOpenImport} title="Add Material or Bookmark" aria-label="Import">+</button>
           )}
           <button
             className="vault-dot-btn"
@@ -145,17 +145,21 @@ export const TopBar: React.FC<TopBarProps> = ({
             placeholder={searchPlaceholder}
             autoFocus
           />
-          {searchQuery && (
-            <button className="text-btn" onClick={() => onSearchChange('')}>
-              Clear
-            </button>
-          )}
+          {searchQuery && <button className="text-btn" onClick={() => onSearchChange('')}>Clear</button>}
         </div>
       )}
 
       <div className="sync-bar" onClick={onSyncNow} role="button" tabIndex={0}>
         <span>{syncing ? '↻ Syncing vault deltas…' : '↓ Pull or tap to sync vault'}</span>
-        <span className="mono-chip">{provider === 'local' ? 'LOCAL ONLY' : `${provider.toUpperCase()} SYNC`}</span>
+        <span className="mono-chip">
+          {koshAccessMode === 'shared'
+            ? 'KOSH SHARED'
+            : koshAccessMode === 'owned'
+            ? 'KOSH UNLOCKED'
+            : provider === 'local'
+            ? 'LOCAL ONLY'
+            : `${provider.toUpperCase()} SYNC`}
+        </span>
       </div>
     </header>
   );

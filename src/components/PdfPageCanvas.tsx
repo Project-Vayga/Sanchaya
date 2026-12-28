@@ -1,15 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
+import type { PaperTheme, PdfFitMode } from '../types/sanchaya';
 
 export type PdfDocHandle = Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']>;
 type PdfRenderTask = ReturnType<Awaited<ReturnType<PdfDocHandle['getPage']>>['render']>;
-import type { PaperTheme } from '../types/sanchaya';
 
 interface PdfPageCanvasProps {
   pdfDoc: PdfDocHandle;
   pageNumber: number;
   maxWidth: number;
   maxHeight: number;
+  fitMode: PdfFitMode;
+  autoCrop: boolean;
+  zoomScale: number;
   theme: PaperTheme;
   brightness: number;
   highlightQuery?: string;
@@ -25,6 +28,13 @@ interface TextSpanBox {
   matched: boolean;
 }
 
+interface CropMargins {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 function multiplyTransform(m1: number[], m2: number[]): number[] {
   return [
     m1[0] * m2[0] + m1[2] * m2[1],
@@ -36,11 +46,60 @@ function multiplyTransform(m1: number[], m2: number[]): number[] {
   ];
 }
 
+function detectInkCropBox(canvas: HTMLCanvasElement): CropMargins {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { left: 0, top: 0, right: 1, bottom: 1 };
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 20 || h < 20) return { left: 0, top: 0, right: 1, bottom: 1 };
+
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let minX = w;
+  let minY = h;
+  let maxX = 0;
+  let maxY = 0;
+  let found = false;
+
+  for (let y = 0; y < h; y += 2) {
+    for (let x = 0; x < w; x += 2) {
+      const idx = (y * w + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const a = data[idx + 3];
+      if (a > 20 && (r < 242 || g < 242 || b < 242)) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        found = true;
+      }
+    }
+  }
+
+  if (!found || maxX - minX < w * 0.25 || maxY - minY < h * 0.15) {
+    return { left: 0, top: 0, right: 1, bottom: 1 };
+  }
+
+  // Keep a gentle 2.5% breathing margin around detected ink
+  const padX = Math.round(w * 0.025);
+  const padY = Math.round(h * 0.025);
+  return {
+    left: Math.max(0, (minX - padX) / w),
+    top: Math.max(0, (minY - padY) / h),
+    right: Math.min(1, (maxX + padX) / w),
+    bottom: Math.min(1, (maxY + padY) / h),
+  };
+}
+
 export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   pdfDoc,
   pageNumber,
   maxWidth,
   maxHeight,
+  fitMode,
+  autoCrop,
+  zoomScale,
   theme,
   brightness,
   highlightQuery,
@@ -69,24 +128,66 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         if (cancelled) return;
 
         const baseVp = page.getViewport({ scale: 1 });
-        const fitScale = Math.min(maxWidth / Math.max(baseVp.width, 1), maxHeight / Math.max(baseVp.height, 1));
-        const cssViewport = page.getViewport({ scale: Math.max(0.2, fitScale) });
+        let crop: CropMargins = { left: 0, top: 0, right: 1, bottom: 1 };
+
+        if (autoCrop && typeof document !== 'undefined') {
+          try {
+            const probeScale = Math.min(0.45, 220 / Math.max(baseVp.width, 1));
+            const probeVp = page.getViewport({ scale: probeScale });
+            const probeCanvas = document.createElement('canvas');
+            probeCanvas.width = Math.max(1, Math.floor(probeVp.width));
+            probeCanvas.height = Math.max(1, Math.floor(probeVp.height));
+            const pCtx = probeCanvas.getContext('2d');
+            if (pCtx) {
+              await page.render({ canvasContext: pCtx, viewport: probeVp }).promise;
+              if (!cancelled) crop = detectInkCropBox(probeCanvas);
+            }
+          } catch {
+            crop = { left: 0, top: 0, right: 1, bottom: 1 };
+          }
+        }
+        if (cancelled) return;
+
+        const cropFracW = Math.max(0.4, crop.right - crop.left);
+        const cropFracH = Math.max(0.3, crop.bottom - crop.top);
+        const effPdfW = baseVp.width * cropFracW;
+        const effPdfH = baseVp.height * cropFracH;
+
+        const baseFit =
+          fitMode === 'fit-width'
+            ? maxWidth / Math.max(effPdfW, 1)
+            : Math.min(maxWidth / Math.max(effPdfW, 1), maxHeight / Math.max(effPdfH, 1));
+        const finalCssScale = Math.max(0.25, baseFit * Math.max(1, zoomScale));
         const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
-        const renderViewport = page.getViewport({ scale: Math.max(0.2, fitScale) * dpr });
+
+        const cssW = Math.floor(effPdfW * finalCssScale);
+        const cssH = Math.floor(effPdfH * finalCssScale);
+        const fullCssVp = page.getViewport({ scale: finalCssScale });
+        const fullRenderVp = page.getViewport({ scale: finalCssScale * dpr });
+
+        const offsetCssX = fullCssVp.width * crop.left;
+        const offsetCssY = fullCssVp.height * crop.top;
+        const offsetRenderX = fullRenderVp.width * crop.left;
+        const offsetRenderY = fullRenderVp.height * crop.top;
 
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
 
-        canvas.width = Math.max(1, Math.floor(renderViewport.width));
-        canvas.height = Math.max(1, Math.floor(renderViewport.height));
-        setDims({ w: Math.floor(cssViewport.width), h: Math.floor(cssViewport.height) });
+        canvas.width = Math.max(1, Math.floor(cssW * dpr));
+        canvas.height = Math.max(1, Math.floor(cssH * dpr));
+        setDims({ w: cssW, h: cssH });
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        const task = page.render({ canvasContext: ctx, viewport: renderViewport });
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.translate(-offsetRenderX, -offsetRenderY);
+        const task = page.render({ canvasContext: ctx, viewport: fullRenderVp });
         renderTaskRef.current = task;
         await task.promise;
+        ctx.restore();
         if (cancelled) return;
 
         const textContent = await page.getTextContent();
@@ -96,13 +197,15 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         const boxes: TextSpanBox[] = [];
         for (const rawItem of textContent.items) {
           if ('str' in rawItem && rawItem.str) {
-            const tx = multiplyTransform(cssViewport.transform, rawItem.transform);
+            const tx = multiplyTransform(fullCssVp.transform, rawItem.transform);
             const fontSize = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 10);
-            const top = tx[5] - fontSize * 0.85;
-            const width = Math.max(4, (rawItem.width || 0) * cssViewport.scale);
+            const left = tx[4] - offsetCssX;
+            const top = tx[5] - fontSize * 0.85 - offsetCssY;
+            const width = Math.max(4, (rawItem.width || 0) * fullCssVp.scale);
+            if (left + width < -10 || left > cssW + 10 || top + fontSize < -10 || top > cssH + 10) continue;
             boxes.push({
               str: rawItem.str,
-              left: tx[4],
+              left,
               top,
               fontSize,
               width,
@@ -113,7 +216,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         setSpans(boxes);
       } catch (err) {
         if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
-          // Non-fatal render error
+          // Non-fatal render interruption
         }
       }
     };
@@ -128,14 +231,12 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         // Ignore
       }
     };
-  }, [pdfDoc, pageNumber, maxWidth, maxHeight, highlightQuery]);
+  }, [pdfDoc, pageNumber, maxWidth, maxHeight, fitMode, autoCrop, zoomScale, highlightQuery]);
 
   const handleMouseUp = () => {
     if (!onTextSelect) return;
     const sel = window.getSelection()?.toString().trim();
-    if (sel && sel.length > 1) {
-      onTextSelect(sel, pageNumber);
-    }
+    if (sel && sel.length > 1) onTextSelect(sel, pageNumber);
   };
 
   return (

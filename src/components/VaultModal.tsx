@@ -5,6 +5,7 @@ import { PROVIDER_DEFAULTS } from '../lib/vaultSync';
 interface VaultModalProps {
   config: VaultConfig;
   itemCount: number;
+  bookmarkCount: number;
   onClose: () => void;
   onSaveVaultConfig: (provider: CloudProvider, customPath?: string) => void;
 }
@@ -12,6 +13,7 @@ interface VaultModalProps {
 export const VaultModal: React.FC<VaultModalProps> = ({
   config,
   itemCount,
+  bookmarkCount,
   onClose,
   onSaveVaultConfig,
 }) => {
@@ -31,16 +33,12 @@ export const VaultModal: React.FC<VaultModalProps> = ({
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
         <p className="modal-desc">
-          Local-first by default ({itemCount} material{itemCount === 1 ? '' : 's'} stored on device). Connect Google, Microsoft, or Apple when you want cross-device sync, or relocate your vault path anytime.
+          Local-first by default ({itemCount} material{itemCount === 1 ? '' : 's'} &amp; {bookmarkCount} bookmark{bookmarkCount === 1 ? '' : 's'} stored on device). Connect Google, Microsoft, or Apple when you want cross-device sync.
         </p>
 
         <div className="provider-grid">
           {(['local', 'google', 'microsoft', 'apple'] as CloudProvider[]).map((p) => (
-            <button
-              key={p}
-              className={`provider-card ${selected === p ? 'active' : ''}`}
-              onClick={() => handleSelectProvider(p)}
-            >
+            <button key={p} className={`provider-card ${selected === p ? 'active' : ''}`} onClick={() => handleSelectProvider(p)}>
               <strong>{PROVIDER_DEFAULTS[p].label}</strong>
               <small>{PROVIDER_DEFAULTS[p].note}</small>
             </button>

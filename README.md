@@ -4,12 +4,12 @@
   <img src="brand/sanchaya-lockup.png" alt="Sanchaya — Universal Reader, Review & Creation Studio" width="320" />
 </p>
 
-**Sanchaya** is a calm, offline-first **Universal Reader, Research, Review & Creation Studio** in the **Vayga** ecosystem under **Project Sutra**. Built for **Pixel Fold** and **iPad**, every imported document, book, web clip, video, and review pack becomes a unified **Material** with clear type badges, paginated book spreads, full `Aa` typography & paper controls, local AI Key Vault (OpenRouter), and multi-material export.
+**Sanchaya** is a calm, offline-first **Universal Reader, Bookmarks, Research & Creation Studio** inside **Project-Vayga** under **Project Sutra**.
 
-## What's New in v0.3
+## What's New in v0.4
 
-- **Dual-Mode PDF Fidelity + Clean Reflow:** PDFs open in **Original Visual Fidelity** (retina canvas pages + aligned selectable text layer + duplex `Cover` then `2 | 3` spreads), with a 1-tap switch inside `Aa` to **Clean Reflow** (reconstructed headings & word spacing) so all `Aa` font, size, line-height, and paper controls work across PDF, EPUB, DOCX, and Web Clips.
-- **True Paginated Book Spreads & Page-Turn Gestures:** Horizontal page-flip engine with edge tap, swipe, keyboard arrows, center-tap Quiet HUD with page scrubber, real `Page X of Y` telemetry, and Android/iPad `popstate` back-gesture support.
-- **Zero-Setup Web Clipping & YouTube Materials:** Paste any article URL (`r.jina.ai` ad-free reader fetch, no Cloudflare required) or YouTube link (thumbnail + embedded player + offline notes/transcript + optional local `.mp4` attachment), plus OS Share Sheet URL intake.
-- **Local OpenRouter Key Vault (`Yantra Kosh`):** Keys live strictly on-device for AI auto-tagging, AI editorial cover generation when native covers are missing, contextual word lookup, and inline translation.
-- **Combine & Export Studio (`PDF`, `EPUB`, `DOCX`):** Multi-select and reorder Materials, customize a cover page (title, subtitle, author, cover art), and export directly on-device—merging original PDF pages intact alongside clean typeset chapters and highlights.
+- **Full Yantra Kosh Integration (`Project-Yantra/yantra-kosh`):** Live 17-provider catalog sync, `.yantra-vault` v2.0 AES-256-GCM / PBKDF2-SHA256 cloud (Google Drive `YantraVault`) and local vault decryption, **Owned vs. Shared Invitation** (`YKINV1:` / `.yantra-invite`) key sharing, and per-process `(Provider, Model)` routing.
+- **Apple Books–Style Interactive Page Curl & Device-Aware PDF Engine:** Auto-detects **Pixel Fold** (1-Page), **iPad Portrait** (1-Page), and **iPad Landscape** (2-Page Duplex Spread). Defaults to **Fit-Width** with optional **Fit-Page**, **Smart Auto-Crop Margins**, sharp **Pinch / Double-Tap Zoom**, and interactive diagonal page-curl animations across both PDFs and reflowed materials.
+- **Dedicated Straight X (Twitter) Clipper + Built-in Formatter & Editor:** Bypasses the X login wall via `fxtwitter` / `vxtwitter`, straight-clips linked external articles or X Long-Form Articles, guards against login walls, and includes an inline block editor + 1-tap Kosh Clean Formatter inside the reader.
+- **Separate Bookmarks Library (`🔖` Top-Level Icon):** Save links cleanly without cluttering your Reading Room, with identical Grid/List views, descriptive editorial covers, tags, and a 1-tap **`↓`** button that downloads and moves the bookmark into your Reading Room.
+- **Descriptive Editorial Covers & Full In-App Back Stack:** Every material and bookmark displays a crisp Title + 1–2 line description of what the material is, and Android/browser back steps cleanly through modals, reader, folders, and bookmarks without closing the app prematurely.

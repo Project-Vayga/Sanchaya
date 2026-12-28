@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { KeyVaultConfig, SanchayaItem } from '../types/sanchaya';
+import type { BookmarkItem, KoshAccessMode, KoshPrefs, SanchayaItem } from '../types/sanchaya';
 import {
   clipWebOrYouTubeUrl,
+  createBookmarkFromUrl,
   importLocalFile,
   markdownToBlocks,
   type ParsedImportResult,
@@ -10,30 +11,39 @@ import {
 interface ImportModalProps {
   existingTags: string[];
   defaultTag?: string;
+  defaultMode?: 'file' | 'url' | 'manual';
   activeShelfId: string;
-  keyVault: KeyVaultConfig;
+  koshAccessMode: KoshAccessMode;
+  koshPrefs: KoshPrefs;
   prefillShare?: { url?: string; title?: string; text?: string } | null;
   onClose: () => void;
   onImportedFiles: (results: ParsedImportResult[], runAutoTag: boolean) => void;
+  onSavedBookmark: (bookmark: BookmarkItem) => void;
 }
 
 export const ImportModal: React.FC<ImportModalProps> = ({
   existingTags,
   defaultTag,
+  defaultMode,
   activeShelfId,
-  keyVault,
+  koshAccessMode,
+  koshPrefs,
   prefillShare,
   onClose,
   onImportedFiles,
+  onSavedBookmark,
 }) => {
-  const [mode, setMode] = useState<'file' | 'url' | 'manual'>(prefillShare?.url ? 'url' : prefillShare?.text ? 'manual' : 'file');
+  const [mode, setMode] = useState<'file' | 'url' | 'manual'>(
+    prefillShare?.url ? 'url' : prefillShare?.text ? 'manual' : defaultMode || 'file'
+  );
   const [tagInput, setTagInput] = useState(defaultTag || existingTags[0] || '');
-  const [useAiTags, setUseAiTags] = useState(Boolean(keyVault.openRouterApiKey && keyVault.autoTagOnImport));
+  const [useAiTags, setUseAiTags] = useState(koshAccessMode !== 'locked' && koshPrefs.autoTagOnImport);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   const [urlInput, setUrlInput] = useState(prefillShare?.url || '');
+  const [bmNote, setBmNote] = useState('');
   const [manualTitle, setManualTitle] = useState(prefillShare?.title || '');
   const [manualBody, setManualBody] = useState(prefillShare?.text || '');
 
@@ -59,7 +69,6 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const processFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
-
     setBusy(true);
     setStatusMsg(`Importing ${files.length} material${files.length === 1 ? '' : 's'}…`);
 
@@ -76,13 +85,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         });
         results.push(parsed);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to read file';
-        errors.push(`${file.name}: ${msg}`);
+        errors.push(`${file.name}: ${err instanceof Error ? err.message : 'Unable to read file'}`);
       }
     }
 
     setBusy(false);
-
     if (results.length > 0) {
       onImportedFiles(results, useAiTags && tags.length === 0);
       if (errors.length === 0) {
@@ -90,22 +97,19 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         return;
       }
     }
-    if (errors.length > 0) {
-      setStatusMsg(`Could not import: ${errors.join('; ')}`);
-    }
+    if (errors.length > 0) setStatusMsg(`Could not import: ${errors.join('; ')}`);
   };
 
-  const handleClipUrl = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleClipUrl = async () => {
     if (!urlInput.trim()) return;
     setBusy(true);
-    setStatusMsg('Clipping ad-free content…');
+    setStatusMsg('Clipping ad-free material (X / Web / YouTube)…');
     try {
       const tags = parseTagList();
       const parsed = await clipWebOrYouTubeUrl(urlInput.trim(), {
-        tags: tags.length > 0 ? tags : ['Web Clips'],
+        tags: tags.length > 0 ? tags : ['Reading Room'],
         shelfId: activeShelfId,
-        jinaApiKey: keyVault.jinaApiKey,
+        jinaApiKey: koshPrefs.jinaApiKey,
       });
       setBusy(false);
       onImportedFiles([parsed], useAiTags && tags.length === 0);
@@ -116,16 +120,37 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     }
   };
 
+  const handleSaveBookmark = async () => {
+    if (!urlInput.trim()) return;
+    setBusy(true);
+    setStatusMsg('Saving lightweight bookmark…');
+    try {
+      const bm = await createBookmarkFromUrl(urlInput.trim(), {
+        tags: parseTagList(),
+        note: bmNote,
+        jinaApiKey: koshPrefs.jinaApiKey,
+      });
+      setBusy(false);
+      onSavedBookmark(bm);
+      onClose();
+    } catch (err) {
+      setBusy(false);
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to save bookmark.');
+    }
+  };
+
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualTitle.trim()) return;
     const tags = parseTagList();
     const { blocks, leadImage } = markdownToBlocks(manualBody.trim() || 'Saved into Sanchaya.');
-    const now = new Date().toISOString();
+    const paragraphs = blocks.filter((b) => b.text).map((b) => b.text!);
+    const desc = paragraphs[0] ? (paragraphs[0].length > 115 ? `${paragraphs[0].slice(0, 112)}…` : paragraphs[0]) : 'Saved reading note';
     const item: SanchayaItem = {
       id: `mat-${Date.now()}`,
       title: manualTitle.trim(),
-      author: 'Pasted Note / Clip',
+      description: desc,
+      author: 'Pasted Article / Note',
       kind: 'document',
       materialType: 'MD',
       tags: tags.length > 0 ? tags : ['Reading Room'],
@@ -135,12 +160,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       progress: 0,
       lastPage: 1,
       bookmarked: false,
-      lastOpenedAt: now,
+      lastOpenedAt: new Date().toISOString(),
       language: 'en',
       coverSeed: Math.floor(Math.random() * 900) + 100,
       coverDataUrl: leadImage,
       coverSource: leadImage ? 'native' : 'procedural',
-      paragraphs: blocks.filter((b) => b.text).map((b) => b.text!),
+      paragraphs,
       blocks,
       highlights: [],
       sketches: [],
@@ -153,28 +178,22 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
       <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>Add Material to Sanchaya</h2>
+          <h2>Add Material or Bookmark</h2>
           <button className="icon-btn" onClick={onClose} disabled={busy}>✕</button>
         </div>
 
         <div className="shelf-pills" style={{ paddingBottom: 10 }}>
-          <button className={`pill ${mode === 'file' ? 'active' : ''}`} onClick={() => setMode('file')}>
-            📁 Local Drive
-          </button>
-          <button className={`pill ${mode === 'url' ? 'active' : ''}`} onClick={() => setMode('url')}>
-            🌐 Web / YouTube URL
-          </button>
-          <button className={`pill ${mode === 'manual' ? 'active' : ''}`} onClick={() => setMode('manual')}>
-            ✎ Paste Text
-          </button>
+          <button className={`pill ${mode === 'file' ? 'active' : ''}`} onClick={() => setMode('file')}>📁 Local Drive</button>
+          <button className={`pill ${mode === 'url' ? 'active' : ''}`} onClick={() => setMode('url')}>🌐 X / Web / YouTube URL</button>
+          <button className={`pill ${mode === 'manual' ? 'active' : ''}`} onClick={() => setMode('manual')}>✎ Paste Text</button>
         </div>
 
         <label className="form-stack" style={{ marginBottom: 10 }}>
-          <span>Category Folder Tag(s) {keyVault.openRouterApiKey ? '(leave blank for AI auto-tag)' : ''}</span>
+          <span>Category Folder Tag(s) {koshAccessMode !== 'locked' ? '(blank = Kosh auto-tag)' : ''}</span>
           <input
             value={tagInput}
             onChange={(e) => setTagInput(e.target.value)}
-            placeholder={keyVault.openRouterApiKey ? 'Auto-tag via OpenRouter or type tags…' : 'e.g., AI Models, Research'}
+            placeholder={koshAccessMode !== 'locked' ? 'Auto-tag via Yantra Kosh or type tags…' : 'e.g., AI Models, Research'}
             disabled={busy}
           />
         </label>
@@ -197,10 +216,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           </div>
         )}
 
-        {keyVault.openRouterApiKey && (
+        {koshAccessMode !== 'locked' && (
           <label className="checkbox-row" style={{ marginBottom: 12 }}>
             <input type="checkbox" checked={useAiTags} onChange={(e) => setUseAiTags(e.target.checked)} />
-            <span>✦ Auto-tag with OpenRouter when tag box is empty</span>
+            <span>✦ Auto-tag &amp; describe with Yantra Kosh when tag box is empty</span>
           </label>
         )}
 
@@ -217,14 +236,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 e.target.value = '';
               }}
             />
-
             <div
               className={`dropzone ${dragOver ? 'drag-over' : ''}`}
               onClick={() => { if (!busy) fileInputRef.current?.click(); }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
+              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => {
                 e.preventDefault();
@@ -235,21 +250,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               tabIndex={0}
             >
               <div className="dropzone-icon">↑</div>
-              <div className="dropzone-title">
-                {busy ? statusMsg || 'Importing…' : 'Choose Materials from Device / Drive'}
-              </div>
-              <div className="dropzone-sub">
-                PDF (original fidelity), EPUB, DOCX, MD, HTML, MP4 videos, Images &amp; .ZIP packages
-              </div>
+              <div className="dropzone-title">{busy ? statusMsg || 'Importing…' : 'Choose Files from Device / Drive'}</div>
+              <div className="dropzone-sub">PDF (original fidelity), EPUB, DOCX, MD, HTML, MP4 videos, Images &amp; .ZIP packs</div>
               {!busy && (
                 <button
                   type="button"
                   className="primary-btn"
                   style={{ marginTop: 12 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    fileInputRef.current?.click();
-                  }}
+                  onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click(); }}
                 >
                   Browse Local Files
                 </button>
@@ -259,54 +267,50 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         )}
 
         {mode === 'url' && (
-          <form onSubmit={handleClipUrl} className="form-stack">
+          <div className="form-stack">
             <label>
-              <span>Web Article or YouTube URL</span>
+              <span>X Post, Web Article, or YouTube URL</span>
               <input
                 type="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="https://... or https://youtu.be/..."
-                required
+                placeholder="https://x.com/... or https://... or https://youtu.be/..."
                 disabled={busy}
               />
             </label>
+            <label>
+              <span>Optional Quick Note (for Bookmarks)</span>
+              <input value={bmNote} onChange={(e) => setBmNote(e.target.value)} placeholder="Why I saved this link…" disabled={busy} />
+            </label>
             <p className="modal-desc" style={{ margin: 0 }}>
-              Web articles are stripped of ads and navigation into clean Sanchaya reading format automatically. YouTube links save as video materials with thumbnail &amp; offline study notes.
+              X links bypass the login wall and straight-clip linked articles or long-form X posts cleanly. Save as a lightweight <strong>Bookmark</strong> for later, or <strong>Clip to Reading Room</strong> now.
             </p>
-            <button type="submit" className="primary-btn" disabled={busy}>
-              {busy ? statusMsg || 'Clipping…' : 'Clip & Save Material'}
-            </button>
-          </form>
+            <div className="two-inputs">
+              <button type="button" className="pill" style={{ padding: '10px 14px', fontWeight: 600 }} disabled={busy || !urlInput.trim()} onClick={handleSaveBookmark}>
+                {busy ? 'Working…' : '🔖 Save Bookmark'}
+              </button>
+              <button type="button" className="primary-btn" disabled={busy || !urlInput.trim()} onClick={handleClipUrl}>
+                {busy ? statusMsg || 'Clipping…' : '↓ Clip to Reading Room'}
+              </button>
+            </div>
+          </div>
         )}
 
         {mode === 'manual' && (
           <form onSubmit={handleManualSubmit} className="form-stack">
             <label>
               <span>Title</span>
-              <input
-                value={manualTitle}
-                onChange={(e) => setManualTitle(e.target.value)}
-                placeholder="Article or Note Title"
-                required
-              />
+              <input value={manualTitle} onChange={(e) => setManualTitle(e.target.value)} placeholder="Article or Note Title" required />
             </label>
             <label>
               <span>Text / Markdown Content</span>
-              <textarea
-                rows={6}
-                value={manualBody}
-                onChange={(e) => setManualBody(e.target.value)}
-                placeholder="Paste clean text or Markdown…"
-              />
+              <textarea rows={6} value={manualBody} onChange={(e) => setManualBody(e.target.value)} placeholder="Paste clean text or Markdown…" />
             </label>
-            <button type="submit" className="primary-btn">Save Material</button>
+            <button type="submit" className="primary-btn">Save to Reading Room</button>
           </form>
         )}
 
-        {statusMsg && !busy && (
-          <p className="modal-desc" style={{ color: '#b91c1c', marginTop: 10 }}>{statusMsg}</p>
-        )}
+        {statusMsg && !busy && <p className="modal-desc" style={{ color: '#b91c1c', marginTop: 10 }}>{statusMsg}</p>}
       </div>
     </div>
   );

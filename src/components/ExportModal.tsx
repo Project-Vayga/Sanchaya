@@ -1,33 +1,37 @@
 import React, { useRef, useState } from 'react';
-import type { KeyVaultConfig, SanchayaItem } from '../types/sanchaya';
+import type { KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
 import { compileAndExportMaterials, type ExportFormat } from '../lib/exporter';
 import { compressImageDataUrl } from '../lib/coverGenerator';
-import { generateAICoverWithOpenRouter } from '../lib/openrouter';
+import { koshGenerateCoverArt } from '../lib/koshRouter';
 
 interface ExportModalProps {
   items: SanchayaItem[];
   initialSelectedIds?: string[];
-  keyVault: KeyVaultConfig;
+  catalog: KoshCatalog;
+  koshPrefs: KoshPrefs;
+  koshSession: KoshRuntimeSession;
   onClose: () => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
   items,
   initialSelectedIds,
-  keyVault,
+  catalog,
+  koshPrefs,
+  koshSession,
   onClose,
 }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>(
-    initialSelectedIds && initialSelectedIds.length > 0
-      ? initialSelectedIds
-      : items.slice(0, 1).map((i) => i.id)
+    initialSelectedIds && initialSelectedIds.length > 0 ? initialSelectedIds : items.slice(0, 1).map((i) => i.id)
   );
   const [coverTitle, setCoverTitle] = useState(
     items.find((i) => i.id === initialSelectedIds?.[0])?.title || 'Sanchaya Study Compendium'
   );
   const [coverSubtitle, setCoverSubtitle] = useState('Curated Research & Marginalia');
   const [coverAuthor, setCoverAuthor] = useState('');
-  const [coverDate, setCoverDate] = useState(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
+  const [coverDate, setCoverDate] = useState(
+    new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+  );
   const [coverImage, setCoverImage] = useState<string | undefined>(
     items.find((i) => i.id === initialSelectedIds?.[0])?.coverDataUrl
   );
@@ -61,17 +65,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
-      const compressed = await compressImageDataUrl(String(reader.result || ''), 640);
-      setCoverImage(compressed);
+      setCoverImage(await compressImageDataUrl(String(reader.result || ''), 640));
     };
     reader.readAsDataURL(file);
   };
 
   const handleGenerateCover = async () => {
     setBusy(true);
-    setStatus('Generating custom cover via OpenRouter…');
+    setStatus('Generating custom cover via Yantra Kosh…');
     try {
-      const img = await generateAICoverWithOpenRouter(coverTitle, coverSubtitle, 'Compendium', keyVault);
+      const img = await koshGenerateCoverArt(coverTitle, coverSubtitle, 'Compendium', catalog, koshPrefs, koshSession);
       setCoverImage(img);
       setStatus('Custom AI cover ready.');
     } catch (err) {
@@ -109,39 +112,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <h2>Combine &amp; Export Materials</h2>
           <button className="icon-btn" onClick={onClose} disabled={busy}>✕</button>
         </div>
-
         <p className="modal-desc">
-          Select one or more Materials, arrange their sequence, design a Custom Cover Page, and export to PDF (preserves source PDF pages intact), EPUB, or DOCX.
+          Select one or more Materials, arrange their sequence, customize a Cover Page, and export to PDF (preserves original PDF pages intact), EPUB, or DOCX.
         </p>
 
         <div className="export-grid">
           <div className="export-col">
             <div className="section-kicker" style={{ marginBottom: 8 }}>1. SELECT &amp; ORDER MATERIALS ({orderedItems.length})</div>
-            {items.length === 0 ? (
-              <p className="modal-desc">Import at least one material first.</p>
-            ) : (
-              <div className="export-item-list">
-                {items.map((it) => {
-                  const selIdx = selectedIds.indexOf(it.id);
-                  const checked = selIdx !== -1;
-                  return (
-                    <div key={it.id} className={`export-row ${checked ? 'checked' : ''}`}>
-                      <label className="checkbox-row" style={{ flex: 1 }}>
-                        <input type="checkbox" checked={checked} onChange={() => toggleSelect(it.id)} />
-                        <span className="type-pill">{it.materialType}</span>
-                        <span className="export-row-title">{it.title}</span>
-                      </label>
-                      {checked && (
-                        <div className="order-btns">
-                          <button type="button" onClick={() => moveSelected(selIdx, -1)} disabled={selIdx === 0}>↑</button>
-                          <button type="button" onClick={() => moveSelected(selIdx, 1)} disabled={selIdx === selectedIds.length - 1}>↓</button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <div className="export-item-list">
+              {items.map((it) => {
+                const selIdx = selectedIds.indexOf(it.id);
+                const checked = selIdx !== -1;
+                return (
+                  <div key={it.id} className={`export-row ${checked ? 'checked' : ''}`}>
+                    <label className="checkbox-row" style={{ flex: 1 }}>
+                      <input type="checkbox" checked={checked} onChange={() => toggleSelect(it.id)} />
+                      <span className="type-pill">{it.materialType}</span>
+                      <span className="export-row-title">{it.title}</span>
+                    </label>
+                    {checked && (
+                      <div className="order-btns">
+                        <button type="button" onClick={() => moveSelected(selIdx, -1)} disabled={selIdx === 0}>↑</button>
+                        <button type="button" onClick={() => moveSelected(selIdx, 1)} disabled={selIdx === selectedIds.length - 1}>↓</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="export-col">
@@ -165,7 +163,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <input value={coverDate} onChange={(e) => setCoverDate(e.target.value)} />
                 </label>
               </div>
-
               <div className="cover-preview-bar">
                 {coverImage ? (
                   <img src={coverImage} alt="Custom cover" className="cover-mini-thumb" />
@@ -173,35 +170,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <div className="cover-mini-placeholder">No Art</div>
                 )}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  <input
-                    ref={coverFileRef}
-                    type="file"
-                    accept="image/*"
-                    style={{ display: 'none' }}
-                    onChange={handleUploadCover}
-                  />
-                  <button type="button" className="pill" onClick={() => coverFileRef.current?.click()}>
-                    Upload Image
-                  </button>
-                  {keyVault.openRouterApiKey && (
-                    <button type="button" className="pill" onClick={handleGenerateCover} disabled={busy}>
-                      ✦ AI Cover
-                    </button>
+                  <input ref={coverFileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleUploadCover} />
+                  <button type="button" className="pill" onClick={() => coverFileRef.current?.click()}>Upload Image</button>
+                  {koshSession.accessMode !== 'locked' && (
+                    <button type="button" className="pill" onClick={handleGenerateCover} disabled={busy}>✦ Kosh Cover</button>
                   )}
-                  {coverImage && (
-                    <button type="button" className="text-btn" onClick={() => setCoverImage(undefined)}>
-                      Clear
-                    </button>
-                  )}
+                  {coverImage && <button type="button" className="text-btn" onClick={() => setCoverImage(undefined)}>Clear</button>}
                 </div>
               </div>
-
               <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={includeHighlights}
-                  onChange={(e) => setIncludeHighlights(e.target.checked)}
-                />
+                <input type="checkbox" checked={includeHighlights} onChange={(e) => setIncludeHighlights(e.target.checked)} />
                 <span>Append Highlights &amp; Margin Notes</span>
               </label>
             </div>
@@ -211,23 +189,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <div className="modal-foot" style={{ flexWrap: 'wrap' }}>
           <div className="shelf-pills" style={{ paddingBottom: 0 }}>
             {(['pdf', 'epub', 'docx'] as ExportFormat[]).map((fmt) => (
-              <button
-                key={fmt}
-                type="button"
-                className={`pill ${format === fmt ? 'active' : ''}`}
-                onClick={() => setFormat(fmt)}
-              >
+              <button key={fmt} type="button" className={`pill ${format === fmt ? 'active' : ''}`} onClick={() => setFormat(fmt)}>
                 .{fmt.toUpperCase()}
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            className="primary-btn"
-            disabled={busy || orderedItems.length === 0}
-            onClick={handleExport}
-          >
+          <button type="button" className="primary-btn" disabled={busy || orderedItems.length === 0} onClick={handleExport}>
             {busy ? 'Compiling…' : `Generate & Download .${format.toUpperCase()}`}
           </button>
         </div>

@@ -24,9 +24,20 @@ function inferMaterialType(item: Partial<SanchayaItem>): MaterialType {
   if (item.kind === 'image') return 'IMAGE';
   if (item.kind === 'creation') return 'CREATION';
   if (item.kind === 'video') return item.videoUrl ? 'YT' : 'VIDEO';
+  if (item.sourceUrl && /(?:x\.com|twitter\.com)/i.test(item.sourceUrl)) return 'X';
   if (item.sourceUrl) return 'WEB';
   if ((item.author || '').toLowerCase().includes('pdf')) return 'PDF';
   return 'TXT';
+}
+
+export function deriveMaterialDescription(item: Partial<SanchayaItem>): string {
+  if (item.description && item.description.trim().length > 4) return item.description.trim();
+  const firstMeaningful = (item.paragraphs || []).find((p) => p && p.trim().length > 24);
+  if (firstMeaningful) {
+    const clean = firstMeaningful.replace(/\s+/g, ' ').trim();
+    return clean.length > 115 ? `${clean.slice(0, 112).trim()}…` : clean;
+  }
+  return item.author || `${inferMaterialType(item)} material saved in Sanchaya`;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -34,12 +45,8 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STATE_STORE)) {
-        db.createObjectStore(STATE_STORE);
-      }
-      if (!db.objectStoreNames.contains(BLOB_STORE)) {
-        db.createObjectStore(BLOB_STORE);
-      }
+      if (!db.objectStoreNames.contains(STATE_STORE)) db.createObjectStore(STATE_STORE);
+      if (!db.objectStoreNames.contains(BLOB_STORE)) db.createObjectStore(BLOB_STORE);
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -54,6 +61,7 @@ function migrateVault(raw: VaultState | undefined): VaultState {
     .map((it) => ({
       ...it,
       materialType: inferMaterialType(it),
+      description: deriveMaterialDescription(it),
       coverSource: it.coverSource || (it.coverDataUrl ? 'native' : 'procedural'),
       blocks:
         it.blocks && it.blocks.length > 0
@@ -78,14 +86,17 @@ function migrateVault(raw: VaultState | undefined): VaultState {
   return {
     ...EMPTY_VAULT,
     ...raw,
-    schemaVersion: 3,
+    schemaVersion: 4,
     readerPrefs: {
       ...EMPTY_VAULT.readerPrefs,
       ...(raw.readerPrefs || {}),
+      pdfFitMode: raw.readerPrefs?.pdfFitMode || 'fit-width',
+      pdfAutoCrop: Boolean(raw.readerPrefs?.pdfAutoCrop),
     },
     shelves: cleanedShelves.length > 0 ? cleanedShelves : EMPTY_VAULT.shelves,
     folders: cleanedFolders,
     items: cleanedItems,
+    bookmarks: Array.isArray(raw.bookmarks) ? raw.bookmarks : [],
     mandalaNodes: cleanedNodes,
     manthanCards: cleanedCards,
   };
@@ -93,9 +104,7 @@ function migrateVault(raw: VaultState | undefined): VaultState {
 
 export async function loadVault(): Promise<VaultState> {
   try {
-    if (navigator.storage && navigator.storage.persist) {
-      navigator.storage.persist().catch(() => {});
-    }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     const db = await openDb();
     const raw = await new Promise<VaultState | undefined>((resolve) => {
       const tx = db.transaction(STATE_STORE, 'readonly');
@@ -104,9 +113,7 @@ export async function loadVault(): Promise<VaultState> {
       req.onerror = () => resolve(undefined);
     });
     const migrated = migrateVault(raw);
-    if (!raw || (raw.schemaVersion || 1) < 3) {
-      await saveVault(migrated);
-    }
+    if (!raw || (raw.schemaVersion || 1) < 4) await saveVault(migrated);
     return migrated;
   } catch {
     return EMPTY_VAULT;
@@ -118,12 +125,12 @@ export async function saveVault(state: VaultState): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STATE_STORE, 'readwrite');
-      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 3 }, KEY);
+      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 4 }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // Ignore private browsing errors
+    // Ignore
   }
 }
 
@@ -137,7 +144,7 @@ export async function saveFileBlob(itemId: string, blob: Blob): Promise<void> {
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // Ignore quota errors
+    // Ignore
   }
 }
 

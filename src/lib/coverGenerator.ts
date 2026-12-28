@@ -30,35 +30,23 @@ export function generateFolderArtDataUri(seed: number, tag: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-export function generateProceduralCoverDataUri(title: string, seed: number, tag: string): string {
+export function generateEditorialArtDataUri(seed: number, materialType: string, tag: string): string {
   const pal = PALETTES[Math.abs(seed) % PALETTES.length];
-  const r1 = 26 + (Math.abs(seed * 13) % 24);
-  const r2 = 44 + (Math.abs(seed * 7) % 20);
+  const r1 = 24 + (Math.abs(seed * 13) % 22);
+  const r2 = 42 + (Math.abs(seed * 7) % 18);
   const cx = 74 + (Math.abs(seed * 19) % 52);
-  const cy = 86 + (Math.abs(seed * 11) % 30);
+  const cy = 78 + (Math.abs(seed * 11) % 26);
   const cleanTag = escapeSvg((tag || 'SANCHAYA').toUpperCase().slice(0, 18));
+  const cleanType = escapeSvg(materialType.toUpperCase());
 
-  const words = title.trim().split(/\s+/);
-  let line1 = '';
-  let line2 = '';
-  for (const w of words) {
-    if ((line1 + ' ' + w).trim().length <= 20) line1 = (line1 + ' ' + w).trim();
-    else if ((line2 + ' ' + w).trim().length <= 20) line2 = (line2 + ' ' + w).trim();
-  }
-  const t1 = escapeSvg(line1 || title.slice(0, 20));
-  const t2 = escapeSvg(line2);
-
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 280">
-    <rect width="200" height="280" fill="${pal.bg}"/>
-    <rect x="12" y="12" width="176" height="256" fill="none" stroke="${pal.ink}" stroke-opacity="0.12" stroke-width="1"/>
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160">
+    <rect width="240" height="160" fill="${pal.bg}"/>
+    <rect x="10" y="10" width="220" height="140" fill="none" stroke="${pal.ink}" stroke-opacity="0.12" stroke-width="1"/>
     <circle cx="${cx}" cy="${cy}" r="${r2}" fill="none" stroke="${pal.gold}" stroke-opacity="0.55" stroke-width="1.5"/>
-    <circle cx="${cx}" cy="${cy}" r="${r1}" fill="${pal.gold}" fill-opacity="0.16"/>
-    <path d="M 30 162 Q 100 ${136 + (seed % 20)} 170 162" fill="none" stroke="${pal.ink}" stroke-opacity="0.45" stroke-width="1.6"/>
+    <circle cx="${cx}" cy="${cy}" r="${r1}" fill="${pal.gold}" fill-opacity="0.18"/>
+    <path d="M 28 122 Q 120 ${96 + (seed % 18)} 212 122" fill="none" stroke="${pal.ink}" stroke-opacity="0.42" stroke-width="1.6"/>
     <circle cx="${cx}" cy="${cy}" r="6" fill="${pal.accent}"/>
-    <text x="22" y="34" font-family="monospace" font-size="8.5" letter-spacing="1.4" fill="${pal.ink}" fill-opacity="0.65">${cleanTag}</text>
-    <text x="22" y="214" font-family="Georgia, serif" font-size="13.5" fill="${pal.ink}">${t1}</text>
-    <text x="22" y="233" font-family="Georgia, serif" font-size="13.5" fill="${pal.ink}">${t2}</text>
-    <text x="22" y="256" font-family="monospace" font-size="7.5" fill="${pal.accent}">✦ EDITORIAL PLATE</text>
+    <text x="20" y="29" font-family="monospace" font-size="8.5" letter-spacing="1.4" fill="${pal.ink}" fill-opacity="0.62">${cleanType} · ${cleanTag}</text>
   </svg>`;
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -75,10 +63,7 @@ export async function compressImageDataUrl(srcUrl: string, maxWidth = 420): Prom
         canvas.width = Math.max(1, Math.round(img.width * scale));
         canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(srcUrl);
-          return;
-        }
+        if (!ctx) { resolve(srcUrl); return; }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         resolve(canvas.toDataURL('image/jpeg', 0.82));
       } catch {

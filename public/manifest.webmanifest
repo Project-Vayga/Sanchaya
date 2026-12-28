@@ -1,7 +1,7 @@
 {
   "name": "Sanchaya \u2014 Research, Review & Creation Studio",
   "short_name": "Sanchaya",
-  "description": "Offline-first universal reader, web clipper, multi-media review, Mandala & Manthan creation studio (VAYGA-006).",
+  "description": "Offline-first universal reader, bookmarks, Yantra Kosh, Mandala & Manthan creation studio (VAYGA-006).",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

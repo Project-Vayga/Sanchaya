@@ -47,13 +47,9 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
     const list = folders
       .map((f) => {
         const taggedItems = items.filter(
-          (it) =>
-            it.tags.includes(f.tag) &&
-            (activeShelfId === 'all' || it.shelfId === activeShelfId)
+          (it) => it.tags.includes(f.tag) && (activeShelfId === 'all' || it.shelfId === activeShelfId)
         );
-        const lastItem = [...taggedItems].sort((a, b) =>
-          b.lastOpenedAt.localeCompare(a.lastOpenedAt)
-        )[0];
+        const lastItem = [...taggedItems].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt))[0];
         return { folder: f, count: taggedItems.length, lastItem };
       })
       .filter((entry) => {
@@ -83,6 +79,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
     return items.filter(
       (it) =>
         it.title.toLowerCase().includes(q) ||
+        it.description.toLowerCase().includes(q) ||
         it.materialType.toLowerCase().includes(q) ||
         it.tags.some((t) => t.toLowerCase().includes(q)) ||
         it.paragraphs.some((p) => p.toLowerCase().includes(q))
@@ -93,11 +90,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
     <main className="screen-content">
       <div className="shelf-pills">
         {shelves.map((s) => (
-          <button
-            key={s.id}
-            className={`pill ${activeShelfId === s.id ? 'active' : ''}`}
-            onClick={() => onSelectShelf(s.id)}
-          >
+          <button key={s.id} className={`pill ${activeShelfId === s.id ? 'active' : ''}`} onClick={() => onSelectShelf(s.id)}>
             {s.name}
           </button>
         ))}
@@ -119,9 +112,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
             {matchingItems.map((it) => (
               <button key={it.id} className="list-row" onClick={() => onOpenItem(it.id)}>
                 <div>
-                  <div className="row-title">
-                    <span className="type-pill">{it.materialType}</span> {it.title}
-                  </div>
+                  <div className="row-title"><span className="type-pill">{it.materialType}</span> {it.title}</div>
+                  <div className="card-desc-text">{it.description}</div>
                   <div className="row-meta">{it.tags.join(' · ')} · {it.progress}%</div>
                 </div>
                 <span className="row-arrow">→</span>
@@ -133,14 +125,12 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
       {items.length === 0 ? (
         <section className="empty-vault-card">
-          <div className="section-kicker">YOUR SANCHAYA VAULT IS CLEAN</div>
-          <h2 className="empty-vault-title">Add your first Material — PDF, EPUB, Web Article, Video, or ZIP</h2>
+          <div className="section-kicker">YOUR SANCHAYA READING ROOM IS CLEAN</div>
+          <h2 className="empty-vault-title">Add your first Material — PDF, EPUB, X Post, Web Article, or Video</h2>
           <p className="modal-desc" style={{ maxWidth: 500, margin: '8px auto 18px' }}>
-            Import files directly from local drive or clip any web article or YouTube link ad-free. PDFs preserve original visual pages with duplex book spreads, and every text material shares unified Aa controls.
+            Import files from your drive or clip X/Web/YouTube links directly. Keep tentative links tucked cleanly inside your 🔖 Bookmarks Library until you are ready to download them.
           </p>
-          <button className="primary-btn" onClick={onOpenImport}>
-            + Add Material
-          </button>
+          <button className="primary-btn" onClick={onOpenImport}>+ Add Material</button>
         </section>
       ) : (
         <>
@@ -154,10 +144,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
               {visibleFolders.map(({ folder, count, lastItem }) => {
                 const coverUri =
                   lastItem?.coverDataUrl ||
-                  generateFolderArtDataUri(
-                    lastItem ? lastItem.coverSeed : folder.tag.length * 17,
-                    folder.tag
-                  );
+                  generateFolderArtDataUri(lastItem ? lastItem.coverSeed : folder.tag.length * 17, folder.tag);
                 return (
                   <article key={folder.tag} className="folder-card" onClick={() => onOpenFolder(folder.tag)}>
                     <div className="folder-cover-wrap">
@@ -165,10 +152,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                       {lastItem && <span className="card-type-badge">{lastItem.materialType}</span>}
                       <button
                         className={`pin-badge ${folder.pinned ? 'pinned' : ''}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTogglePinFolder(folder.tag);
-                        }}
+                        onClick={(e) => { e.stopPropagation(); onTogglePinFolder(folder.tag); }}
                         title="Pin folder"
                       >
                         {folder.pinned ? '★' : '☆'}
@@ -176,19 +160,12 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                     </div>
                     <div className="folder-card-body">
                       <div className="folder-card-title">{folder.tag}</div>
-                      <div className="folder-card-sub">
-                        {lastItem ? `Resume: ${lastItem.title}` : 'Empty category'}
-                      </div>
+                      <div className="folder-card-sub">{lastItem ? lastItem.title : 'Empty category'}</div>
+                      {lastItem?.description && <div className="card-desc-text">{lastItem.description}</div>}
                       <div className="folder-card-meta">
                         <span>{count} {count === 1 ? 'material' : 'materials'}</span>
                         {lastItem && (
-                          <button
-                            className="mini-link"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenItem(lastItem.id);
-                            }}
-                          >
+                          <button className="mini-link" onClick={(e) => { e.stopPropagation(); onOpenItem(lastItem.id); }}>
                             Resume ↗
                           </button>
                         )}
@@ -203,13 +180,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
               {visibleFolders.map(({ folder, count, lastItem }) => (
                 <div key={folder.tag} className="list-row" onClick={() => onOpenFolder(folder.tag)}>
                   <div>
-                    <div className="row-title">
-                      {folder.pinned ? '★ ' : ''}
-                      {folder.tag}
-                    </div>
-                    <div className="row-meta">
-                      {count} materials {lastItem ? `· Last [${lastItem.materialType}]: ${lastItem.title}` : ''}
-                    </div>
+                    <div className="row-title">{folder.pinned ? '★ ' : ''}{folder.tag}</div>
+                    <div className="row-meta">{count} materials {lastItem ? `· Last [${lastItem.materialType}]: ${lastItem.title}` : ''}</div>
                   </div>
                   <span className="row-arrow">→</span>
                 </div>
@@ -226,9 +198,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
               <h2>Tag Cloud &amp; Reorganize</h2>
               <button className="icon-btn" onClick={onCloseTagDrawer}>✕</button>
             </div>
-            <p className="modal-desc">
-              One material can belong to multiple category folders without duplicating storage. Merge overlapping tags below.
-            </p>
+            <p className="modal-desc">One material can belong to multiple category folders without duplicating storage. Merge overlapping tags below.</p>
             {folders.length === 0 ? (
               <p className="modal-desc">Import a material to create your first category tags.</p>
             ) : (
@@ -256,11 +226,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                   <button
                     className="primary-btn"
                     disabled={!mergeSource || !mergeTarget || mergeSource === mergeTarget}
-                    onClick={() => {
-                      onMergeTags(mergeSource, mergeTarget);
-                      setMergeSource('');
-                      setMergeTarget('');
-                    }}
+                    onClick={() => { onMergeTags(mergeSource, mergeTarget); setMergeSource(''); setMergeTarget(''); }}
                   >
                     Merge Tags
                   </button>
