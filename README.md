@@ -1,15 +1,15 @@
-# Sanchaya (`VAYGA-006`)
+# Sanchaya (`VAYGA-006`) — v1.0
 
 <p align="center">
   <img src="brand/sanchaya-lockup.png" alt="Sanchaya — Universal Reader, Review & Creation Studio" width="320" />
 </p>
 
-**Sanchaya** is a calm, offline-first **Library, Shelves, Universal Reader, Sketchpad, Bookmarks, Google Drive Sync & Yantra Kosh Studio** inside **Project-Vayga** under **Project Sutra**.
+**Sanchaya** is a calm, offline-first **Library, Shelves, Universal Reader, Sketchpad, Shruti Voice Reflections, Manthan Synthesis, Google Drive Sync & Android Capacitor App** inside **Project-Vayga** under **Project Sutra**.
 
-## What's New in v0.9
+## What's New in v1.0
 
-- **Live Cross-Device Google Drive Sync (`My Drive/Sanchaya/`):** Syncs clipped articles, Bookmarks, Shelves/tags, highlights, typed notes, handwritten sketch notes, summaries, covers, and reading progress across Pixel Fold, iPad, iPhone, and MacBook via a customizable top-level sibling folder (`My Drive/Sanchaya/`).
-- **Smart Multi-Device Merge + Delete Tombstones:** Pulls first, merges highlights/notes/sketches/shelves by ID without overwriting edits from another device, and propagates deletions cleanly via tombstones.
-- **On-Demand Heavy Binary Sync (`My Drive/Sanchaya/files/`):** Large PDFs, EPUBs, DOCX files, and local videos upload once and appear on secondary devices with a **`☁ Sync`** badge—downloading offline the moment you tap them, plus a 1-tap **"Download All for Offline"** button before flights.
-- **Unified Google Sign-In & Offline Backup:** One Google sign-in authorizes both **Yantra Kosh** (`.yantra-vault`) and **Library Sync**, alongside local `.sanchaya-backup.json` export/import.
-- **Updated OpenRouter & Gemini Image Presets:** Curated best-value raster cover models (`recraft/recraft-v4.1-flash-v2` at $0.007, `meta/muse-image-2` at $0.01, `openai/gpt-image-2.5-flare`, and `google/gemini-nano-banana-3`).
+- **Bulletproof Formatting Sync (`contentUpdatedAt`) & Morphing Save Bar:** Decouples content/format edits from read-position timestamps (`lastOpenedAt`) so formatted articles always sync cleanly from Pixel Fold to iPad—and triggers immediate Google Drive push from a sticky top **Sage Green `✓ Save Format & Sync`** button.
+- **Table of Contents / Outline Drawer (`📑`):** Native PDF outline bookmarks (`pdfDoc.getOutline()`) and reflowed `H1/H2/H3` section jump list inside the Reader rail & HUD.
+- **Offline Diagram Caching & Interactive `.ZIP` Review Packs:** Automatically caches clipped diagrams/images for offline flight reading (100% CORS-free in the Android APK), and lets you preview or extract any PDF, image, or text file inside imported `.zip` packs.
+- **Enhanced Voice Narration (`🎧`) + *Shruti* Spoken Reflections (`🎙`) + Live *Manthan* Synthesis:** Passage-by-passage Play/Pause/Resume/Prev/Next with active-paragraph tracking, Sarvam Bulbul TTS option, 30-second Shruti voice notes with Sarvam Saaras v4 (`codemix`) / Whisper transcription, and live Kosh Manthan synthesis cards.
+- **Zero-CLI Android APK Builder (`workflows-templates/build-android.yml`):** Capacitor 7 Android shell with `CapacitorHttp` (CORS-free clipping) and native Android Share Sheet (`ACTION_SEND`) support—compile and download your sideload-ready APK directly from GitHub Actions.

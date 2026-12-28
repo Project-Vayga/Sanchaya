@@ -4,6 +4,8 @@ import type {
   KoshPrefs,
   KoshProcessId,
   KoshRuntimeSession,
+  MandalaNode,
+  ManthanCard,
   MaterialSummary,
   SanchayaItem,
 } from '../types/sanchaya';
@@ -655,4 +657,218 @@ export async function koshGenerateMaterialSummary(
           : undefined,
     },
   };
+}
+
+
+/**
+ * Sarvam Bulbul TTS (bulbul:v4-flash with bulbul:v3 fallback) via Yantra Kosh.
+ * Supports crisp en-IN & hi-IN (plus Hindi-English code-mixed prose!).
+ */
+export async function koshSynthesizeSpeech(
+  text: string,
+  lang: 'source' | 'en' | 'hi',
+  rate: number,
+  session: KoshRuntimeSession
+): Promise<string> {
+  const sarvamKey = session.keys.sarvam;
+  if (!sarvamKey) {
+    throw new Error('Unlock a Sarvam AI key in 🔑 Yantra Kosh for Kosh TTS, or switch back to Device Voice.');
+  }
+
+  const cleanText = text
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 2200);
+
+  const langCode = lang === 'hi' ? 'hi-IN' : 'en-IN';
+  const pace = Math.min(2.0, Math.max(0.5, Number(rate || 1.0)));
+
+  const callBulbul = async (model: 'bulbul:v4-flash' | 'bulbul:v3', speaker?: string) => {
+    const body: Record<string, unknown> = {
+      inputs: [cleanText],
+      target_language_code: langCode,
+      model,
+      pace,
+      enable_preprocessing: true,
+    };
+    if (speaker) body.speaker = speaker;
+    const res = await fetchWithTimeout(
+      'https://api.sarvam.ai/text-to-speech',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'api-subscription-key': sarvamKey,
+        },
+        body: JSON.stringify(body),
+      },
+      22000
+    );
+    if (!res.ok) {
+      const et = await res.text().catch(() => '');
+      throw new Error(`Sarvam TTS (${res.status}): ${et.slice(0, 120)}`);
+    }
+    const data = (await res.json()) as { audios?: string[] };
+    const b64 = data.audios?.[0];
+    if (!b64) throw new Error('Sarvam TTS returned no audio payload.');
+    return b64.startsWith('data:') ? b64 : `data:audio/wav;base64,${b64}`;
+  };
+
+  try {
+    return await callBulbul('bulbul:v4-flash');
+  } catch {
+    return await callBulbul('bulbul:v3', 'shubh');
+  }
+}
+
+/**
+ * Shruti Spoken Reflection Transcription via Yantra Kosh:
+ * 1. Sarvam Saaras v4 (mode="codemix" — ideal for English + Hindi!) if Sarvam key is unlocked.
+ * 2. Groq Whisper / OpenAI Whisper if Groq or OpenAI key is unlocked.
+ */
+export async function koshTranscribeShrutiAudio(
+  audioBlob: Blob,
+  session: KoshRuntimeSession
+): Promise<{ transcript: string; engine: string }> {
+  const ext = audioBlob.type.includes('mp4') ? 'm4a' : audioBlob.type.includes('wav') ? 'wav' : 'webm';
+
+  if (session.keys.sarvam) {
+    const fd = new FormData();
+    fd.append('file', audioBlob, `shruti.${ext}`);
+    fd.append('model', 'saaras:v4');
+    fd.append('mode', 'codemix');
+    fd.append('language_code', 'unknown');
+
+    const res = await fetchWithTimeout(
+      'https://api.sarvam.ai/speech-to-text',
+      {
+        method: 'POST',
+        headers: { 'api-subscription-key': session.keys.sarvam },
+        body: fd,
+      },
+      25000
+    );
+    if (res.ok) {
+      const data = (await res.json()) as { transcript?: string };
+      if (data.transcript?.trim()) {
+        return { transcript: data.transcript.trim(), engine: 'Sarvam Saaras v4 (Codemix)' };
+      }
+    }
+  }
+
+  if (session.keys.groq) {
+    const fd = new FormData();
+    fd.append('file', audioBlob, `shruti.${ext}`);
+    fd.append('model', 'whisper-large-v3-turbo');
+    const res = await fetchWithTimeout(
+      'https://api.groq.com/openai/v1/audio/transcriptions',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.keys.groq}` },
+        body: fd,
+      },
+      25000
+    );
+    if (res.ok) {
+      const data = (await res.json()) as { text?: string };
+      if (data.text?.trim()) {
+        return { transcript: data.text.trim(), engine: 'Groq Whisper' };
+      }
+    }
+  }
+
+  if (session.keys.openai) {
+    const fd = new FormData();
+    fd.append('file', audioBlob, `shruti.${ext}`);
+    fd.append('model', 'whisper-1');
+    const res = await fetchWithTimeout(
+      'https://api.openai.com/v1/audio/transcriptions',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.keys.openai}` },
+        body: fd,
+      },
+      25000
+    );
+    if (res.ok) {
+      const data = (await res.json()) as { text?: string };
+      if (data.text?.trim()) {
+        return { transcript: data.text.trim(), engine: 'OpenAI Whisper' };
+      }
+    }
+  }
+
+  throw new Error('No STT key (Sarvam / Groq / OpenAI) unlocked in Yantra Kosh.');
+}
+
+/**
+ * Live Manthan AI Synthesis: distills selected materials, highlights, notes, Shruti reflections & Mandala nodes
+ * into structured Accept / Hold / Reject synthesis cards using the Kosh `synthesis` binding.
+ */
+export async function koshGenerateManthanSynthesis(
+  items: SanchayaItem[],
+  nodes: MandalaNode[],
+  catalog: KoshCatalog,
+  prefs: KoshPrefs,
+  session: KoshRuntimeSession
+): Promise<ManthanCard[]> {
+  const sourceSnippets: string[] = [];
+
+  for (const it of items.slice(0, 8)) {
+    const parts: string[] = [`Material: "${it.title}" [${it.tags.join(', ') || it.materialType}]`];
+    if (it.summary?.overview) parts.push(`Summary: ${it.summary.overview}`);
+    else if (it.description) parts.push(`Blurb: ${it.description}`);
+    if (it.highlights.length > 0) {
+      parts.push(`Highlights:\n- ${it.highlights.slice(0, 6).map((h) => `${h.quote}${h.note ? ` (Note: ${h.note})` : ''}`).join('\n- ')}`);
+    }
+    if ((it.notes || []).length > 0) {
+      parts.push(`Typed Notes:\n- ${(it.notes || []).slice(0, 4).map((n) => n.text).join('\n- ')}`);
+    }
+    if ((it.shrutiNotes || []).length > 0) {
+      parts.push(`Spoken Reflections:\n- ${(it.shrutiNotes || []).slice(0, 4).map((s) => s.transcript).join('\n- ')}`);
+    }
+    sourceSnippets.push(parts.join('\n'));
+  }
+
+  if (nodes.length > 0) {
+    sourceSnippets.push(`Mandala Nodes:\n- ${nodes.slice(0, 15).map((n) => n.label).join('\n- ')}`);
+  }
+
+  if (sourceSnippets.length === 0) {
+    throw new Error('Add at least one material, highlight, or Mandala node before running Manthan synthesis.');
+  }
+
+  const sys = [
+    'You are Sanchaya Manthan, a calm cross-document synthesis studio.',
+    'Distill the user’s materials, highlights, notes, and spoken reflections into 3 to 5 crisp, non-obvious synthesis cards.',
+    'Return ONLY a strict JSON object with no markdown fences:',
+    '{"cards": [{"title": "Sharp insight headline (max 70 chars)", "summary": "2 to 3 concrete sentences connecting ideas across sources.", "sourceTags": ["Topic1", "Topic2"]}]}',
+  ].join(' ');
+
+  const user = sourceSnippets.join('\n\n---\n\n').slice(0, 10500);
+  const raw = await runTextProcess('synthesis', sys, user, catalog, prefs, session, 1400);
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) {
+    throw new Error('Manthan synthesis model did not return structured JSON. Try again or pick another synthesis model in Yantra Kosh.');
+  }
+  const parsed = JSON.parse(match[0]) as { cards?: Array<{ title?: string; summary?: string; sourceTags?: unknown }> };
+  const list = Array.isArray(parsed.cards) ? parsed.cards : [];
+  if (list.length === 0) throw new Error('Model returned no synthesis cards.');
+
+  const now = Date.now();
+  return list
+    .filter((c) => c?.title && c?.summary)
+    .slice(0, 5)
+    .map((c, idx) => ({
+      id: `mth-${now}-${idx}`,
+      title: String(c.title).trim().slice(0, 90),
+      summary: String(c.summary).trim(),
+      status: 'pending' as const,
+      sourceTags: Array.isArray(c.sourceTags)
+        ? c.sourceTags.map((t) => String(t).trim()).filter(Boolean).slice(0, 3)
+        : ['Synthesis'],
+    }));
 }

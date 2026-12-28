@@ -40,7 +40,7 @@ function inferMaterialType(item: Partial<SanchayaItem>): MaterialType {
 function isBadDescription(desc: string, title: string): boolean {
   const d = desc.trim().toLowerCase();
   const t = title.trim().toLowerCase();
-  if (d.length < 9) return true;
+  if (d.length < 10) return true;
   if (d.startsWith('linked youtube material saved')) return true;
   if (d.startsWith('youtube video study material')) return true;
   if (t.length > 14 && (d === t || d.startsWith(t.slice(0, Math.min(28, t.length))))) return true;
@@ -123,6 +123,7 @@ function migrateVault(raw: VaultState | undefined): VaultState {
             : it.coverDataUrl),
         notes: Array.isArray(it.notes) ? it.notes : [],
         sketchNotes: Array.isArray(it.sketchNotes) ? it.sketchNotes : [],
+        shrutiNotes: Array.isArray(it.shrutiNotes) ? it.shrutiNotes : [],
         highlights: (it.highlights || []).map((h) => ({ ...h, style: h.style || 'highlight' })),
         blocks: (() => {
           const rawBlocks =
@@ -156,13 +157,14 @@ function migrateVault(raw: VaultState | undefined): VaultState {
   return {
     ...EMPTY_VAULT,
     ...raw,
-    schemaVersion: 9,
+    schemaVersion: 10,
     readerPrefs: {
       ...EMPTY_VAULT.readerPrefs,
       ...(raw.readerPrefs || {}),
       pdfViewMode: 'original',
       pdfFitMode: raw.readerPrefs?.pdfFitMode || 'fit-width',
       pdfAutoCrop: Boolean(raw.readerPrefs?.pdfAutoCrop),
+      voiceEngine: raw.readerPrefs?.voiceEngine || 'device',
     },
     shelves: [{ id: 'all', name: 'Library' }],
     folders: Array.from(folderMap.values()),
@@ -186,7 +188,7 @@ export async function loadVault(): Promise<VaultState> {
       req.onerror = () => resolve(undefined);
     });
     const migrated = migrateVault(raw);
-    if (!raw || (raw.schemaVersion || 1) < 9) await saveVault(migrated);
+    if (!raw || (raw.schemaVersion || 1) < 10) await saveVault(migrated);
     return migrated;
   } catch {
     return EMPTY_VAULT;
@@ -198,7 +200,7 @@ export async function saveVault(state: VaultState): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STATE_STORE, 'readwrite');
-      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 9 }, KEY);
+      tx.objectStore(STATE_STORE).put({ ...state, schemaVersion: 10 }, KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

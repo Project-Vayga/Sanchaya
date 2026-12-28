@@ -43,6 +43,7 @@ export interface ContentBlock {
   type: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li' | 'img' | 'hr' | 'table';
   text?: string;
   src?: string;
+  cachedSrc?: string;
   alt?: string;
   caption?: string;
   headers?: string[];
@@ -87,6 +88,16 @@ export interface SketchNoteItem {
   pageNumber?: number;
   title?: string;
   dataUrl: string;
+  createdAt: string;
+}
+
+export interface ShrutiVoiceNote {
+  id: string;
+  pageNumber?: number;
+  transcript: string;
+  audioDataUrl?: string;
+  durationSec?: number;
+  engine?: string;
   createdAt: string;
 }
 
@@ -137,12 +148,14 @@ export interface SanchayaItem {
   hasLocalBlob?: boolean;
   driveFileId?: string;
   updatedAt?: string;
+  contentUpdatedAt?: string;
   paragraphs: string[];
   blocks?: ContentBlock[];
   summary?: MaterialSummary;
   highlights: HighlightItem[];
   notes?: NoteItem[];
   sketchNotes?: SketchNoteItem[];
+  shrutiNotes?: ShrutiVoiceNote[];
   sketches: SketchStroke[];
   videoUrl?: string;
   packageFiles?: PackageEntry[];
@@ -191,6 +204,7 @@ export interface ReaderPrefs {
   brightness: number;
   voiceLang: 'source' | 'en' | 'hi';
   voiceRate: number;
+  voiceEngine?: 'device' | 'kosh';
 }
 
 export interface MandalaNode {

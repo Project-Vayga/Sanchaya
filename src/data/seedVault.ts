@@ -7,7 +7,7 @@ export const SMART_SHELF_VIDEOS = '__VIDEOS__';
 export const SMART_SHELF_UNSORTED = '__UNSORTED__';
 
 export const EMPTY_VAULT: VaultState = {
-  schemaVersion: 9,
+  schemaVersion: 10,
   shelves: [{ id: 'all', name: 'Library' }],
   folders: [],
   items: [],
@@ -29,6 +29,7 @@ export const EMPTY_VAULT: VaultState = {
     brightness: 100,
     voiceLang: 'source',
     voiceRate: 1.0,
+    voiceEngine: 'device',
   },
   mandalaNodes: [],
   manthanCards: [],

@@ -27,13 +27,15 @@ import {
   koshAutoTagAndDescribe,
   koshBundleImportEnrich,
   koshGenerateBespokeSvgCover,
+  koshGenerateManthanSynthesis,
   koshGenerateMaterialSummary,
   koshGenerateRasterCoverArt,
 } from './lib/koshRouter';
 import { reExtractPdfCoverFromBlob } from './lib/coverGenerator';
 import { useDevicePosture } from './lib/posture';
 import { createRelocatedConfig } from './lib/vaultSync';
-import { clipWebOrYouTubeUrl, extractYouTubeVideoId, type ParsedImportResult } from './lib/importer';
+import { clipWebOrYouTubeUrl, extractYouTubeVideoId, importLocalFile, type ParsedImportResult } from './lib/importer';
+import { subscribeAndroidShare } from './lib/nativeBridge';
 import type {
   BookmarkItem,
   CloudProvider,
@@ -50,6 +52,7 @@ import type {
   MaterialSummary,
   ReaderPrefs,
   SanchayaItem,
+  ShrutiVoiceNote,
   SketchStroke,
   SortMode,
   VaultState,
@@ -264,7 +267,7 @@ export const App: React.FC = () => {
     }
   };
 
-  // OS Share Sheet / Apple Shortcut URL Intake
+  // OS Share Sheet (Web Share Target + Android Capacitor Share Intent)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const sharedUrl = params.get('url') || undefined;
@@ -277,6 +280,14 @@ export const App: React.FC = () => {
       pushSnapshot({ modal: 'import' });
       window.history.replaceState(null, '', window.location.pathname);
     }
+
+    return subscribeAndroidShare((incoming) => {
+      if (incoming.url || incoming.text) {
+        setPrefillShare(incoming);
+        setImportDefaultMode(incoming.url ? 'url' : 'manual');
+        pushSnapshot({ modal: 'import' });
+      }
+    });
   }, []);
 
   const activeItem = vault.items.find((i) => i.id === activeItemId);
@@ -595,6 +606,8 @@ export const App: React.FC = () => {
               author: patch.author !== undefined ? patch.author : it.author,
               description: patch.description !== undefined ? patch.description : it.description,
               tags: cleanTags !== undefined ? cleanTags : it.tags,
+              contentUpdatedAt: now,
+              updatedAt: now,
             }
           : it
       );
@@ -621,7 +634,8 @@ export const App: React.FC = () => {
             : mode === 'ai-raster'
             ? it.aiRasterCoverDataUrl
             : undefined;
-        return { ...it, activeCoverMode: mode, coverDataUrl: resolvedUrl };
+        const ts = new Date().toISOString();
+        return { ...it, activeCoverMode: mode, coverDataUrl: resolvedUrl, contentUpdatedAt: ts, updatedAt: ts };
       }),
     }));
   };
@@ -691,6 +705,8 @@ export const App: React.FC = () => {
                 aiSvgCoverDataUrl: svgUri,
                 coverDataUrl: svgUri,
                 activeCoverMode: 'ai-svg',
+                contentUpdatedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
               }
             : it
         ),
@@ -731,6 +747,8 @@ export const App: React.FC = () => {
                 aiRasterCoverDataUrl: dataUrl,
                 coverDataUrl: dataUrl,
                 activeCoverMode: 'ai-raster',
+                contentUpdatedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
               }
             : it
         ),
@@ -815,7 +833,7 @@ export const App: React.FC = () => {
     setVault((prev) => ({
       ...prev,
       items: prev.items.map((it) =>
-        it.id === itemId ? { ...it, description: blurb || it.description, summary } : it
+        it.id === itemId ? { ...it, description: blurb || it.description, summary, contentUpdatedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } : it
       ),
     }));
     notify('Summary saved offline');
@@ -836,7 +854,7 @@ export const App: React.FC = () => {
         ...prev,
         items: prev.items.map((it) =>
           it.id === itemId
-            ? { ...it, description: res.blurb || it.description, summary: res.summary }
+            ? { ...it, description: res.blurb || it.description, summary: res.summary, contentUpdatedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
             : it
         ),
       }));
@@ -963,16 +981,39 @@ export const App: React.FC = () => {
     blocks: ContentBlock[];
   }) => {
     if (!activeItem) return;
-    const paragraphs = patch.blocks.filter((b) => b.type !== 'img' && b.type !== 'hr' && b.text).map((b) => b.text!.trim());
-    setVault((prev) => ({
-      ...prev,
-      items: prev.items.map((it) =>
-        it.id === activeItem.id
-          ? { ...it, title: patch.title, author: patch.author, description: patch.description, blocks: patch.blocks, paragraphs }
-          : it
-      ),
-    }));
-    notify('Formatted material saved');
+    const now = new Date().toISOString();
+    const paragraphs = patch.blocks
+      .filter((b) => b.type !== 'img' && b.type !== 'hr' && b.type !== 'table' && b.text)
+      .map((b) => b.text!.trim());
+    setVault((prev) => {
+      const next = {
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === activeItem.id
+            ? {
+                ...it,
+                title: patch.title,
+                author: patch.author,
+                description: patch.description,
+                blocks: patch.blocks,
+                paragraphs,
+                contentUpdatedAt: now,
+                updatedAt: now,
+              }
+            : it
+        ),
+      };
+      vaultRef.current = next;
+      return next;
+    });
+    if (vaultRef.current.vaultConfig.provider === 'google' && getCachedGoogleAuth()?.accessToken) {
+      notify('Formatted material saved — syncing to Google Drive…');
+      window.setTimeout(() => {
+        runGoogleDriveSync({ interactive: false, quiet: false }).catch(() => {});
+      }, 250);
+    } else {
+      notify('Formatted material saved');
+    }
   };
 
   const renderSharedModals = () => (
@@ -1284,6 +1325,40 @@ export const App: React.FC = () => {
               ),
             }))
           }
+          onAddShrutiNote={(note: Omit<ShrutiVoiceNote, 'id' | 'createdAt'>) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? {
+                      ...it,
+                      shrutiNotes: [
+                        { id: `shr-${Date.now()}`, ...note, createdAt: new Date().toISOString() },
+                        ...(it.shrutiNotes || []),
+                      ],
+                    }
+                  : it
+              ),
+            }))
+          }
+          onDeleteShrutiNote={(shrutiId: string) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? { ...it, shrutiNotes: (it.shrutiNotes || []).filter((s) => s.id !== shrutiId) }
+                  : it
+              ),
+            }))
+          }
+          onExtractZipFile={async (file: File) => {
+            const parsed = await importLocalFile(file, {
+              tags: activeItem.tags,
+              shelfId: 'all',
+            });
+            await commitImportedItems([parsed], parsed.item.tags.length === 0);
+            notify(`Extracted "${parsed.item.title}" to Library`);
+          }}
           onUpdateTags={(tags) => applyMaterialPatch(activeItem.id, { tags })}
           onAutoTag={() => runKoshAutoTag(activeItem)}
           onGenerateSvgCover={() => handleGenerateSvgCover(activeItem.id).catch(() => {})}
@@ -1543,6 +1618,8 @@ export const App: React.FC = () => {
         <MandalaScreen
           nodes={vault.mandalaNodes}
           cards={vault.manthanCards}
+          items={vault.items}
+          koshUnlocked={koshUnlocked}
           searchQuery={searchQuery}
           onUpdateCardStatus={(id: string, status: GateStatus) =>
             setVault((prev) => ({
@@ -1550,6 +1627,21 @@ export const App: React.FC = () => {
               manthanCards: prev.manthanCards.map((c) => (c.id === id ? { ...c, status } : c)),
             }))
           }
+          onGenerateManthanCards={async (sourceItems: SanchayaItem[]) => {
+            const newCards = await koshGenerateManthanSynthesis(
+              sourceItems,
+              vault.mandalaNodes,
+              koshCatalog,
+              koshPrefs,
+              koshSession
+            );
+            setVault((prev) => ({
+              ...prev,
+              manthanCards: [...newCards, ...prev.manthanCards],
+            }));
+            notify(`Generated ${newCards.length} Manthan synthesis card(s)`);
+          }}
+          onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
           onOpenSourceItem={openItem}
           onPublishCreation={(title: string, body: string) => {
             const id = `cr-${Date.now()}`;

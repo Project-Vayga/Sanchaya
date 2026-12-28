@@ -6,6 +6,7 @@ import type {
   ManthanCard,
   NoteItem,
   SanchayaItem,
+  ShrutiVoiceNote,
   SketchNoteItem,
   SketchStroke,
   VaultState,
@@ -142,14 +143,24 @@ function newestIso(a?: string, b?: string): string {
 }
 
 function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary: boolean): SanchayaItem {
-  const localTs = local.updatedAt || local.lastOpenedAt || '';
-  const remoteTs = remote.updatedAt || remote.lastOpenedAt || '';
-  const primary = localTs >= remoteTs ? local : remote;
+  // Strictly decouple content/formatting edits (contentUpdatedAt) from simply opening a file (lastOpenedAt)!
+  const localContentTs = local.contentUpdatedAt || local.updatedAt || '';
+  const remoteContentTs = remote.contentUpdatedAt || remote.updatedAt || '';
+  let primary: SanchayaItem;
+  if (localContentTs || remoteContentTs) {
+    primary = localContentTs >= remoteContentTs ? local : remote;
+  } else {
+    // If neither has an explicit edit timestamp yet, prefer whichever has richer formatted headings/tables
+    const localRich = (local.blocks || []).filter((b) => b.type !== 'p').length;
+    const remoteRich = (remote.blocks || []).filter((b) => b.type !== 'p').length;
+    primary = remoteRich > localRich ? remote : local;
+  }
   const secondary = primary === local ? remote : local;
 
   const mergedHighlights = unionById<HighlightItem>(primary.highlights, secondary.highlights);
   const mergedNotes = unionById<NoteItem>(primary.notes, secondary.notes);
   const mergedSketchNotes = unionById<SketchNoteItem>(primary.sketchNotes, secondary.sketchNotes);
+  const mergedShrutiNotes = unionById<ShrutiVoiceNote>(primary.shrutiNotes, secondary.shrutiNotes);
   const mergedSketches = unionById<SketchStroke>(primary.sketches, secondary.sketches);
 
   const driveFileId = local.driveFileId || remote.driveFileId;
@@ -161,6 +172,7 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     : 'local';
 
   const latestOpened = newestIso(local.lastOpenedAt, remote.lastOpenedAt);
+  const latestContentEdit = newestIso(localContentTs, remoteContentTs);
   const useLocalProgress = (local.lastOpenedAt || '') >= (remote.lastOpenedAt || '');
 
   return {
@@ -170,7 +182,8 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     hasLocalBlob: isHeavyBinary,
     storage,
     lastOpenedAt: latestOpened,
-    updatedAt: newestIso(localTs, remoteTs) || latestOpened,
+    contentUpdatedAt: latestContentEdit || undefined,
+    updatedAt: latestContentEdit || latestOpened,
     progress: useLocalProgress ? local.progress : remote.progress,
     lastPage: useLocalProgress ? local.lastPage : remote.lastPage,
     totalPages: primary.totalPages || secondary.totalPages,
@@ -187,6 +200,7 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     highlights: mergedHighlights,
     notes: mergedNotes,
     sketchNotes: mergedSketchNotes,
+    shrutiNotes: mergedShrutiNotes,
     sketches: mergedSketches,
   };
 }
@@ -279,7 +293,7 @@ export function mergeVaultStates(
 
   return {
     ...local,
-    schemaVersion: 9,
+    schemaVersion: 10,
     folders: Array.from(folderMap.values()),
     items: mergedItems,
     bookmarks: mergedBookmarks,

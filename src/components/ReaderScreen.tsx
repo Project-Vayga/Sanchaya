@@ -16,13 +16,16 @@ import type {
   ReaderPrefs,
   ReadingFlowMode,
   SanchayaItem,
+  ShrutiVoiceNote,
   SketchStroke,
 } from '../types/sanchaya';
 import { loadFileBlob } from '../lib/storage';
-import { koshLookupTerm, koshTranslatePassage } from '../lib/koshRouter';
+import { koshLookupTerm, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
 import { extractYouTubeVideoId } from '../lib/importer';
 import { PdfPageCanvas, type PdfDocHandle } from './PdfPageCanvas';
 import { SketchpadCanvas } from './SketchpadCanvas';
+import { ShrutiRecorder } from './ShrutiRecorder';
+import { ZipInspectorModal } from './ZipInspectorModal';
 
 interface ReaderScreenProps {
   item: SanchayaItem;
@@ -53,6 +56,9 @@ interface ReaderScreenProps {
   onDeleteNote: (noteId: string) => void;
   onAddSketchNote: (dataUrl: string, pageNumber?: number, title?: string) => void;
   onDeleteSketchNote: (sketchNoteId: string) => void;
+  onAddShrutiNote: (note: Omit<ShrutiVoiceNote, 'id' | 'createdAt'>) => void;
+  onDeleteShrutiNote: (shrutiId: string) => void;
+  onExtractZipFile: (file: File) => Promise<void>;
   onAddSketchStroke: (stroke: SketchStroke) => void;
   onUndoSketch: (pageNumber?: number) => void;
   onEraseSketch: (strokeId: string) => void;
@@ -230,6 +236,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onDeleteNote,
   onAddSketchNote,
   onDeleteSketchNote,
+  onAddShrutiNote,
+  onDeleteShrutiNote,
+  onExtractZipFile,
   onAddSketchStroke,
   onUndoSketch,
   onEraseSketch,
@@ -246,7 +255,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 }) => {
   const [hudVisible, setHudVisible] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [activePanel, setActivePanel] = useState<'none' | 'aa' | 'notes' | 'voice' | 'search' | 'tags'>('none');
+  const [activePanel, setActivePanel] = useState<'none' | 'aa' | 'toc' | 'notes' | 'voice' | 'search' | 'tags'>('none');
   const [aaTab, setAaTab] = useState<'text' | 'lighting'>('text');
 
   // On-Page Annotation (Pen / Marker Highlight / Eraser)
@@ -257,7 +266,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [liveStroke, setLiveStroke] = useState<SketchStroke | null>(null);
 
   // Notes, Dedicated Sketchpad & Highlights Panel
-  const [notesTab, setNotesTab] = useState<'notes' | 'sketchpad' | 'highlights' | 'ink'>('notes');
+  const [notesTab, setNotesTab] = useState<'notes' | 'sketchpad' | 'shruti' | 'highlights' | 'ink'>('notes');
   const [noteDraft, setNoteDraft] = useState('');
   const [noteAttachPage, setNoteAttachPage] = useState(true);
   const [previewSketchUrl, setPreviewSketchUrl] = useState<string | null>(null);
@@ -277,6 +286,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [editingHighlightId, setEditingHighlightId] = useState<string | null>(null);
 
   const [speaking, setSpeaking] = useState(false);
+  const [voicePaused, setVoicePaused] = useState(false);
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [voiceParaIdx, setVoiceParaIdx] = useState<number>(-1);
+  const [pdfOutline, setPdfOutline] = useState<Array<{ title: string; pageNumber: number; level: number }>>([]);
+  const [zipInspectEntry, setZipInspectEntry] = useState<string | null>(null);
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceRunIdRef = useRef<number>(0);
   const [inDocQuery, setInDocQuery] = useState('');
   const [infoCard, setInfoCard] = useState<{ title: string; body: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -394,6 +410,42 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           loadedDoc = doc;
           setPdfDoc(doc);
           setPdfPage(Math.min(Math.max(1, item.lastPage || 1), doc.numPages));
+          // Resolve native PDF Table of Contents / Outline asynchronously
+          doc
+            .getOutline()
+            .then(async (rawOutline) => {
+              if (!active || !rawOutline || rawOutline.length === 0) {
+                if (active) setPdfOutline([]);
+                return;
+              }
+              const flat: Array<{ title: string; pageNumber: number; level: number }> = [];
+              const walk = async (entries: NonNullable<typeof rawOutline>, level: number) => {
+                for (const ent of entries) {
+                  if (flat.length >= 160) return;
+                  let pageNum = 0;
+                  try {
+                    const dest = typeof ent.dest === 'string' ? await doc.getDestination(ent.dest) : ent.dest;
+                    if (Array.isArray(dest) && dest[0]) {
+                      const idx = await doc.getPageIndex(dest[0] as Parameters<typeof doc.getPageIndex>[0]);
+                      pageNum = idx + 1;
+                    }
+                  } catch {
+                    // Unresolved destination
+                  }
+                  if (ent.title && pageNum > 0) {
+                    flat.push({ title: ent.title.trim(), pageNumber: pageNum, level });
+                  }
+                  if (ent.items && ent.items.length > 0 && level < 2) {
+                    await walk(ent.items, level + 1);
+                  }
+                }
+              };
+              await walk(rawOutline, 0);
+              if (active) setPdfOutline(flat);
+            })
+            .catch(() => {
+              if (active) setPdfOutline([]);
+            });
         })
         .catch(() => {
           if (active) setPdfError('Could not render original PDF; switched to Clean Reflow.');
@@ -866,23 +918,117 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setLiveStroke(null);
   };
 
-  const toggleVoiceRead = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      notify('Browser voice unavailable on this device');
+  const stopVoiceRead = () => {
+    voiceRunIdRef.current += 1;
+    try { window.speechSynthesis?.cancel(); } catch {}
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.pause();
+      voiceAudioRef.current.src = '';
+      voiceAudioRef.current = null;
+    }
+    setSpeaking(false);
+    setVoicePaused(false);
+    setVoiceLoading(false);
+    setVoiceParaIdx(-1);
+  };
+
+  useEffect(() => stopVoiceRead, [item.id]);
+
+  const speakFromIndex = async (startIdx: number) => {
+    const passages = item.paragraphs.filter((p) => p && p.trim().length > 1);
+    if (passages.length === 0) {
+      notify('No readable text passages in this material');
       return;
     }
-    if (speaking) {
-      window.speechSynthesis.cancel();
-      setSpeaking(false);
-      return;
-    }
-    const utter = new SpeechSynthesisUtterance(item.paragraphs.join(' '));
-    utter.rate = prefs.voiceRate;
-    utter.lang = prefs.voiceLang === 'hi' ? 'hi-IN' : 'en-IN';
-    utter.onend = () => setSpeaking(false);
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utter);
+    const clampedIdx = Math.max(0, Math.min(startIdx, passages.length - 1));
+    stopVoiceRead();
+    const runId = voiceRunIdRef.current;
     setSpeaking(true);
+    setVoicePaused(false);
+
+    const engine = prefs.voiceEngine || 'device';
+
+    const playPassage = async (idx: number) => {
+      if (voiceRunIdRef.current !== runId || idx >= passages.length) {
+        if (voiceRunIdRef.current === runId) stopVoiceRead();
+        return;
+      }
+      setVoiceParaIdx(idx);
+      const passage = passages[idx];
+
+      // Auto-scroll active narrated block into view in scroll mode
+      if (!showOriginalPdf && !isPaginatedReflow) {
+        const el = stageRef.current?.querySelector(`[data-block-idx="${idx}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+
+      if (engine === 'kosh') {
+        setVoiceLoading(true);
+        try {
+          const audioUri = await koshSynthesizeSpeech(passage, prefs.voiceLang, prefs.voiceRate, koshSession);
+          if (voiceRunIdRef.current !== runId) return;
+          setVoiceLoading(false);
+          const audio = new Audio(audioUri);
+          voiceAudioRef.current = audio;
+          audio.onended = () => {
+            if (voiceRunIdRef.current === runId) playPassage(idx + 1);
+          };
+          audio.onerror = () => {
+            if (voiceRunIdRef.current === runId) stopVoiceRead();
+          };
+          await audio.play();
+        } catch (err) {
+          setVoiceLoading(false);
+          notify(err instanceof Error ? err.message : 'Kosh TTS failed — falling back to Device Voice');
+          stopVoiceRead();
+        }
+        return;
+      }
+
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        notify('Browser voice unavailable on this device');
+        stopVoiceRead();
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(passage);
+      utter.rate = prefs.voiceRate;
+      utter.lang = prefs.voiceLang === 'hi' ? 'hi-IN' : 'en-IN';
+      utter.onend = () => {
+        if (voiceRunIdRef.current === runId) playPassage(idx + 1);
+      };
+      utter.onerror = () => {
+        if (voiceRunIdRef.current === runId) stopVoiceRead();
+      };
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+    };
+
+    playPassage(clampedIdx);
+  };
+
+  const toggleVoicePause = () => {
+    if (!speaking) {
+      speakFromIndex(voiceParaIdx >= 0 ? voiceParaIdx : 0);
+      return;
+    }
+    const engine = prefs.voiceEngine || 'device';
+    if (engine === 'kosh' && voiceAudioRef.current) {
+      if (voicePaused) {
+        voiceAudioRef.current.play().catch(() => {});
+        setVoicePaused(false);
+      } else {
+        voiceAudioRef.current.pause();
+        setVoicePaused(true);
+      }
+    } else if ('speechSynthesis' in window) {
+      if (voicePaused) {
+        window.speechSynthesis.resume();
+        setVoicePaused(false);
+      } else {
+        window.speechSynthesis.pause();
+        setVoicePaused(true);
+      }
+    }
   };
 
   const handleTypoPrefChange = (patch: Partial<ReaderPrefs>) => {
@@ -905,6 +1051,35 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     if (item.blocks && item.blocks.length > 0) return item.blocks;
     return item.paragraphs.map((text) => ({ type: 'p' as const, text }));
   }, [item.blocks, item.paragraphs]);
+
+  const reflowHeadings = useMemo(() => {
+    const out: Array<{ title: string; blockIdx: number; level: number }> = [];
+    contentBlocks.forEach((b, idx) => {
+      if ((b.type === 'h1' || b.type === 'h2' || b.type === 'h3') && b.text) {
+        out.push({
+          title: b.text.replace(/[*_`]/g, '').trim(),
+          blockIdx: idx,
+          level: b.type === 'h1' ? 0 : b.type === 'h2' ? 1 : 2,
+        });
+      }
+    });
+    return out;
+  }, [contentBlocks]);
+
+  const jumpToReflowBlock = (blockIdx: number) => {
+    if (isPaginatedReflow) {
+      const targetEl = reflowContentRef.current?.querySelector(`[data-block-idx="${blockIdx}"]`) as HTMLElement | null;
+      if (targetEl && reflowStride > 0) {
+        const pageIdx = Math.max(0, Math.min(reflowTotalPages - 1, Math.floor(targetEl.offsetLeft / reflowStride)));
+        setReflowPage(pageIdx);
+      }
+    } else {
+      const targetEl = stageRef.current?.querySelector(`[data-block-idx="${blockIdx}"]`);
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    setRailOpen(false);
+    setActivePanel('none');
+  };
 
   const totalPagesDisplay = showOriginalPdf && pdfDoc ? pdfDoc.numPages : isPaginatedReflow ? reflowTotalPages : 1;
   const pctDisplay = totalPagesDisplay > 0 ? Math.min(100, Math.round((currentLogicalPage / totalPagesDisplay) * 100)) : item.progress;
@@ -986,16 +1161,17 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
       {contentBlocks.map((blk, idx) => {
         if (blk.type === 'hr') return <hr key={idx} className="doc-hr" />;
-        if (blk.type === 'img' && blk.src) {
+        if (blk.type === 'img' && (blk.cachedSrc || blk.src)) {
+          const resolvedImgSrc = blk.cachedSrc || blk.src!;
           return (
             <figure key={idx} className="doc-figure" onClick={(e) => e.stopPropagation()}>
               <img
-                src={blk.src}
+                src={resolvedImgSrc}
                 alt={blk.alt || 'Diagram'}
                 className="doc-inline-img zoomable"
                 onClick={() => {
                   setDiagramZoomed(false);
-                  setPreviewDiagram({ src: blk.src!, caption: blk.caption || blk.alt });
+                  setPreviewDiagram({ src: resolvedImgSrc, caption: blk.caption || blk.alt });
                 }}
               />
               {blk.caption && <figcaption className="doc-figcaption">{blk.caption}</figcaption>}
@@ -1029,7 +1205,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         const txt = blk.text || '';
         const blockHls = item.highlights.filter((h) => h.paragraphIndex === idx);
         const hasHit = inDocQuery.trim() && txt.toLowerCase().includes(inDocQuery.toLowerCase());
-        const cls = `doc-block doc-${blk.type} ${hasHit ? 'search-hit-p' : ''}`;
+        const isNarrating = speaking && voiceParaIdx === idx;
+        const cls = `doc-block doc-${blk.type} ${hasHit ? 'search-hit-p' : ''} ${isNarrating ? 'narrating-block' : ''}`;
         return (
           <div key={idx} data-block-idx={idx} className={cls}>
             {blk.type === 'li' ? '• ' : ''}
@@ -1079,6 +1256,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             {!showOriginalPdf && !isMediaOnly && (
               <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenFormatter(); }}>▤ Format</button>
             )}
+            <button className="hud-btn" onClick={() => { setRailOpen(true); setActivePanel('toc'); setHudVisible(false); }}>📑 TOC</button>
             <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenSummary(); }}>📋 Summary</button>
             <button className="hud-btn" onClick={() => { setRailOpen(true); setActivePanel('aa'); setHudVisible(false); }}>Aa</button>
             <button className="hud-btn" onClick={onOpenExport}>↗ Export</button>
@@ -1282,13 +1460,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               )}
 
               {item.kind === 'package' && item.packageFiles && (
-                <div className="package-box">
-                  <div className="section-kicker">PACKAGE CONTENTS ({item.packageFiles.length} FILES)</div>
+                <div className="package-box" onClick={(e) => e.stopPropagation()}>
+                  <div className="section-kicker">REVIEW PACK CONTENTS ({item.packageFiles.length} FILES · TAP ANY FILE TO PREVIEW)</div>
                   {item.packageFiles.map((f) => (
-                    <div key={f.name} className="pkg-file-row">
-                      <span>{f.name}</span>
-                      <span className="mono-chip">{f.kind} · {f.size}</span>
-                    </div>
+                    <button
+                      key={f.name}
+                      type="button"
+                      className="pkg-file-row clickable-pkg-row"
+                      onClick={() => setZipInspectEntry(f.name)}
+                    >
+                      <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.name}</span>
+                      <span className="mono-chip">{f.kind} · {f.size} ↗</span>
+                    </button>
                   ))}
                 </div>
               )}
@@ -1589,6 +1772,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         <aside className="floating-rail" onClick={(e) => e.stopPropagation()}>
           <button className="rail-btn" onClick={onBack} title="Back">←</button>
           <button className={`rail-btn ${activePanel === 'aa' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'aa' ? 'none' : 'aa')} title="Fonts, Zoom & Lighting">Aa</button>
+          <button className={`rail-btn ${activePanel === 'toc' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'toc' ? 'none' : 'toc')} title="Table of Contents / Outline">📑</button>
           {!showOriginalPdf && !isMediaOnly && (
             <button className="rail-btn" onClick={() => { setRailOpen(false); onOpenFormatter(); }} title="Sanchaya Formatter & Editor">▤</button>
           )}
@@ -1732,7 +1916,57 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
-      {/* Notes, Dedicated Handwritten Sketchpad & Deletable Highlights Popover */}
+            {/* Table of Contents / Outline Drawer (PDF Outline + Article/EPUB Headings) */}
+      {railOpen && activePanel === 'toc' && (
+        <div className="aa-popover notes-popover" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-head">
+            <strong>Contents &amp; Outline</strong>
+            <span className="row-meta" style={{ color: '#e8b84b' }}>
+              {showOriginalPdf ? `${pdfOutline.length} bookmark${pdfOutline.length === 1 ? '' : 's'}` : `${reflowHeadings.length} section${reflowHeadings.length === 1 ? '' : 's'}`}
+            </span>
+          </div>
+          {showOriginalPdf ? (
+            pdfOutline.length === 0 ? (
+              <p className="modal-desc no-select" style={{ color: '#c8c2b8' }}>
+                This PDF has no embedded bookmark outline. Use the bottom page scrubber (center-tap) or ⌕ Search to jump quickly.
+              </p>
+            ) : (
+              <div className="toc-list">
+                {pdfOutline.map((entry, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={`toc-row level-${entry.level} ${entry.pageNumber === pdfPage ? 'active' : ''}`}
+                    onClick={() => jumpToPage(entry.pageNumber)}
+                  >
+                    <span className="toc-title">{entry.title}</span>
+                    <span className="toc-page">p.{entry.pageNumber}</span>
+                  </button>
+                ))}
+              </div>
+            )
+          ) : reflowHeadings.length === 0 ? (
+            <p className="modal-desc no-select" style={{ color: '#c8c2b8' }}>
+              No section headings detected yet. Tap ▤ Format to structure headings automatically.
+            </p>
+          ) : (
+            <div className="toc-list">
+              {reflowHeadings.map((h, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  className={`toc-row level-${h.level}`}
+                  onClick={() => jumpToReflowBlock(h.blockIdx)}
+                >
+                  <span className="toc-title">{h.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Notes, Dedicated Handwritten Sketchpad, Shruti Voice & Deletable Highlights Popover */}
       {railOpen && activePanel === 'notes' && (
         <div className="aa-popover notes-popover" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head">
@@ -1750,15 +1984,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             </button>
           </div>
 
-          <div className="notes-tab-bar">
+          <div className="notes-tab-bar five-tabs">
             <button className={notesTab === 'notes' ? 'active' : ''} onClick={() => setNotesTab('notes')}>
               Typed ({(item.notes || []).length})
             </button>
             <button className={notesTab === 'sketchpad' ? 'active' : ''} onClick={() => setNotesTab('sketchpad')}>
               Sketch ({(item.sketchNotes || []).length})
             </button>
+            <button className={notesTab === 'shruti' ? 'active' : ''} onClick={() => setNotesTab('shruti')}>
+              🎙 ({(item.shrutiNotes || []).length})
+            </button>
             <button className={notesTab === 'highlights' ? 'active' : ''} onClick={() => setNotesTab('highlights')}>
-              Highlights ({item.highlights.length})
+              HL ({item.highlights.length})
             </button>
             <button className={notesTab === 'ink' ? 'active' : ''} onClick={() => setNotesTab('ink')}>
               Ink ({pageSketches.length})
@@ -1848,6 +2085,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             </div>
           )}
 
+                    {notesTab === 'shruti' && (
+            <ShrutiRecorder
+              currentPage={currentLogicalPage}
+              koshSession={koshSession}
+              notes={item.shrutiNotes || []}
+              onSaveShrutiNote={(note) => {
+                onAddShrutiNote(note);
+                notify('Shruti voice reflection saved');
+              }}
+              onDeleteShrutiNote={onDeleteShrutiNote}
+              onJumpToPage={jumpToPage}
+            />
+          )}
+
           {notesTab === 'highlights' && (
             item.highlights.length === 0 ? (
               <p className="modal-desc no-select" style={{ color: '#c8c2b8' }}>
@@ -1930,6 +2181,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
+            {zipInspectEntry && (
+        <ZipInspectorModal
+          itemId={item.id}
+          entryName={zipInspectEntry}
+          onClose={() => setZipInspectEntry(null)}
+          onExtractToLibrary={onExtractZipFile}
+        />
+      )}
+
       {previewSketchUrl && (
         <div className="modal-backdrop" onClick={() => setPreviewSketchUrl(null)}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
@@ -1944,9 +2204,40 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
       {railOpen && activePanel === 'voice' && (
         <div className="aa-popover" onClick={(e) => e.stopPropagation()}>
-          <div className="modal-head"><strong>Multilingual Voice</strong></div>
+          <div className="modal-head">
+            <strong>Multilingual Voice</strong>
+            {speaking && voiceParaIdx >= 0 && (
+              <span className="row-meta" style={{ color: '#e8b84b' }}>
+                ¶ {voiceParaIdx + 1}/{Math.max(1, item.paragraphs.length)}
+              </span>
+            )}
+          </div>
           <div className="aa-body">
-            <button className="primary-btn" onClick={toggleVoiceRead}>{speaking ? '■ Stop Narration' : '▶ Listen Aloud'}</button>
+            <div className="stepper-row">
+              <button
+                className={(prefs.voiceEngine || 'device') === 'device' ? 'active' : ''}
+                onClick={() => { stopVoiceRead(); onUpdatePrefs({ voiceEngine: 'device' }); }}
+              >
+                Device Voice
+              </button>
+              <button
+                className={prefs.voiceEngine === 'kosh' ? 'active' : ''}
+                onClick={() => { stopVoiceRead(); onUpdatePrefs({ voiceEngine: 'kosh' }); }}
+                title="Uses Sarvam Bulbul v4 Flash via Yantra Kosh"
+              >
+                ✦ Sarvam TTS
+              </button>
+            </div>
+
+            <div className="stepper-row">
+              <button disabled={!speaking || voiceParaIdx <= 0} onClick={() => speakFromIndex(Math.max(0, voiceParaIdx - 1))}>⏮</button>
+              <button className="active" onClick={toggleVoicePause} disabled={voiceLoading}>
+                {voiceLoading ? 'Loading…' : !speaking ? '▶ Play' : voicePaused ? '▶ Resume' : '⏸ Pause'}
+              </button>
+              <button disabled={!speaking} onClick={() => speakFromIndex(voiceParaIdx + 1)}>⏭</button>
+              {speaking && <button onClick={stopVoiceRead}>■</button>}
+            </div>
+
             <div className="stepper-row">
               {(['source', 'en', 'hi'] as const).map((lang) => (
                 <button key={lang} className={prefs.voiceLang === lang ? 'active' : ''} onClick={() => onUpdatePrefs({ voiceLang: lang })}>
@@ -1956,7 +2247,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             </div>
             <label className="slider-label">
               <span>Pace ({prefs.voiceRate.toFixed(1)}x)</span>
-              <input type="range" min={0.8} max={1.5} step={0.1} value={prefs.voiceRate} onChange={(e) => onUpdatePrefs({ voiceRate: Number(e.target.value) })} />
+              <input type="range" min={0.7} max={1.6} step={0.1} value={prefs.voiceRate} onChange={(e) => onUpdatePrefs({ voiceRate: Number(e.target.value) })} />
             </label>
           </div>
         </div>

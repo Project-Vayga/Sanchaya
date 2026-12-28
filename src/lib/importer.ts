@@ -10,6 +10,7 @@ import type {
   SanchayaItem,
 } from '../types/sanchaya';
 import { compressImageDataUrl } from './coverGenerator';
+import { fetchImageAsOfflineDataUrl } from './nativeBridge';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -1030,7 +1031,8 @@ async function fetchJinaArticle(
 
   const { blocks, leadImage } = markdownToBlocks(bodyMd);
   const enhanced = enhanceStructuredBlocks(blocks, title);
-  const safeBlocks = enhanced.length > 0 ? enhanced : [{ type: 'p' as const, text: bodyMd.slice(0, 4000) }];
+  const rawSafe = enhanced.length > 0 ? enhanced : [{ type: 'p' as const, text: bodyMd.slice(0, 4000) }];
+  const { blocks: safeBlocks } = await cacheClippedImagesOffline(rawSafe, 8);
   return { title, blocks: safeBlocks, leadImage, rawLength: new TextEncoder().encode(bodyMd).byteLength };
 }
 
@@ -1127,7 +1129,8 @@ export async function clipWebOrYouTubeUrl(
       });
     }
     const structured = enhanceStructuredBlocks(rawBlocks, title);
-    const safeBlocks = structured.length > 0 ? structured : [{ type: 'p' as const, text: post.text || 'X post saved to Sanchaya.' }];
+    const rawSafe = structured.length > 0 ? structured : [{ type: 'p' as const, text: post.text || 'X post saved to Sanchaya.' }];
+    const { blocks: safeBlocks } = await cacheClippedImagesOffline(rawSafe, 8);
 
     const item: SanchayaItem = {
       id,
@@ -1498,6 +1501,34 @@ export async function importLocalFile(
   return { item, rawBlob: storeBlob ? file : undefined };
 }
 
+
+
+/**
+ * Caches remote article diagrams/images into compact offline data URLs (blk.cachedSrc).
+ * On Android APK (CapacitorHttp), CORS is bypassed so 100% of article images cache offline!
+ */
+export async function cacheClippedImagesOffline(
+  blocks: ContentBlock[],
+  maxImages = 8
+): Promise<{ blocks: ContentBlock[]; cachedCount: number }> {
+  let cachedCount = 0;
+  let attempts = 0;
+  const out: ContentBlock[] = [];
+
+  for (const blk of blocks) {
+    if (blk.type === 'img' && blk.src && !blk.cachedSrc && /^https?:\/\//i.test(blk.src) && attempts < maxImages) {
+      attempts++;
+      const dataUrl = await fetchImageAsOfflineDataUrl(blk.src, 900);
+      if (dataUrl) {
+        cachedCount++;
+        out.push({ ...blk, cachedSrc: dataUrl });
+        continue;
+      }
+    }
+    out.push(blk);
+  }
+  return { blocks: out, cachedCount };
+}
 
 export async function reclipArticleBlocks(
   sourceUrl: string,

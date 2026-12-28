@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import type { ContentBlock, KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
 import { koshCleanFormatBlocks } from '../lib/koshRouter';
-import { reclipArticleBlocks } from '../lib/importer';
+import { cacheClippedImagesOffline, reclipArticleBlocks } from '../lib/importer';
 
 interface FormatterModalProps {
   item: SanchayaItem;
@@ -37,19 +37,36 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
       ? item.blocks.map((b) => ({ ...b }))
       : item.paragraphs.map((text) => ({ type: 'p', text }))
   );
+  const [dirty, setDirty] = useState(false);
+  const [formattedReady, setFormattedReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
+  const uncachedImgCount = blocks.filter((b) => b.type === 'img' && b.src && !b.cachedSrc && /^https?:\/\//i.test(b.src)).length;
+
+  const commitSave = () => {
+    onSaveEdits({
+      title: title.trim() || item.title,
+      author: author.trim() || item.author,
+      description: description.trim() || item.description,
+      blocks: blocks.filter((b) => b.type === 'img' || b.type === 'hr' || b.type === 'table' || (b.text && b.text.trim().length > 0)),
+    });
+    onClose();
+  };
+
   const updateBlock = (idx: number, patch: Partial<ContentBlock>) => {
+    setDirty(true);
     setBlocks((prev) => prev.map((b, i) => (i === idx ? { ...b, ...patch } : b)));
   };
 
   const deleteBlock = (idx: number) => {
+    setDirty(true);
     setBlocks((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const mergeWithPrev = (idx: number) => {
     if (idx <= 0) return;
+    setDirty(true);
     setBlocks((prev) => {
       const target = prev[idx - 1];
       const cur = prev[idx];
@@ -62,26 +79,48 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   const handleReclipStructure = async () => {
     if (!item.sourceUrl) return;
     setBusy(true);
-    setStatus('Re-fetching original source to restore headings, quotes & lists…');
+    setStatus('Re-fetching original source to restore headings, tables & diagrams…');
     try {
       const res = await reclipArticleBlocks(item.sourceUrl, koshPrefs.jinaApiKey);
       setBlocks(res.blocks);
       if (res.description) setDescription(res.description);
-      setStatus('Restored structured headings & paragraphs cleanly. Tap Save Formatted Material.');
+      setDirty(true);
+      setFormattedReady(true);
+      setStatus('Structure restored! Tap the green ✓ Save Format button above to save & sync.');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Re-clip failed.');
     }
     setBusy(false);
   };
 
+  const handleCacheImages = async () => {
+    setBusy(true);
+    setStatus('Caching article diagrams for offline reading…');
+    try {
+      const { blocks: nextBlocks, cachedCount } = await cacheClippedImagesOffline(blocks, 12);
+      setBlocks(nextBlocks);
+      if (cachedCount > 0) {
+        setDirty(true);
+        setStatus(`Cached ${cachedCount} diagram(s) offline! Tap ✓ Save Format above.`);
+      } else {
+        setStatus('Remote host blocked browser CORS caching (images still work online, or cache 100% inside the Android APK).');
+      }
+    } catch {
+      setStatus('Could not cache remote images.');
+    }
+    setBusy(false);
+  };
+
   const handleKoshCleanFormat = async () => {
     setBusy(true);
-    setStatus('Formatting via Yantra Kosh (stripping web clutter & repairing structure)…');
+    setStatus('Formatting via Yantra Kosh (stripping clutter & structuring headings)…');
     try {
       const res = await koshCleanFormatBlocks(title, blocks, catalog, koshPrefs, koshSession);
       setBlocks(res.blocks);
       if (res.description) setDescription(res.description);
-      setStatus('Clean editorial formatting applied. Review and tap Save Formatted Material.');
+      setDirty(true);
+      setFormattedReady(true);
+      setStatus('Formatting ready! Tap the green ✓ Save Format button above to save & sync to Drive.');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Kosh formatter failed.');
     }
@@ -90,52 +129,115 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
-      <div className="modal-sheet wide-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h2>Sanchaya Formatter &amp; Editor</h2>
-          <button className="icon-btn" onClick={onClose} disabled={busy}>✕</button>
+      <div className="modal-sheet wide-sheet formatter-sheet" onClick={(e) => e.stopPropagation()}>
+        {/* Sticky Top Header + Morphing Action Bar (Zero Scrolling Needed to Save!) */}
+        <div className="formatter-sticky-head">
+          <div className="modal-head" style={{ marginBottom: 8 }}>
+            <h2>Sanchaya Formatter &amp; Editor</h2>
+            <button className="icon-btn" onClick={onClose} disabled={busy}>✕</button>
+          </div>
+
+          <div className="formatter-top-actions">
+            {koshSession.accessMode !== 'locked' && (
+              formattedReady ? (
+                <>
+                  <button
+                    type="button"
+                    className="save-morph-btn"
+                    onClick={commitSave}
+                    disabled={busy}
+                  >
+                    ✓ Save Format &amp; Sync
+                  </button>
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={handleKoshCleanFormat}
+                    disabled={busy}
+                    title="Re-run Kosh Clean Format"
+                  >
+                    ↻ Re-run Kosh
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="pill active"
+                  onClick={handleKoshCleanFormat}
+                  disabled={busy}
+                >
+                  {busy ? 'Formatting…' : '✦ Kosh Clean Format'}
+                </button>
+              )
+            )}
+
+            {item.sourceUrl && (
+              <button type="button" className="pill" onClick={handleReclipStructure} disabled={busy}>
+                ↻ Re-clip
+              </button>
+            )}
+
+            {uncachedImgCount > 0 && (
+              <button type="button" className="pill" onClick={handleCacheImages} disabled={busy}>
+                ↓ Cache {uncachedImgCount} Img{uncachedImgCount === 1 ? '' : 's'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="pill"
+              onClick={() => {
+                setDirty(true);
+                setBlocks((prev) => [...prev, { type: 'p', text: '' }]);
+              }}
+              disabled={busy}
+            >
+              + Para
+            </button>
+
+            {(!formattedReady || koshSession.accessMode === 'locked') && (
+              <button
+                type="button"
+                className={dirty ? 'save-morph-btn' : 'pill'}
+                onClick={commitSave}
+                disabled={busy}
+                style={{ marginLeft: 'auto' }}
+              >
+                {dirty ? '✓ Save Format' : 'Save'}
+              </button>
+            )}
+          </div>
+
+          {status && <p className="modal-desc" style={{ margin: '8px 0 0', fontSize: 12.5 }}>{status}</p>}
         </div>
 
         <div className="form-stack" style={{ marginBottom: 14 }}>
           <div className="two-inputs">
             <label>
               <span>Material Title</span>
-              <input value={title} onChange={(e) => setTitle(e.target.value)} />
+              <input value={title} onChange={(e) => { setDirty(true); setTitle(e.target.value); }} />
             </label>
             <label>
               <span>Author / Source</span>
-              <input value={author} onChange={(e) => setAuthor(e.target.value)} />
+              <input value={author} onChange={(e) => { setDirty(true); setAuthor(e.target.value); }} />
             </label>
           </div>
           <label>
-            <span>Cover Blurb (What this material is — shown on Editorial Cover)</span>
-            <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={150} />
+            <span>Cover Blurb (1-line shelf summary)</span>
+            <input value={description} onChange={(e) => { setDirty(true); setDescription(e.target.value); }} maxLength={150} />
           </label>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
-          <span className="section-kicker">CONTENT BLOCKS ({blocks.length})</span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="pill" onClick={() => setBlocks((prev) => [...prev, { type: 'p', text: '' }])}>+ Add Paragraph</button>
-            {item.sourceUrl && (
-              <button type="button" className="pill" onClick={handleReclipStructure} disabled={busy}>
-                ↻ Re-clip Structure
-              </button>
-            )}
-            {koshSession.accessMode !== 'locked' && (
-              <button type="button" className="pill active" onClick={handleKoshCleanFormat} disabled={busy}>
-                {busy ? 'Formatting…' : '✦ Kosh Clean Format'}
-              </button>
-            )}
-          </div>
-        </div>
+        <div className="section-kicker" style={{ marginBottom: 8 }}>CONTENT BLOCKS ({blocks.length})</div>
 
         <div className="formatter-list">
           {blocks.map((blk, idx) => (
             <div key={idx} className="formatter-block">
               {blk.type === 'img' ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span className="row-meta">🖼 Embedded Diagram / Image ({blk.caption || blk.alt || 'illustration'})</span>
+                  <span className="row-meta">
+                    🖼 Diagram ({blk.caption || blk.alt || 'image'}){blk.cachedSrc ? ' · ✓ Offline Cached' : ' · Remote URL'}
+                  </span>
                   <button type="button" className="text-btn" onClick={() => deleteBlock(idx)}>Delete</button>
                 </div>
               ) : blk.type === 'table' ? (
@@ -177,28 +279,6 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
               )}
             </div>
           ))}
-        </div>
-
-        {status && <p className="modal-desc" style={{ marginTop: 10 }}>{status}</p>}
-
-        <div className="modal-foot">
-          <button type="button" className="pill" onClick={onClose} disabled={busy}>Cancel</button>
-          <button
-            type="button"
-            className="primary-btn"
-            disabled={busy}
-            onClick={() => {
-              onSaveEdits({
-                title: title.trim() || item.title,
-                author: author.trim() || item.author,
-                description: description.trim() || item.description,
-                blocks: blocks.filter((b) => b.type === 'img' || b.type === 'hr' || b.type === 'table' || (b.text && b.text.trim().length > 0)),
-              });
-              onClose();
-            }}
-          >
-            Save Formatted Material
-          </button>
         </div>
       </div>
     </div>

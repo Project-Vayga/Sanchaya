@@ -210,6 +210,30 @@ async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
       }
     }
 
+          if (opts.includeHighlights && (item.shrutiNotes || []).length > 0) {
+            let shrutiPage = pdfDoc.addPage([pageW, pageH]);
+            shrutiPage.drawText(sanitizeWinAnsi(`SHRUTI SPOKEN REFLECTIONS -- ${item.title}`), {
+              x: margin,
+              y: pageH - 64,
+              size: 9.5,
+              font: mono,
+              color: terracotta,
+            });
+            let sy = pageH - 96;
+            for (const sn of item.shrutiNotes || []) {
+              const prefix = sn.pageNumber ? `[Page ${sn.pageNumber}] ` : '';
+              for (const l of wrapLines(`${prefix}${sn.transcript}`, 72)) {
+                if (sy < 64) {
+                  shrutiPage = pdfDoc.addPage([pageW, pageH]);
+                  sy = pageH - 64;
+                }
+                shrutiPage.drawText(l, { x: margin + 6, y: sy, size: 10.5, font: serifItalic, color: ink });
+                sy -= 15;
+              }
+              sy -= 6;
+            }
+          }
+
     if (opts.includeHighlights && item.highlights.length > 0) {
             const notePage = pdfDoc.addPage([pageW, pageH]);
             notePage.drawText(sanitizeWinAnsi(`HIGHLIGHTS & NOTES -- ${item.title}`), {
@@ -323,6 +347,28 @@ async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
         y -= size + 5;
       }
       y -= isHeading ? 8 : 6;
+    }
+
+    if (opts.includeHighlights && (item.shrutiNotes || []).length > 0) {
+      if (y < 120) {
+        page = pdfDoc.addPage([pageW, pageH]);
+        y = pageH - 64;
+      }
+      y -= 10;
+      page.drawText('SHRUTI SPOKEN REFLECTIONS', { x: margin, y, size: 9, font: mono, color: terracotta });
+      y -= 16;
+      for (const sn of item.shrutiNotes || []) {
+        const prefix = sn.pageNumber ? `[Page ${sn.pageNumber}] ` : '';
+        for (const l of wrapLines(`${prefix}${sn.transcript}`, 72)) {
+          if (y < 64) {
+            page = pdfDoc.addPage([pageW, pageH]);
+            y = pageH - 64;
+          }
+          page.drawText(l, { x: margin + 8, y, size: 10.5, font: serifItalic, color: ink });
+          y -= 15;
+        }
+        y -= 4;
+      }
     }
 
     if (opts.includeHighlights && item.highlights.length > 0) {
@@ -680,6 +726,17 @@ async function exportAsMandalaJson(opts: CompileExportOptions): Promise<void> {
           kind: 'note',
           note: n.text,
           pageNumber: n.pageNumber,
+        });
+      });
+
+      (item.shrutiNotes || []).forEach((sn) => {
+        nodes.push({
+          id: sn.id,
+          parentId: matNodeId,
+          label: `🎙 ${sn.transcript.slice(0, 120)}`,
+          kind: 'note',
+          note: sn.transcript,
+          pageNumber: sn.pageNumber,
         });
       });
 
