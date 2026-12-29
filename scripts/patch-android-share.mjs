@@ -2,10 +2,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const manifestPath = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');
+const appGradlePath = path.join('android', 'app', 'build.gradle');
 const javaDir = path.join('android', 'app', 'src', 'main', 'java', 'in', 'sutra', 'vayga', 'sanchaya');
 const mainActivityPath = path.join(javaDir, 'MainActivity.java');
 
-// 1. Patch AndroidManifest.xml with Share Sheet (ACTION_SEND), OAuth deep-link (sanchaya://oauth), & RECORD_AUDIO
+// 1. Add androidx.browser:browser:1.8.0 for auto-closing Chrome Custom Tabs
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('androidx.browser:browser')) {
+    gradle = gradle.replace(
+      'dependencies {',
+      'dependencies {\n    implementation "androidx.browser:browser:1.8.0"'
+    );
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log('Added androidx.browser:browser:1.8.0 to android/app/build.gradle.');
+  }
+}
+
+// 2. Patch AndroidManifest.xml with Share Sheet (ACTION_SEND), OAuth deep-link (sanchaya://oauth), singleTask & RECORD_AUDIO
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
 
@@ -14,6 +28,15 @@ if (fs.existsSync(manifestPath)) {
       '<uses-permission android:name="android.permission.INTERNET" />',
       '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />'
     );
+  }
+
+  // Ensure MainActivity uses singleTask so Chrome Custom Tab closes cleanly when sanchaya://oauth returns!
+  if (!manifest.includes('android:launchMode="singleTask"')) {
+    if (/android:launchMode="[^"]+"/.test(manifest)) {
+      manifest = manifest.replace(/android:launchMode="[^"]+"/, 'android:launchMode="singleTask"');
+    } else {
+      manifest = manifest.replace('<activity', '<activity\n            android:launchMode="singleTask"');
+    }
   }
 
   let extraFilters = '';
@@ -42,23 +65,40 @@ if (fs.existsSync(manifestPath)) {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Patched AndroidManifest.xml with Share Sheet, sanchaya://oauth deep link & RECORD_AUDIO.');
+  console.log('Patched AndroidManifest.xml with singleTask, Share Sheet, sanchaya://oauth & RECORD_AUDIO.');
 }
 
-// 2. Patch MainActivity.java:
-//    - Safe Android 15/16 WindowInsets padding so TopBar NEVER collides with status bar / Fold handle / battery
-//    - Native SanchayaAndroid.openExternalUrl(url) JS bridge for system-browser Google OAuth
-//    - Native Share Sheet & sanchaya://oauth deep-link forwarding into WebView
+// 3. Patch MainActivity.java:
+//    - Android 15/16 WindowInsets (systemBars + displayCutout + captionBar + 6dp Fold clearance)
+//    - Auto-closing Chrome Custom Tabs (CustomTabsIntent tinted #FAF8F3) for Google OAuth
+//    - Native In-App Capture WebView Dialog (openCaptureBrowser) for hard/logged-in paywalled articles
+//    - Share Sheet & OAuth deep-link dispatch into Sanchaya WebView
 if (fs.existsSync(javaDir)) {
   const mainJava = `package in.sutra.vayga.sanchaya;
 
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.browser.customtabs.CustomTabColorSchemeParams;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -70,12 +110,12 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     private String pendingShareJson = null;
     private String pendingOAuthJson = null;
+    private Dialog captureDialog = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Fix Android 15/16 edge-to-edge overlap: reserve exact status bar, caption handle, cutout & nav bar insets
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         int ivory = Color.parseColor("#FAF8F3");
         getWindow().setStatusBarColor(ivory);
@@ -126,17 +166,205 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void dispatchCapturedPageToApp(final String payloadJson) {
+        if (this.bridge == null) return;
+        WebView wv = this.bridge.getWebView();
+        if (wv == null) return;
+        wv.post(() -> {
+            String js = "window.__SANCHAYA_CAPTURED_PAGE__ = " + payloadJson + ";"
+                + "window.dispatchEvent(new CustomEvent('sanchaya-android-captured-page', { detail: " + payloadJson + " }));";
+            wv.evaluateJavascript(js, null);
+        });
+    }
+
+    private void showCaptureBrowserDialog(final String targetUrl) {
+        if (captureDialog != null && captureDialog.isShowing()) {
+            try { captureDialog.dismiss(); } catch (Exception ignored) {}
+        }
+
+        final Dialog dialog = new Dialog(MainActivity.this, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final boolean[] delivered = new boolean[] { false };
+
+        int ivory = Color.parseColor("#FAF8F3");
+        int ink = Color.parseColor("#1C1E21");
+        int terracotta = Color.parseColor("#D8522B");
+        int border = Color.parseColor("#E2DDD2");
+
+        LinearLayout root = new LinearLayout(MainActivity.this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(ivory);
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        LinearLayout bar = new LinearLayout(MainActivity.this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(ivory);
+        bar.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        Button closeBtn = new Button(MainActivity.this);
+        closeBtn.setText("✕ Close");
+        closeBtn.setAllCaps(false);
+        closeBtn.setTextColor(ink);
+        closeBtn.setBackgroundColor(Color.TRANSPARENT);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+
+        final TextView titleView = new TextView(MainActivity.this);
+        titleView.setText("Sign in or scroll if needed, then tap Capture");
+        titleView.setTextColor(ink);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleView.setPadding(dp(8), 0, dp(8), 0);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleView.setLayoutParams(titleLp);
+
+        final Button captureBtn = new Button(MainActivity.this);
+        captureBtn.setText("✓ Capture Page");
+        captureBtn.setAllCaps(false);
+        captureBtn.setTextColor(Color.WHITE);
+        captureBtn.setBackgroundColor(terracotta);
+        captureBtn.setTypeface(null, Typeface.BOLD);
+        captureBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        captureBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+
+        bar.addView(closeBtn);
+        bar.addView(titleView);
+        bar.addView(captureBtn);
+
+        View divider = new View(MainActivity.this);
+        divider.setBackgroundColor(border);
+        divider.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        final WebView captureWebView = new WebView(MainActivity.this);
+        captureWebView.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+        WebSettings ws = captureWebView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setLoadWithOverviewMode(true);
+        ws.setUseWideViewPort(true);
+        ws.setBuiltInZoomControls(true);
+        ws.setDisplayZoomControls(false);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(captureWebView, true);
+
+        captureWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                String t = view.getTitle();
+                if (t != null && !t.trim().isEmpty()) {
+                    titleView.setText(t.trim());
+                }
+            }
+        });
+        captureWebView.setWebChromeClient(new WebChromeClient());
+
+        closeBtn.setOnClickListener(v -> {
+            if (!delivered[0]) {
+                delivered[0] = true;
+                try {
+                    JSONObject cancelObj = new JSONObject();
+                    cancelObj.put("cancelled", true);
+                    dispatchCapturedPageToApp(cancelObj.toString());
+                } catch (Exception ignored) {}
+            }
+            dialog.dismiss();
+        });
+
+        captureBtn.setOnClickListener(v -> {
+            captureBtn.setEnabled(false);
+            captureBtn.setText("Capturing…");
+            String extractJs = "(function(){"
+                + "try{"
+                + "document.querySelectorAll('img').forEach(function(img){"
+                + "var ds=img.getAttribute('data-src')||img.getAttribute('data-original')||img.getAttribute('data-lazy-src');"
+                + "if(ds&&(!img.getAttribute('src')||img.getAttribute('src').indexOf('data:')===0)){img.setAttribute('src',ds);}"
+                + "});"
+                + "}catch(e){}"
+                + "return JSON.stringify({url:location.href,title:document.title||'',html:document.documentElement?document.documentElement.outerHTML:''});"
+                + "})()";
+
+            captureWebView.evaluateJavascript(extractJs, rawResult -> {
+                delivered[0] = true;
+                try {
+                    String unwrapped = rawResult;
+                    if (unwrapped != null && unwrapped.startsWith("\"") && unwrapped.endsWith("\"")) {
+                        unwrapped = new JSONObject("{\"v\":" + unwrapped + "}").getString("v");
+                    }
+                    if (unwrapped != null && unwrapped.startsWith("{")) {
+                        dispatchCapturedPageToApp(unwrapped);
+                    } else {
+                        JSONObject errObj = new JSONObject();
+                        errObj.put("error", "Could not read page DOM.");
+                        dispatchCapturedPageToApp(errObj.toString());
+                    }
+                } catch (Exception ex) {
+                    try {
+                        JSONObject errObj = new JSONObject();
+                        errObj.put("error", "Page capture failed.");
+                        dispatchCapturedPageToApp(errObj.toString());
+                    } catch (Exception ignored) {}
+                }
+                dialog.dismiss();
+            });
+        });
+
+        dialog.setOnDismissListener(d -> {
+            if (!delivered[0]) {
+                delivered[0] = true;
+                try {
+                    JSONObject cancelObj = new JSONObject();
+                    cancelObj.put("cancelled", true);
+                    dispatchCapturedPageToApp(cancelObj.toString());
+                } catch (Exception ignored) {}
+            }
+            try { captureWebView.destroy(); } catch (Exception ignored) {}
+        });
+
+        root.addView(bar);
+        root.addView(divider);
+        root.addView(captureWebView);
+        dialog.setContentView(root);
+        dialog.show();
+        captureDialog = dialog;
+        captureWebView.loadUrl(targetUrl);
+    }
+
     private class SanchayaAndroidBridge {
         @JavascriptInterface
         public void openExternalUrl(final String url) {
             runOnUiThread(() -> {
                 try {
-                    Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                    browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(browserIntent);
-                } catch (Exception ignored) {
+                    CustomTabColorSchemeParams colors = new CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(Color.parseColor("#FAF8F3"))
+                        .build();
+                    CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
+                        .setDefaultColorSchemeParams(colors)
+                        .setShowTitle(true)
+                        .build();
+                    customTabsIntent.launchUrl(MainActivity.this, Uri.parse(url));
+                } catch (Exception e) {
+                    try {
+                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(browserIntent);
+                    } catch (Exception ignored) {}
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void openCaptureBrowser(final String url) {
+            runOnUiThread(() -> showCaptureBrowserDialog(url));
         }
     }
 
@@ -145,7 +373,6 @@ public class MainActivity extends BridgeActivity {
         String action = intent.getAction();
         String type = intent.getType();
 
-        // 1. Handle Share Sheet (ACTION_SEND)
         if (Intent.ACTION_SEND.equals(action) && type != null && type.startsWith("text/")) {
             String text = intent.getStringExtra(Intent.EXTRA_TEXT);
             String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
@@ -155,13 +382,11 @@ public class MainActivity extends BridgeActivity {
                     obj.put("text", text.trim());
                     if (subject != null) obj.put("title", subject.trim());
                     pendingShareJson = obj.toString();
-                } catch (Exception ignored) {
-                }
+                } catch (Exception ignored) {}
             }
             return;
         }
 
-        // 2. Handle Google OAuth Bridge deep link (sanchaya://oauth#access_token=...&expires_in=...)
         if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
             Uri uri = intent.getData();
             if ("sanchaya".equalsIgnoreCase(uri.getScheme()) && "oauth".equalsIgnoreCase(uri.getHost())) {
@@ -178,8 +403,7 @@ public class MainActivity extends BridgeActivity {
                         if (expiresIn != null) obj.put("expiresIn", expiresIn);
                         if (error != null) obj.put("error", error);
                         pendingOAuthJson = obj.toString();
-                    } catch (Exception ignored) {
-                    }
+                    } catch (Exception ignored) {}
                 }
             }
         }
@@ -213,10 +437,10 @@ public class MainActivity extends BridgeActivity {
 }
 `;
   fs.writeFileSync(mainActivityPath, mainJava, 'utf8');
-  console.log('Patched MainActivity.java with Android 15/16 WindowInsets, Share Sheet & Chrome OAuth bridge.');
+  console.log('Patched MainActivity.java with Chrome Custom Tabs, In-App Capture WebView, WindowInsets & Share Sheet.');
 }
 
-// 3. Copy Sanchaya app icon into Android mipmap resources if available
+// 4. Copy Sanchaya app icon into Android mipmap resources if available
 const srcIcon = path.join('public', 'icons', 'icon-512.png');
 if (fs.existsSync(srcIcon)) {
   const resBase = path.join('android', 'app', 'src', 'main', 'res');

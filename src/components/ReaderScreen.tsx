@@ -19,7 +19,8 @@ import type {
   ShrutiVoiceNote,
   SketchStroke,
 } from '../types/sanchaya';
-import { loadFileBlob } from '../lib/storage';
+import { loadFileBlob, saveFileBlob } from '../lib/storage';
+import { fetchBinaryBlobOffline } from '../lib/nativeBridge';
 import { koshLookupTerm, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
 import { extractYouTubeVideoId } from '../lib/importer';
 import type { StaleCloudReport } from '../lib/driveSync';
@@ -83,6 +84,7 @@ interface ReaderScreenProps {
   onAutoTag: () => Promise<void>;
   onGenerateSvgCover: () => Promise<void>;
   onAttachOfflineVideo: (file: File) => Promise<void>;
+  onMarkVideoBlockOffline?: (blockIndex: number, blobKey: string) => void;
   onOpenSummary: () => void;
   onOpenEditMaterial: () => void;
   onOpenFormatter: () => void;
@@ -270,6 +272,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onAutoTag,
   onGenerateSvgCover,
   onAttachOfflineVideo,
+  onMarkVideoBlockOffline,
   onOpenSummary,
   onOpenEditMaterial,
   onOpenFormatter,
@@ -296,6 +299,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [previewDiagram, setPreviewDiagram] = useState<{ src: string; caption?: string } | null>(null);
   const [diagramZoomed, setDiagramZoomed] = useState(false);
   const [inlineSummaryOpen, setInlineSummaryOpen] = useState(false);
+  const [playingVideoIdxs, setPlayingVideoIdxs] = useState<Record<number, boolean>>({});
+  const [offlineVideoUrls, setOfflineVideoUrls] = useState<Record<number, string>>({});
+  const [savingVideoIdx, setSavingVideoIdx] = useState<number | null>(null);
   const [sessionPdfMode, setSessionPdfMode] = useState<PdfViewMode>(item.readerOverrides?.pdfViewMode || 'original');
 
   // Unified Progressive Selection & Highlight Style Box (range-aware across multiple paragraphs!)
@@ -388,6 +394,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setPdfPage(Math.max(1, item.lastPage || 1));
     setSessionPdfMode(item.readerOverrides?.pdfViewMode || 'original');
     setInlineSummaryOpen(false);
+    setPlayingVideoIdxs({});
+    setOfflineVideoUrls({});
+    setSavingVideoIdx(null);
     setEditingHighlightId(null);
     setSelectionState(null);
     restoredModeKeyRef.current = '';
@@ -1254,6 +1263,45 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const peelTipX = curl.dir === 'next' ? Math.max(0, 100 - curlP * 130) : Math.min(100, curlP * 130);
   const flapW = Math.min(44, Math.max(8, curlP * 48));
 
+
+  const handlePlayInlineVideo = async (blkIdx: number, blobKey?: string) => {
+    if (blobKey && !offlineVideoUrls[blkIdx]) {
+      try {
+        const blob = await loadFileBlob(blobKey);
+        if (blob) {
+          const objUrl = URL.createObjectURL(blob);
+          setOfflineVideoUrls((prev) => ({ ...prev, [blkIdx]: objUrl }));
+        }
+      } catch {
+        // Fallback to streaming URL
+      }
+    }
+    setPlayingVideoIdxs((prev) => ({ ...prev, [blkIdx]: true }));
+  };
+
+  const handleSaveInlineVideoOffline = async (blkIdx: number, videoUrl: string) => {
+    if (savingVideoIdx !== null) return;
+    setSavingVideoIdx(blkIdx);
+    notify('Downloading video clip for offline playback…');
+    try {
+      const blob = await fetchBinaryBlobOffline(videoUrl, 'video/mp4');
+      if (blob.size > 45 * 1024 * 1024) {
+        notify('Clip is larger than 45 MB — stream online instead to keep storage light.');
+        setSavingVideoIdx(null);
+        return;
+      }
+      const key = `vid-${item.id}-${blkIdx}`;
+      await saveFileBlob(key, blob);
+      const objUrl = URL.createObjectURL(blob);
+      setOfflineVideoUrls((prev) => ({ ...prev, [blkIdx]: objUrl }));
+      onMarkVideoBlockOffline?.(blkIdx, key);
+      notify(`Saved clip offline (${(blob.size / (1024 * 1024)).toFixed(1)} MB)`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save clip offline (host may block downloads).');
+    }
+    setSavingVideoIdx(null);
+  };
+
   const renderBlocksMarkup = () => (
     <>
       <header className="doc-header">
@@ -1321,6 +1369,103 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 }}
               />
               {blk.caption && <figcaption className="doc-figcaption">{blk.caption}</figcaption>}
+            </figure>
+          );
+        }
+        if (blk.type === 'code' && blk.text) {
+          return (
+            <div key={idx} data-block-idx={idx} className="doc-code-card" onClick={(e) => e.stopPropagation()}>
+              <div className="doc-code-bar">
+                <span className="doc-code-lang">{blk.language || 'code'}</span>
+                <button
+                  type="button"
+                  className="doc-code-copy-btn"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(blk.text || '').then(
+                      () => notify('Code copied'),
+                      () => notify('Could not access clipboard')
+                    );
+                  }}
+                >
+                  Copy
+                </button>
+              </div>
+              <pre className="doc-code-pre"><code>{blk.text}</code></pre>
+            </div>
+          );
+        }
+        if (blk.type === 'video' && (blk.videoUrl || blk.embedUrl)) {
+          const isPlaying = Boolean(playingVideoIdxs[idx]);
+          const localObjUrl = offlineVideoUrls[idx];
+          const poster = blk.cachedPosterUrl || blk.posterUrl;
+          const isDirectMp4 = Boolean(blk.videoUrl && !blk.embedUrl);
+          return (
+            <figure key={idx} data-block-idx={idx} className="doc-video-card" onClick={(e) => e.stopPropagation()}>
+              <div className="doc-video-frame">
+                {isPlaying ? (
+                  localObjUrl || isDirectMp4 ? (
+                    <video
+                      src={localObjUrl || blk.videoUrl}
+                      poster={poster}
+                      controls
+                      playsInline
+                      autoPlay
+                      className="doc-video-player"
+                    />
+                  ) : (
+                    <iframe
+                      src={blk.embedUrl}
+                      title={blk.caption || 'Embedded Video'}
+                      className="doc-video-player"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    className="doc-video-poster-btn"
+                    onClick={() => handlePlayInlineVideo(idx, blk.offlineBlobKey)}
+                    aria-label={`Play ${blk.caption || 'video'}`}
+                  >
+                    {poster ? (
+                      <img src={poster} alt={blk.caption || 'Video thumbnail'} className="doc-video-poster-img" />
+                    ) : (
+                      <div className="doc-video-poster-fallback">▶</div>
+                    )}
+                    <span className="doc-video-play-badge">▶ Play</span>
+                  </button>
+                )}
+              </div>
+              <figcaption className="doc-video-foot">
+                <span className="doc-video-cap">{blk.caption || 'Embedded Video'}</span>
+                <div className="doc-video-actions">
+                  {isDirectMp4 && blk.videoUrl && (
+                    blk.offlineBlobKey ? (
+                      <span className="doc-video-offline-chip">✓ Saved Offline</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="doc-video-mini-btn"
+                        disabled={savingVideoIdx === idx}
+                        onClick={() => handleSaveInlineVideoOffline(idx, blk.videoUrl!)}
+                      >
+                        {savingVideoIdx === idx ? 'Saving…' : '↓ Save Offline'}
+                      </button>
+                    )
+                  )}
+                  {(blk.videoUrl || blk.embedUrl) && (
+                    <a
+                      href={blk.videoUrl || blk.embedUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="doc-video-mini-btn"
+                    >
+                      ↗ Open
+                    </a>
+                  )}
+                </div>
+              </figcaption>
             </figure>
           );
         }

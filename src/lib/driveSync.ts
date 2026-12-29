@@ -287,7 +287,14 @@ export function detectRemoteNewerChanges(
 
   const localPrefsMs = parseIsoMs(local.readerPrefsUpdatedAt);
   const remotePrefsMs = parseIsoMs(remote.readerPrefsUpdatedAt);
-  const prefsChanged = Boolean(remote.readerPrefs) && remotePrefsMs > localPrefsMs + 1000;
+  const localKoshMs = parseIsoMs(local.koshPrefsUpdatedAt);
+  const remoteKoshMs = parseIsoMs(remote.koshPrefsUpdatedAt);
+  const localPresetMs = parseIsoMs(local.formatPresetsUpdatedAt);
+  const remotePresetMs = parseIsoMs(remote.formatPresetsUpdatedAt);
+  const prefsChanged =
+    (Boolean(remote.readerPrefs) && remotePrefsMs > localPrefsMs + 1000) ||
+    (Boolean(remote.koshProcessBindings) && remoteKoshMs > localKoshMs + 1000) ||
+    (Boolean(remote.formatPresets) && remotePresetMs > localPresetMs + 1000);
 
   return {
     newerItemCount,
@@ -370,6 +377,7 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     lastScrollRatio: progressWinner.lastScrollRatio,
     totalPages: progressWinner.totalPages || primary.totalPages || secondary.totalPages,
     nativeCoverDataUrl: primary.nativeCoverDataUrl || secondary.nativeCoverDataUrl,
+    customCoverDataUrl: primary.customCoverDataUrl || secondary.customCoverDataUrl,
     aiSvgCoverDataUrl: primary.aiSvgCoverDataUrl || secondary.aiSvgCoverDataUrl,
     aiRasterCoverDataUrl: primary.aiRasterCoverDataUrl || secondary.aiRasterCoverDataUrl,
     coverDataUrl: primary.coverDataUrl || secondary.coverDataUrl,
@@ -478,11 +486,34 @@ export function mergeVaultStates(
     Boolean(remote.readerPrefs) &&
     (parseIsoMs(remotePrefsTs) > parseIsoMs(localPrefsTs) || (!localPrefsTs && Boolean(remote.readerPrefs)));
 
+  const localKoshTs = local.koshPrefsUpdatedAt || '';
+  const remoteKoshTs = remote.koshPrefsUpdatedAt || '';
+  const useRemoteKosh =
+    Boolean(remote.koshProcessBindings) &&
+    (parseIsoMs(remoteKoshTs) > parseIsoMs(localKoshTs) || (!localKoshTs && Boolean(remote.koshProcessBindings)));
+
+  const localPresetTs = local.formatPresetsUpdatedAt || '';
+  const remotePresetTs = remote.formatPresetsUpdatedAt || '';
+  const mergedPresets = unionById(
+    parseIsoMs(remotePresetTs) > parseIsoMs(localPresetTs) ? remote.formatPresets : local.formatPresets,
+    parseIsoMs(remotePresetTs) > parseIsoMs(localPresetTs) ? local.formatPresets : remote.formatPresets
+  );
+
   return {
     ...local,
     schemaVersion: 10,
     readerPrefs: useRemotePrefs && remote.readerPrefs ? { ...local.readerPrefs, ...remote.readerPrefs } : local.readerPrefs,
     readerPrefsUpdatedAt: newestIso(localPrefsTs, remotePrefsTs) || undefined,
+    formatPresets: mergedPresets.length > 0 ? mergedPresets : local.formatPresets,
+    activeFormatPresetId:
+      parseIsoMs(remotePresetTs) > parseIsoMs(localPresetTs)
+        ? remote.activeFormatPresetId || local.activeFormatPresetId
+        : local.activeFormatPresetId || remote.activeFormatPresetId,
+    formatPresetsUpdatedAt: newestIso(localPresetTs, remotePresetTs) || undefined,
+    koshProcessBindings: useRemoteKosh ? remote.koshProcessBindings : local.koshProcessBindings,
+    koshAutoTagOnImport: useRemoteKosh ? remote.koshAutoTagOnImport : local.koshAutoTagOnImport,
+    koshAutoSvgCoverWhenMissing: useRemoteKosh ? remote.koshAutoSvgCoverWhenMissing : local.koshAutoSvgCoverWhenMissing,
+    koshPrefsUpdatedAt: newestIso(localKoshTs, remoteKoshTs) || undefined,
     folders: Array.from(folderMap.values()),
     items: mergedItems,
     bookmarks: mergedBookmarks,
@@ -499,6 +530,13 @@ function buildCloudPayload(vault: VaultState, syncedAt: string) {
     syncedAt,
     readerPrefs: vault.readerPrefs,
     readerPrefsUpdatedAt: vault.readerPrefsUpdatedAt,
+    formatPresets: vault.formatPresets,
+    activeFormatPresetId: vault.activeFormatPresetId,
+    formatPresetsUpdatedAt: vault.formatPresetsUpdatedAt,
+    koshProcessBindings: vault.koshProcessBindings,
+    koshAutoTagOnImport: vault.koshAutoTagOnImport,
+    koshAutoSvgCoverWhenMissing: vault.koshAutoSvgCoverWhenMissing,
+    koshPrefsUpdatedAt: vault.koshPrefsUpdatedAt,
     shelves: vault.shelves,
     folders: vault.folders,
     items: vault.items,

@@ -121,13 +121,17 @@ export function sanitizeAiSvgToDataUri(rawSvg: string): string | null {
 export function resolveActiveCover(item: SanchayaItem, fallbackShelfName?: string): {
   src: string;
   isNativeBook: boolean;
-  effectiveMode: 'native' | 'ai-svg' | 'ai-raster' | 'procedural';
+  effectiveMode: 'native' | 'custom' | 'ai-svg' | 'ai-raster' | 'procedural';
 } {
   const mode = item.activeCoverMode;
   const native = item.nativeCoverDataUrl || (item.coverSource === 'native' ? item.coverDataUrl : undefined);
+  const custom = item.customCoverDataUrl;
   const aiSvg = item.aiSvgCoverDataUrl;
   const aiRaster = item.aiRasterCoverDataUrl || (item.coverSource === 'ai' ? item.coverDataUrl : undefined);
 
+  if (mode === 'custom' && custom) {
+    return { src: custom, isNativeBook: false, effectiveMode: 'custom' };
+  }
   if (mode === 'native' && native) {
     return { src: native, isNativeBook: item.materialType === 'PDF' || item.materialType === 'EPUB', effectiveMode: 'native' };
   }

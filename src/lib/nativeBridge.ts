@@ -12,12 +12,22 @@ export interface AndroidOAuthResult {
   error?: string;
 }
 
+export interface AndroidCapturedPage {
+  url?: string;
+  title?: string;
+  html?: string;
+  cancelled?: boolean;
+  error?: string;
+}
+
 declare global {
   interface Window {
     __SANCHAYA_PENDING_SHARE__?: { text?: string; title?: string; url?: string };
     __SANCHAYA_PENDING_OAUTH__?: AndroidOAuthResult;
+    __SANCHAYA_CAPTURED_PAGE__?: AndroidCapturedPage;
     SanchayaAndroid?: {
       openExternalUrl: (url: string) => void;
+      openCaptureBrowser?: (url: string) => void;
     };
   }
 }
@@ -225,4 +235,65 @@ export function requestAndroidBrowserGoogleToken(
       reject(new Error('Could not open system browser for Google Sign-In.'));
     }
   });
+}
+
+
+export function supportsNativeCaptureBrowser(): boolean {
+  return typeof window !== 'undefined' && typeof window.SanchayaAndroid?.openCaptureBrowser === 'function';
+}
+
+export function capturePageInAndroidWebView(url: string): Promise<{ url: string; title: string; html: string }> {
+  return new Promise((resolve, reject) => {
+    if (!supportsNativeCaptureBrowser()) {
+      reject(new Error('In-app capture browser is available inside the Android APK.'));
+      return;
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener('sanchaya-android-captured-page', onCaptured);
+    };
+
+    const onCaptured = (ev: Event) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const detail = (ev as CustomEvent<AndroidCapturedPage>).detail;
+      if (detail?.cancelled) {
+        reject(new Error('Capture cancelled.'));
+        return;
+      }
+      if (detail?.error || !detail?.html) {
+        reject(new Error(detail?.error || 'Could not capture page content.'));
+        return;
+      }
+      resolve({
+        url: detail.url || url,
+        title: detail.title || '',
+        html: detail.html,
+      });
+    };
+
+    window.__SANCHAYA_CAPTURED_PAGE__ = undefined;
+    window.addEventListener('sanchaya-android-captured-page', onCaptured);
+    window.SanchayaAndroid!.openCaptureBrowser!(url);
+  });
+}
+
+export async function fetchBinaryBlobOffline(srcUrl: string, fallbackMime = 'video/mp4'): Promise<Blob> {
+  if (isNativePlatform()) {
+    const res = await CapacitorHttp.get({ url: srcUrl, responseType: 'blob' });
+    if (res.status >= 200 && res.status < 300 && typeof res.data === 'string' && res.data.length > 0) {
+      const mime = (res.headers?.['content-type'] || res.headers?.['Content-Type'] || fallbackMime).split(';')[0].trim();
+      const b64 = res.data.includes(',') ? res.data.split(',')[1] : res.data;
+      const binStr = atob(b64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      return new Blob([bytes], { type: mime });
+    }
+    throw new Error(`Could not download media clip (HTTP ${res.status}).`);
+  }
+  const res = await fetch(srcUrl);
+  if (!res.ok) throw new Error(`Could not download media clip (HTTP ${res.status}).`);
+  return await res.blob();
 }

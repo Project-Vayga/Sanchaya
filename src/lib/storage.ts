@@ -99,7 +99,8 @@ function migrateVault(raw: VaultState | undefined): VaultState {
       }
       const aiRaster = it.aiRasterCoverDataUrl || (it.coverSource === 'ai' ? it.coverDataUrl : undefined);
       const aiSvg = repairBrokenSvgDataUri(it.aiSvgCoverDataUrl);
-      let activeMode: CoverMode = it.activeCoverMode || (nativeCover ? 'native' : aiSvg ? 'ai-svg' : aiRaster ? 'ai-raster' : 'procedural');
+      const customCover = it.customCoverDataUrl;
+      let activeMode: CoverMode = it.activeCoverMode || (customCover ? 'custom' : nativeCover ? 'native' : aiSvg ? 'ai-svg' : aiRaster ? 'ai-raster' : 'procedural');
       if (activeMode === 'procedural' && nativeCover && (mType === 'YT' || mType === 'PDF' || mType === 'EPUB')) {
         activeMode = 'native';
       }
@@ -109,12 +110,15 @@ function migrateVault(raw: VaultState | undefined): VaultState {
         materialType: mType,
         description: deriveMaterialDescription({ ...it, materialType: mType }),
         nativeCoverDataUrl: nativeCover,
+        customCoverDataUrl: customCover,
         aiSvgCoverDataUrl: aiSvg,
         aiRasterCoverDataUrl: aiRaster,
         activeCoverMode: activeMode,
         coverDataUrl:
           repairBrokenSvgDataUri(
-          activeMode === 'native'
+          activeMode === 'custom'
+            ? customCover
+            : activeMode === 'native'
             ? nativeCover
             : activeMode === 'ai-svg'
             ? aiSvg

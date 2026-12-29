@@ -11,7 +11,7 @@ const LOCAL_INVITE_CACHE_KEY = 'sanchaya_local_yantra_invite_v1';
 const SAVED_VAULT_PASSPHRASES_KEY = 'sutra_saved_vault_passphrases_v2';
 const LEGACY_V3_KEY_VAULT = 'sanchaya_keys_v1';
 const GOOGLE_DRIVE_SCOPES =
-  'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email';
+  'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
 
 export interface YantraVaultEnvelope {
   format: 'yantra-vault';

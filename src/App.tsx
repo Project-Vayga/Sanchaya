@@ -44,6 +44,7 @@ import type {
   CloudProvider,
   ContentBlock,
   CoverMode,
+  FormatPreset,
   GateStatus,
   HighlightColor,
   HighlightRect,
@@ -159,6 +160,22 @@ export const App: React.FC = () => {
     loadVault().then((loaded) => {
       vaultRef.current = loaded;
       setVault(loaded);
+      if (loaded.koshProcessBindings) {
+        setKoshPrefs((prev) => {
+          const merged = {
+            ...prev,
+            bindings: { ...prev.bindings, ...loaded.koshProcessBindings },
+            autoTagOnImport:
+              typeof loaded.koshAutoTagOnImport === 'boolean' ? loaded.koshAutoTagOnImport : prev.autoTagOnImport,
+            autoSvgCoverWhenMissing:
+              typeof loaded.koshAutoSvgCoverWhenMissing === 'boolean'
+                ? loaded.koshAutoSvgCoverWhenMissing
+                : prev.autoSvgCoverWhenMissing,
+          };
+          saveKoshPrefs(merged);
+          return merged;
+        });
+      }
       setHydrated(true);
       const cached = getCachedGoogleAuth();
       if (cached) setGoogleAuth(cached);
@@ -215,6 +232,8 @@ export const App: React.FC = () => {
     vault.folders,
     vault.readerPrefs,
     vault.readerPrefsUpdatedAt,
+    vault.formatPresetsUpdatedAt,
+    vault.koshPrefsUpdatedAt,
     vault.mandalaNodes,
     vault.manthanCards,
     vault.vaultConfig.provider,
@@ -546,6 +565,24 @@ export const App: React.FC = () => {
         hasUnsyncedChangesRef.current = false;
         vaultRef.current = res.mergedVault;
         setVault(res.mergedVault);
+        if (res.mergedVault.koshProcessBindings) {
+          setKoshPrefs((prev) => {
+            const nextP = {
+              ...prev,
+              bindings: { ...prev.bindings, ...res.mergedVault.koshProcessBindings },
+              autoTagOnImport:
+                typeof res.mergedVault.koshAutoTagOnImport === 'boolean'
+                  ? res.mergedVault.koshAutoTagOnImport
+                  : prev.autoTagOnImport,
+              autoSvgCoverWhenMissing:
+                typeof res.mergedVault.koshAutoSvgCoverWhenMissing === 'boolean'
+                  ? res.mergedVault.koshAutoSvgCoverWhenMissing
+                  : prev.autoSvgCoverWhenMissing,
+            };
+            saveKoshPrefs(nextP);
+            return nextP;
+          });
+        }
       }
 
       if (!opts.quiet) {
@@ -829,7 +866,9 @@ export const App: React.FC = () => {
       items: prev.items.map((it) => {
         if (it.id !== itemId) return it;
         const resolvedUrl =
-          mode === 'native'
+          mode === 'custom'
+            ? it.customCoverDataUrl
+            : mode === 'native'
             ? it.nativeCoverDataUrl
             : mode === 'ai-svg'
             ? it.aiSvgCoverDataUrl
@@ -840,6 +879,27 @@ export const App: React.FC = () => {
         return { ...it, activeCoverMode: mode, coverDataUrl: resolvedUrl, contentUpdatedAt: ts, updatedAt: ts };
       }),
     }));
+  };
+
+  const handleSetCustomCover = async (itemId: string, dataUrl: string) => {
+    const ts = new Date().toISOString();
+    setVault((prev) => ({
+      ...prev,
+      items: prev.items.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              customCoverDataUrl: dataUrl,
+              coverDataUrl: dataUrl,
+              activeCoverMode: 'custom',
+              coverSource: 'ai',
+              contentUpdatedAt: ts,
+              updatedAt: ts,
+            }
+          : it
+      ),
+    }));
+    notify('Custom cover saved (original cover preserved)');
   };
 
   const handleRestoreOriginalCover = async (itemId: string) => {
@@ -1185,7 +1245,7 @@ export const App: React.FC = () => {
     if (!activeItem) return;
     const now = new Date().toISOString();
     const paragraphs = patch.blocks
-      .filter((b) => b.type !== 'img' && b.type !== 'hr' && b.type !== 'table' && b.text)
+      .filter((b) => b.type !== 'img' && b.type !== 'hr' && b.type !== 'table' && b.type !== 'video' && b.text)
       .map((b) => b.text!.trim());
     setVault((prev) => {
       const next = {
@@ -1268,6 +1328,7 @@ export const App: React.FC = () => {
             notify('Saved material & Shelf tags');
           }}
           onSetCoverMode={(mode) => handleSetCoverMode(editingItem.id, mode)}
+          onSetCustomCover={(dataUrl) => handleSetCustomCover(editingItem.id, dataUrl)}
           onRestoreOriginalCover={() => handleRestoreOriginalCover(editingItem.id)}
           onGenerateSvgCover={() => handleGenerateSvgCover(editingItem.id)}
           onGenerateRasterCover={() => handleGenerateRasterCover(editingItem.id)}
@@ -1283,6 +1344,7 @@ export const App: React.FC = () => {
           liveOpenRouterImageModels={liveOrImageModels}
           prefs={koshPrefs}
           session={koshSession}
+          googleDriveActive={vault.vaultConfig.provider === 'google'}
           onClose={stepBack}
           onRefreshCatalog={async () => {
             const res = await loadKoshCatalog(true);
@@ -1292,9 +1354,19 @@ export const App: React.FC = () => {
             if (orList.length > 0) setLiveOrModels(orList);
             if (orImgs.length > 0) setLiveOrImageModels(orImgs);
           }}
-          onUpdatePrefs={(next) => {
+          onUpdatePrefs={(next, syncToDrive) => {
             setKoshPrefs(next);
             saveKoshPrefs(next);
+            if (syncToDrive) {
+              const now = new Date().toISOString();
+              setVault((prev) => ({
+                ...prev,
+                koshProcessBindings: next.bindings,
+                koshAutoTagOnImport: next.autoTagOnImport,
+                koshAutoSvgCoverWhenMissing: next.autoSvgCoverWhenMissing,
+                koshPrefsUpdatedAt: now,
+              }));
+            }
           }}
           onUpdateSession={setKoshSession}
           onLockVault={() => setKoshSession(EMPTY_KOSH_SESSION)}
@@ -1356,6 +1428,25 @@ export const App: React.FC = () => {
           catalog={koshCatalog}
           koshPrefs={koshPrefs}
           koshSession={koshSession}
+          formatPresets={vault.formatPresets}
+          activePresetId={vault.activeFormatPresetId}
+          onSelectPreset={(presetId: string) => {
+            const now = new Date().toISOString();
+            setVault((prev) => ({
+              ...prev,
+              activeFormatPresetId: presetId,
+              formatPresetsUpdatedAt: now,
+            }));
+          }}
+          onSaveCustomPreset={(preset: FormatPreset) => {
+            const now = new Date().toISOString();
+            setVault((prev) => ({
+              ...prev,
+              formatPresets: [...(prev.formatPresets || []).filter((p) => p.id !== preset.id), preset],
+              activeFormatPresetId: preset.id,
+              formatPresetsUpdatedAt: now,
+            }));
+          }}
           onClose={stepBack}
           onSaveEdits={handleSaveFormattedMaterial}
         />
@@ -1363,7 +1454,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.10"
+          version="1.0.13"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1672,6 +1763,16 @@ export const App: React.FC = () => {
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) => (it.id === activeItem.id ? { ...it, hasLocalBlob: true } : it)),
+            }));
+          }}
+          onMarkVideoBlockOffline={(blockIndex: number, blobKey: string) => {
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) => {
+                if (it.id !== activeItem.id || !it.blocks) return it;
+                const nextBlocks = it.blocks.map((b, i) => (i === blockIndex ? { ...b, offlineBlobKey: blobKey } : b));
+                return { ...it, blocks: nextBlocks };
+              }),
             }));
           }}
           onOpenSummary={() => openSummaryModal(activeItem.id)}

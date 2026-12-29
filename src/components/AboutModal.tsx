@@ -119,7 +119,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               <h3>1. Curate — Adding Materials &amp; Full X Threads</h3>
               <ul>
                 <li><strong>+ Add Material:</strong> Import local PDFs, EPUBs, DOCX, Markdown, HTML, Images, MP4 videos, or ZIP bundles, or clip any Web article, YouTube talk, or X post URL.</li>
-                <li><strong>Full X Thread Unrolling:</strong> Sharing or pasting any post from an X thread automatically unrolls all connected posts by the author into a single clean material—keeping inline diagrams, tables, quotes, and attached X Articles intact.</li>
+                <li><strong>Full X Threads &amp; Inline Videos:</strong> Sharing any post from an X thread unrolls the full thread with inline diagrams, native videos, tables &amp; quotes; web articles rescue YouTube/Vimeo/Loom embeds, HTML5 videos &amp; verbatim code blocks.</li>
+                <li><strong>Built-In Reader Mode &amp; Paywall Capture:</strong> Tap <strong>👁 Reader Preview</strong> to inspect cleaned text, images &amp; videos before importing—or tap <strong>🌐 Open &amp; Capture</strong> on Android APK to sign in and capture live pages cleanly.</li>
                 <li><strong>Native Android Share Sheet:</strong> In the Android APK, share any link from X, Chrome, or YouTube directly to <strong>Sanchaya</strong>.</li>
                 <li><strong>Bookmarks (🔖):</strong> Save tentative links without cluttering your reading shelves; tap <strong>↓</strong> later to clip them offline into your library.</li>
               </ul>
@@ -146,7 +147,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             <section className="manual-section">
               <h3>4. Format, Synthesize &amp; Create (Manthan)</h3>
               <ul>
-                <li><strong>Sanchaya Formatter (▤):</strong> Tap <strong>▤ Format</strong> inside any article to run <strong>✦ Quick Format ($0)</strong> (instant offline cleanup), <strong>✦ Kosh Clean Format</strong> (AI editorial structuring keeping all diagrams &amp; tables), or <strong>↻ Re-clip</strong>, then tap <strong>✓ Save Format &amp; Sync</strong>.</li>
+                <li><strong>Standardised Format Presets (▤):</strong> Pick a reusable Format Preset (<em>Editorial Essay</em>, <em>Technical Brief</em>, <em>Thread Digest</em>, or save your own) so articles format consistently while code blocks, diagrams &amp; videos remain strictly protected.</li>
                 <li><strong>Live Manthan AI Synthesis:</strong> Tap <strong>↗ Export → ◎ Mandala → Open Mandala Canvas ↗</strong> to synthesize insights across multiple highlighted materials into Accept / Hold / Reject cards and publish your own creations.</li>
                 <li><strong>Exports (↗):</strong> Combine one or more materials (with summaries, highlights, sketches, and Shruti notes) into clean PDF, EPUB, DOCX, or Mandala JSON packages.</li>
               </ul>

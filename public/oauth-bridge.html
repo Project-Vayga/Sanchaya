@@ -97,7 +97,7 @@
       (function () {
         const params = new URLSearchParams(window.location.search);
         const clientId = (params.get('client_id') || '').trim();
-        const scope = (params.get('scope') || 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email').trim();
+        const scope = (params.get('scope') || 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email').trim();
         const promptMode = (params.get('prompt') || '').trim();
 
         const signInBtn = document.getElementById('signInBtn');

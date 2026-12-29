@@ -1,5 +1,6 @@
 import type {
   ContentBlock,
+  FormatPreset,
   KoshCatalog,
   KoshPrefs,
   KoshProcessId,
@@ -494,13 +495,17 @@ export async function koshCleanFormatBlocks(
   blocks: ContentBlock[],
   catalog: KoshCatalog,
   prefs: KoshPrefs,
-  session: KoshRuntimeSession
+  session: KoshRuntimeSession,
+  preset?: FormatPreset
 ): Promise<{ blocks: ContentBlock[]; description?: string }> {
-  // Preserve every diagram & table in exact position via indexed placeholders
   const imgMap = new Map<string, ContentBlock>();
   const tableMap = new Map<string, ContentBlock>();
+  const codeMap = new Map<string, ContentBlock>();
+  const videoMap = new Map<string, ContentBlock>();
   let imgSeq = 0;
   let tableSeq = 0;
+  let codeSeq = 0;
+  let videoSeq = 0;
 
   const serializedLines: string[] = [];
   for (const b of blocks) {
@@ -512,6 +517,14 @@ export async function koshCleanFormatBlocks(
       const token = `TABLE_${tableSeq++}`;
       tableMap.set(token, b);
       serializedLines.push(`[${token}] ${b.headers.join(' | ')}`);
+    } else if (b.type === 'code' && b.text) {
+      const token = `CODE_${codeSeq++}`;
+      codeMap.set(token, b);
+      serializedLines.push(`[${token}] ${b.language || 'code'} snippet (${b.text.split('\n').length} lines)`);
+    } else if (b.type === 'video' && (b.videoUrl || b.embedUrl)) {
+      const token = `VIDEO_${videoSeq++}`;
+      videoMap.set(token, b);
+      serializedLines.push(`[${token}] ${b.caption || 'Embedded Video'}`);
     } else if (b.type === 'hr') {
       serializedLines.push('[hr]');
     } else if (b.text && b.text.trim()) {
@@ -520,9 +533,12 @@ export async function koshCleanFormatBlocks(
   }
 
   const textPayload = serializedLines.join('\n').slice(0, 20000);
+  const presetClause = preset
+    ? ` STANDARD FORMAT PRESET ("${preset.name}"): ${preset.rules.instructions}`
+    : '';
 
   const sys =
-    'You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs/lists WITHOUT summarizing or deleting the author’s substance. Keep every [IMG_n] and [TABLE_n] placeholder token in its natural position as {"type":"p","text":"[IMG_n]"} or {"type":"p","text":"[TABLE_n]"}. Return ONLY valid JSON (no markdown fences): {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.';
+    `You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs/lists WITHOUT summarizing or deleting the author’s substance.${presetClause} NEVER modify or rewrite code or media — keep every [IMG_n], [TABLE_n], [CODE_n], and [VIDEO_n] placeholder token verbatim in its exact position as {"type":"p","text":"[TOKEN]"}. Return ONLY valid JSON (no markdown fences): {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.`;
   const user = `Title: ${title}\n\nRaw Clipped Blocks:\n${textPayload}`;
 
   const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 4096);
@@ -538,7 +554,6 @@ export async function koshCleanFormatBlocks(
     }
   }
 
-  // Resilient salvage if a model hit its output token limit mid-array
   if (!parsed || !Array.isArray(parsed.blocks) || parsed.blocks.length === 0) {
     const salvaged: ContentBlock[] = [];
     const blkRe = /\{\s*"type"\s*:\s*"(h1|h2|h3|p|blockquote|li|hr)"(?:\s*,\s*"text"\s*:\s*"((?:\\.|[^"\\])*)")?\s*\}/g;
@@ -563,6 +578,8 @@ export async function koshCleanFormatBlocks(
 
   const usedImgs = new Set<string>();
   const usedTables = new Set<string>();
+  const usedCodes = new Set<string>();
+  const usedVideos = new Set<string>();
   const validTypes = new Set<ContentBlock['type']>(['h1', 'h2', 'h3', 'p', 'blockquote', 'li', 'hr']);
 
   const restored: ContentBlock[] = [];
@@ -581,7 +598,20 @@ export async function koshCleanFormatBlocks(
       restored.push(tableMap.get(tblTok[1])!);
       continue;
     }
+    const codeTok = rawTxt.match(/^\[(CODE_\d+)\]$/);
+    if (codeTok && codeMap.has(codeTok[1])) {
+      usedCodes.add(codeTok[1]);
+      restored.push(codeMap.get(codeTok[1])!);
+      continue;
+    }
+    const vidTok = rawTxt.match(/^\[(VIDEO_\d+)\]$/);
+    if (vidTok && videoMap.has(vidTok[1])) {
+      usedVideos.add(vidTok[1]);
+      restored.push(videoMap.get(vidTok[1])!);
+      continue;
+    }
     if (b.type === 'hr' || rawTxt === '[hr]') {
+      if (preset && preset.rules.keepDividers === false) continue;
       restored.push({ type: 'hr' });
       continue;
     }
@@ -590,15 +620,17 @@ export async function koshCleanFormatBlocks(
     restored.push({ type: safeType, text: rawTxt });
   }
 
-  // Re-attach any original images or tables the model omitted so ZERO visual assets are ever lost
   const missingImgs = Array.from(imgMap.entries()).filter(([k]) => !usedImgs.has(k)).map(([, v]) => v);
-  if (missingImgs.length > 0) {
-    restored.splice(Math.min(1, restored.length), 0, ...missingImgs);
-  }
+  if (missingImgs.length > 0) restored.splice(Math.min(1, restored.length), 0, ...missingImgs);
+
+  const missingVids = Array.from(videoMap.entries()).filter(([k]) => !usedVideos.has(k)).map(([, v]) => v);
+  if (missingVids.length > 0) restored.splice(Math.min(2, restored.length), 0, ...missingVids);
+
+  const missingCodes = Array.from(codeMap.entries()).filter(([k]) => !usedCodes.has(k)).map(([, v]) => v);
+  if (missingCodes.length > 0) restored.push(...missingCodes);
+
   const missingTables = Array.from(tableMap.entries()).filter(([k]) => !usedTables.has(k)).map(([, v]) => v);
-  if (missingTables.length > 0) {
-    restored.push(...missingTables);
-  }
+  if (missingTables.length > 0) restored.push(...missingTables);
 
   return { blocks: restored, description: parsed.description?.trim() };
 }

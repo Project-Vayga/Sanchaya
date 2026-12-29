@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import type { ContentBlock, KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
+import type { ContentBlock, FormatPreset, KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
+import { derivePresetFromBlocks, resolveFormatPresets } from '../lib/formatPresets';
 import { koshCleanFormatBlocks } from '../lib/koshRouter';
 import { cacheClippedImagesOffline, quickCleanBlocks, reclipArticleBlocks } from '../lib/importer';
 
@@ -8,6 +9,10 @@ interface FormatterModalProps {
   catalog: KoshCatalog;
   koshPrefs: KoshPrefs;
   koshSession: KoshRuntimeSession;
+  formatPresets?: FormatPreset[];
+  activePresetId?: string;
+  onSelectPreset?: (presetId: string) => void;
+  onSaveCustomPreset?: (preset: FormatPreset) => void;
   onClose: () => void;
   onSaveEdits: (patch: { title: string; author: string; description: string; blocks: ContentBlock[] }) => void;
 }
@@ -26,6 +31,10 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   catalog,
   koshPrefs,
   koshSession,
+  formatPresets,
+  activePresetId,
+  onSelectPreset,
+  onSaveCustomPreset,
   onClose,
   onSaveEdits,
 }) => {
@@ -41,6 +50,11 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   const [formattedReady, setFormattedReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
+  const allPresets = resolveFormatPresets(formatPresets);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(activePresetId || allPresets[0]?.id || 'editorial-essay');
+  const [savingPresetMode, setSavingPresetMode] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+  const activePreset = allPresets.find((p) => p.id === selectedPresetId) || allPresets[0];
 
   const uncachedImgCount = blocks.filter((b) => b.type === 'img' && b.src && !b.cachedSrc && /^https?:\/\//i.test(b.src)).length;
 
@@ -49,7 +63,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
       title: title.trim() || item.title,
       author: author.trim() || item.author,
       description: description.trim() || item.description,
-      blocks: blocks.filter((b) => b.type === 'img' || b.type === 'hr' || b.type === 'table' || (b.text && b.text.trim().length > 0)),
+      blocks: blocks.filter((b) => b.type === 'img' || b.type === 'hr' || b.type === 'table' || b.type === 'code' || b.type === 'video' || (b.text && b.text.trim().length > 0)),
     });
     onClose();
   };
@@ -112,11 +126,11 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   };
 
   const handleQuickLocalFormat = () => {
-    const cleaned = quickCleanBlocks(blocks, title);
+    const cleaned = quickCleanBlocks(blocks, title, activePreset);
     setBlocks(cleaned);
     setDirty(true);
     setFormattedReady(true);
-    setStatus({ kind: 'ok', text: `Instant format applied (${cleaned.length} clean blocks, all diagrams & tables kept). Tap ✓ Save Format & Sync above.` });
+    setStatus({ kind: 'ok', text: `Applied "${activePreset.name}" (${cleaned.length} clean blocks; code, diagrams & videos shielded). Tap ✓ Save Format & Sync above.` });
   };
 
   const handleKoshCleanFormat = async () => {
@@ -124,9 +138,9 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
     const routeLabel = activeBinding ? `${activeBinding.providerId} / ${activeBinding.modelId}` : 'Yantra Kosh';
     setBusy(true);
     setFormattedReady(false);
-    setStatus({ kind: 'info', text: `Formatting via ${routeLabel} (keeping all diagrams & tables)…` });
+    setStatus({ kind: 'info', text: `Formatting with "${activePreset.name}" via ${routeLabel} (code, diagrams & videos shielded)…` });
     try {
-      const res = await koshCleanFormatBlocks(title, blocks, catalog, koshPrefs, koshSession);
+      const res = await koshCleanFormatBlocks(title, blocks, catalog, koshPrefs, koshSession, activePreset);
       setBlocks(res.blocks);
       if (res.description) setDescription(res.description);
       setDirty(true);
@@ -230,6 +244,64 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
             )}
           </div>
 
+          {/* Standardised Format Preset Strip */}
+          <div className="preset-bar">
+            <span className="preset-label">FORMAT PRESET:</span>
+            <div className="preset-chips">
+              {allPresets.map((pr) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  className={`preset-chip ${selectedPresetId === pr.id ? 'active' : ''}`}
+                  title={pr.description}
+                  disabled={busy}
+                  onClick={() => {
+                    setSelectedPresetId(pr.id);
+                    onSelectPreset?.(pr.id);
+                  }}
+                >
+                  {pr.name}
+                </button>
+              ))}
+              {!savingPresetMode ? (
+                <button
+                  type="button"
+                  className="preset-chip add-preset"
+                  disabled={busy}
+                  onClick={() => setSavingPresetMode(true)}
+                  title="Capture this article's structure as a reusable preset for future articles"
+                >
+                  + Save as Preset
+                </button>
+              ) : (
+                <span className="preset-save-inline">
+                  <input
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    placeholder="Preset name…"
+                    className="preset-name-input"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="preset-chip active"
+                    onClick={() => {
+                      const created = derivePresetFromBlocks(newPresetName || `${title.slice(0, 18)} Style`, blocks);
+                      onSaveCustomPreset?.(created);
+                      setSelectedPresetId(created.id);
+                      setNewPresetName('');
+                      setSavingPresetMode(false);
+                      setStatus({ kind: 'ok', text: `Saved reusable format preset "${created.name}" & synced to Google Drive.` });
+                    }}
+                  >
+                    Save
+                  </button>
+                  <button type="button" className="text-btn" onClick={() => setSavingPresetMode(false)}>✕</button>
+                </span>
+              )}
+            </div>
+          </div>
+
           {status && (
             <div className={`formatter-status-banner kind-${status.kind}`}>
               <span>{status.text}</span>
@@ -268,6 +340,20 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span className="row-meta">
                     🖼 Diagram ({blk.caption || blk.alt || 'image'}){blk.cachedSrc ? ' · ✓ Offline Cached' : ' · Remote URL'}
+                  </span>
+                  <button type="button" className="text-btn" onClick={() => deleteBlock(idx)}>Delete</button>
+                </div>
+              ) : blk.type === 'code' ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span className="row-meta">
+                    {'</>'} Code Block ({blk.language || 'verbatim'} · {(blk.text || '').split('\n').length} lines) · <strong>Protected from AI reformatting</strong>
+                  </span>
+                  <button type="button" className="text-btn" onClick={() => deleteBlock(idx)}>Delete</button>
+                </div>
+              ) : blk.type === 'video' ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span className="row-meta">
+                    ▶ Embedded Video ({blk.caption || 'Video'}){blk.offlineBlobKey ? ' · ✓ Saved Offline' : ' · Stream on tap'}
                   </span>
                   <button type="button" className="text-btn" onClick={() => deleteBlock(idx)}>Delete</button>
                 </div>

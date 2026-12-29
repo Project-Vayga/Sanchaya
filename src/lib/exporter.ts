@@ -313,6 +313,29 @@ async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
       : item.paragraphs.map((text) => ({ type: 'p' as const, text }));
 
     for (const blk of blocks) {
+      if (blk.type === 'video' && (blk.videoUrl || blk.embedUrl)) {
+        if (y < 84) { page = pdfDoc.addPage([pageW, pageH]); y = pageH - 64; }
+        const label = `[Video: ${blk.caption || 'Embedded Video'}] ${blk.videoUrl || blk.embedUrl}`;
+        for (const l of wrapLines(label, 74)) {
+          if (y < 64) { page = pdfDoc.addPage([pageW, pageH]); y = pageH - 64; }
+          page.drawText(l, { x: margin, y, size: 10, font: serifItalic, color: terracotta });
+          y -= 14;
+        }
+        y -= 4;
+        continue;
+      }
+      if (blk.type === 'code' && blk.text) {
+        y -= 4;
+        for (const rawCl of blk.text.split('\n').slice(0, 80)) {
+          for (const l of wrapLines(rawCl || ' ', 82)) {
+            if (y < 64) { page = pdfDoc.addPage([pageW, pageH]); y = pageH - 64; }
+            page.drawText(l, { x: margin + 10, y, size: 9, font: mono, color: ink });
+            y -= 12;
+          }
+        }
+        y -= 6;
+        continue;
+      }
       if (blk.type === 'table' && blk.headers) {
         y -= 4;
         for (const l of wrapLines(blk.headers.join(' | '), 74)) {
@@ -473,6 +496,14 @@ blockquote { border-left: 3px solid #d8522b; padding-left: 1em; font-style: ital
 
     const bodyHtml = summaryHtml + blocks
       .map((b) => {
+        if (b.type === 'video' && (b.videoUrl || b.embedUrl)) {
+          const vLink = b.videoUrl || b.embedUrl || '';
+          const pImg = b.cachedPosterUrl || b.posterUrl;
+          return `<figure style="margin:14px 0;padding:10px;border:1px solid #d8d0c2;border-radius:8px;">${pImg ? `<img src="${escapeXml(pImg)}" alt="${escapeXml(b.caption || 'Video')}" style="max-width:100%;height:auto;border-radius:6px;"/>` : ''}<figcaption>▶ ${escapeXml(b.caption || 'Embedded Video')} — <a href="${escapeXml(vLink)}">${escapeXml(vLink)}</a></figcaption></figure>`;
+        }
+        if (b.type === 'code' && b.text) {
+          return `<pre style="background:#f3eee4;padding:10px;border-radius:6px;overflow-x:auto;font-family:monospace;font-size:0.88em;white-space:pre-wrap;"><code>${escapeXml(b.text)}</code></pre>`;
+        }
         if (b.type === 'img' && b.src) {
           return `<figure><img src="${escapeXml(b.src)}" alt="${escapeXml(b.alt || 'Diagram')}" style="max-width:100%"/>${b.caption ? `<figcaption>${escapeXml(b.caption)}</figcaption>` : ''}</figure>`;
         }
@@ -574,6 +605,17 @@ async function exportAsDocx(opts: CompileExportOptions): Promise<void> {
     }
 
     blocks.forEach((b) => {
+      if (b.type === 'video' && (b.videoUrl || b.embedUrl)) {
+        const vLink = b.videoUrl || b.embedUrl || '';
+        parts.push(wP(`▶ Video: ${b.caption || 'Embedded Video'} — ${vLink}`, undefined, false, true, 20));
+        return;
+      }
+      if (b.type === 'code' && b.text) {
+        b.text.split('\n').forEach((cl) => {
+          parts.push(wP(cl || ' ', undefined, false, false, 18));
+        });
+        return;
+      }
       if (b.type === 'table' && b.headers) {
         const allRows = [b.headers, ...(b.rows || [])];
         const rowsXml = allRows

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type {
   CoverMode,
   KoshCatalog,
@@ -6,7 +6,8 @@ import type {
   KoshRuntimeSession,
   SanchayaItem,
 } from '../types/sanchaya';
-import { resolveActiveCover } from '../lib/coverGenerator';
+import { compressImageDataUrl, resolveActiveCover } from '../lib/coverGenerator';
+import { fetchImageAsOfflineDataUrl } from '../lib/nativeBridge';
 import { koshAutoTagAndDescribe } from '../lib/koshRouter';
 
 interface EditMaterialModalProps {
@@ -23,6 +24,7 @@ interface EditMaterialModalProps {
     tags: string[];
   }) => void;
   onSetCoverMode: (mode: CoverMode) => void;
+  onSetCustomCover: (dataUrl: string) => Promise<void>;
   onRestoreOriginalCover: () => Promise<void>;
   onGenerateSvgCover: () => Promise<void>;
   onGenerateRasterCover: () => Promise<void>;
@@ -38,6 +40,7 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
   onClose,
   onSaveMaterial,
   onSetCoverMode,
+  onSetCustomCover,
   onRestoreOriginalCover,
   onGenerateSvgCover,
   onGenerateRasterCover,
@@ -51,6 +54,9 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [urlBoxOpen, setUrlBoxOpen] = useState(false);
+  const [coverUrlInput, setCoverUrlInput] = useState('');
+  const coverUploadRef = useRef<HTMLInputElement | null>(null);
 
   const koshUnlocked = koshSession.accessMode !== 'locked' && Object.keys(koshSession.keys).length > 0;
   const resolved = resolveActiveCover(item);
@@ -123,6 +129,36 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : 'Cover update failed.' });
     }
     setBusyMsg(null);
+  };
+
+  const handleUploadCustomCoverFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await runCoverAction('Compressing custom cover image…', async () => {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read selected image.'));
+        reader.readAsDataURL(file);
+      });
+      const compressed = await compressImageDataUrl(dataUrl, 640);
+      await onSetCustomCover(compressed);
+    });
+  };
+
+  const handleApplyCoverUrl = async () => {
+    const clean = coverUrlInput.trim();
+    if (!clean || !/^https?:\/\//i.test(clean)) {
+      setStatusMsg({ ok: false, text: 'Enter a valid http(s) image URL.' });
+      return;
+    }
+    await runCoverAction('Fetching & caching cover image…', async () => {
+      const cached = await fetchImageAsOfflineDataUrl(clean, 640);
+      await onSetCustomCover(cached || clean);
+      setCoverUrlInput('');
+      setUrlBoxOpen(false);
+    });
   };
 
   const canRestoreOriginal =
@@ -304,6 +340,29 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
                 >
                   🖼 AI Raster (Paid)
                 </button>
+                <input
+                  ref={coverUploadRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={handleUploadCustomCoverFile}
+                />
+                <button
+                  type="button"
+                  className={`pill ${resolved.effectiveMode === 'custom' ? 'active' : ''}`}
+                  disabled={Boolean(busyMsg)}
+                  onClick={() => coverUploadRef.current?.click()}
+                >
+                  📁 Upload Image
+                </button>
+                <button
+                  type="button"
+                  className={`pill ${urlBoxOpen ? 'active' : ''}`}
+                  disabled={Boolean(busyMsg)}
+                  onClick={() => setUrlBoxOpen((v) => !v)}
+                >
+                  🔗 Image URL
+                </button>
                 <button
                   type="button"
                   className={`pill ${resolved.effectiveMode === 'procedural' ? 'active' : ''}`}
@@ -313,6 +372,25 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
                   ◎ Minimal Motif
                 </button>
               </div>
+              {urlBoxOpen && (
+                <div className="cover-url-row">
+                  <input
+                    type="url"
+                    value={coverUrlInput}
+                    onChange={(e) => setCoverUrlInput(e.target.value)}
+                    placeholder="https://example.com/cover.jpg"
+                    disabled={Boolean(busyMsg)}
+                  />
+                  <button
+                    type="button"
+                    className="pill active"
+                    disabled={Boolean(busyMsg) || !coverUrlInput.trim()}
+                    onClick={handleApplyCoverUrl}
+                  >
+                    Apply
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -14,7 +14,7 @@ export type MaterialType =
   | 'TXT'
   | 'CREATION';
 
-export type CoverMode = 'native' | 'ai-svg' | 'ai-raster' | 'procedural';
+export type CoverMode = 'native' | 'custom' | 'ai-svg' | 'ai-raster' | 'procedural';
 export type StorageState = 'local' | 'cloud-only';
 export type CloudProvider = 'local' | 'google' | 'microsoft' | 'apple';
 export type ViewMode = 'grid' | 'list';
@@ -40,7 +40,7 @@ export type HighlightStyle = 'highlight' | 'underline';
 export type GateStatus = 'pending' | 'accepted' | 'held' | 'rejected';
 
 export interface ContentBlock {
-  type: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li' | 'img' | 'hr' | 'table';
+  type: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li' | 'img' | 'hr' | 'table' | 'code' | 'video';
   text?: string;
   src?: string;
   cachedSrc?: string;
@@ -48,6 +48,27 @@ export interface ContentBlock {
   caption?: string;
   headers?: string[];
   rows?: string[][];
+  language?: string;
+  videoUrl?: string;
+  embedUrl?: string;
+  posterUrl?: string;
+  cachedPosterUrl?: string;
+  offlineBlobKey?: string;
+}
+
+export interface FormatPreset {
+  id: string;
+  name: string;
+  description: string;
+  builtIn?: boolean;
+  rules: {
+    headingStyle: 'editorial' | 'technical' | 'digest';
+    preferBullets: boolean;
+    keepDividers: boolean;
+    leadQuote: boolean;
+    instructions: string;
+  };
+  createdAt?: string;
 }
 
 export interface MaterialSummary {
@@ -143,6 +164,7 @@ export interface SanchayaItem {
   coverSeed: number;
   coverDataUrl?: string;
   nativeCoverDataUrl?: string;
+  customCoverDataUrl?: string;
   aiSvgCoverDataUrl?: string;
   aiRasterCoverDataUrl?: string;
   activeCoverMode?: CoverMode;
@@ -315,6 +337,13 @@ export interface VaultState {
   deletedBookmarkIds?: Record<string, string>;
   readerPrefs: ReaderPrefs;
   readerPrefsUpdatedAt?: string;
+  formatPresets?: FormatPreset[];
+  activeFormatPresetId?: string;
+  formatPresetsUpdatedAt?: string;
+  koshProcessBindings?: Record<KoshProcessId, KoshProcessBinding>;
+  koshAutoTagOnImport?: boolean;
+  koshAutoSvgCoverWhenMissing?: boolean;
+  koshPrefsUpdatedAt?: string;
   mandalaNodes: MandalaNode[];
   manthanCards: ManthanCard[];
   vaultConfig: VaultConfig;

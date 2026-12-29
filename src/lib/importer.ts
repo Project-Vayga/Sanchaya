@@ -4,13 +4,15 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type {
   BookmarkItem,
   ContentBlock,
+  FormatPreset,
   MaterialType,
   MediaKind,
   PackageEntry,
   SanchayaItem,
 } from '../types/sanchaya';
 import { compressImageDataUrl } from './coverGenerator';
-import { fetchImageAsOfflineDataUrl } from './nativeBridge';
+import { Readability } from '@mozilla/readability';
+import { fetchImageAsOfflineDataUrl, isNativePlatform, nativeFetchText } from './nativeBridge';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -120,6 +122,55 @@ function preserveInlineLinks(text: string): string {
   return text.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1').trim();
 }
 
+export interface NormalizedEmbedVideo {
+  videoUrl?: string;
+  embedUrl?: string;
+  posterUrl?: string;
+  caption?: string;
+}
+
+export function normalizeEmbedVideoUrl(rawUrl: string): NormalizedEmbedVideo | null {
+  const clean = (rawUrl || '').trim();
+  if (!clean || !/^https?:\/\//i.test(clean)) return null;
+
+  if (/\.(?:mp4|webm|m4v|mov)(?:[?#].*)?$/i.test(clean) || /video\.twimg\.com\//i.test(clean)) {
+    return { videoUrl: clean, caption: 'Embedded Video' };
+  }
+
+  const ytM = clean.match(
+    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([A-Za-z0-9_-]{11})/i
+  );
+  if (ytM) {
+    const id = ytM[1];
+    return {
+      videoUrl: `https://www.youtube.com/watch?v=${id}`,
+      embedUrl: `https://www.youtube-nocookie.com/embed/${id}`,
+      posterUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      caption: 'YouTube Video',
+    };
+  }
+
+  const vimM = clean.match(/(?:vimeo\.com\/(?:video\/)?|player\.vimeo\.com\/video\/)(\d{6,12})/i);
+  if (vimM) {
+    return {
+      videoUrl: `https://vimeo.com/${vimM[1]}`,
+      embedUrl: `https://player.vimeo.com/video/${vimM[1]}`,
+      caption: 'Vimeo Video',
+    };
+  }
+
+  const loomM = clean.match(/loom\.com\/(?:share|embed)\/([a-zA-Z0-9]+)/i);
+  if (loomM) {
+    return {
+      videoUrl: `https://www.loom.com/share/${loomM[1]}`,
+      embedUrl: `https://www.loom.com/embed/${loomM[1]}`,
+      caption: 'Loom Video',
+    };
+  }
+
+  return null;
+}
+
 export function markdownToBlocks(markdown: string): { blocks: ContentBlock[]; leadImage?: string } {
   const lines = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const blocks: ContentBlock[] = [];
@@ -143,10 +194,54 @@ export function markdownToBlocks(markdown: string): { blocks: ContentBlock[]; le
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
+    const rawLine = lines[i];
+    const line = rawLine.trim();
     if (!line) {
       flushParagraph();
       continue;
+    }
+
+    // 0. Verbatim Fenced Code Block (```lang ... ```) — preserved untouched!
+    const fenceOpen = line.match(/^```([a-zA-Z0-9_+#.-]*)\s*$/);
+    if (fenceOpen) {
+      flushParagraph();
+      const lang = fenceOpen[1]?.trim() || undefined;
+      const codeLines: string[] = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        if (/^```\s*$/.test(lines[j].trim())) {
+          break;
+        }
+        codeLines.push(lines[j]);
+        j++;
+      }
+      const codeText = codeLines.join('\n').replace(/\n+$/, '');
+      if (codeText.trim()) {
+        blocks.push({ type: 'code', text: codeText, language: lang });
+      }
+      i = j;
+      continue;
+    }
+
+    // 0b. Standalone embedded video link (YouTube / Vimeo / Loom / direct .mp4)
+    const bareVideoLink =
+      line.match(/^\[([^\]]{0,120})\]\((https?:\/\/[^)\s]+)\)$/) ||
+      line.match(/^(https?:\/\/[^\s<>]+)$/);
+    if (bareVideoLink) {
+      const candUrl = bareVideoLink[2] || bareVideoLink[1];
+      const candTitle = bareVideoLink[2] ? bareVideoLink[1].trim() : '';
+      const normVid = normalizeEmbedVideoUrl(candUrl);
+      if (normVid) {
+        flushParagraph();
+        blocks.push({
+          type: 'video',
+          videoUrl: normVid.videoUrl,
+          embedUrl: normVid.embedUrl,
+          posterUrl: normVid.posterUrl,
+          caption: candTitle && !/^https?:\/\//i.test(candTitle) ? candTitle : normVid.caption,
+        });
+        continue;
+      }
     }
 
     // 1. Markdown Pipe Table detection (Header row + |---|---| divider + body rows)
@@ -751,6 +846,7 @@ interface ExtractedXPost {
   articleBody?: string;
   externalUrl?: string;
   images: string[];
+  videos?: Array<{ url: string; poster?: string; caption?: string }>;
   quoteText?: string;
   quoteAuthor?: string;
   replyingToStatus?: string;
@@ -768,7 +864,7 @@ function enhanceStructuredBlocks(rawBlocks: ContentBlock[], articleTitle = ''): 
 
   for (let i = 0; i < rawBlocks.length; i++) {
     const blk = rawBlocks[i];
-    if (blk.type === 'img' || blk.type === 'hr' || blk.type === 'table') {
+    if (blk.type === 'img' || blk.type === 'hr' || blk.type === 'table' || blk.type === 'code' || blk.type === 'video') {
       out.push(blk);
       continue;
     }
@@ -810,7 +906,7 @@ function enhanceStructuredBlocks(rawBlocks: ContentBlock[], articleTitle = ''): 
  * Strips common web/newsletter boilerplate, collapses blank fragments, promotes standalone headings & bullets,
  * and preserves 100% of inline diagrams, tables, and section dividers.
  */
-export function quickCleanBlocks(blocks: ContentBlock[], articleTitle = ''): ContentBlock[] {
+export function quickCleanBlocks(blocks: ContentBlock[], articleTitle = '', preset?: FormatPreset): ContentBlock[] {
   const CLUTTER_PATTERNS = [
     /^(?:subscribe|sign up|sign in|log in|join now|get the app|download app|follow us|share this|share on|copy link|leave a comment|comments?\s*\(\d*\)|read more|related posts?|recommended for you|advertisement|sponsored|cookie policy|accept cookies|manage preferences|terms of service|privacy policy|all rights reserved)[\s.!?:]*$/i,
     /^(?:like|repost|reply|bookmark|share|views?|quote|quotes?)\s*\d*$/i,
@@ -820,11 +916,19 @@ export function quickCleanBlocks(blocks: ContentBlock[], articleTitle = ''): Con
 
   const preFiltered: ContentBlock[] = [];
   for (const b of blocks) {
-    if (b.type === 'img' || b.type === 'table' || b.type === 'hr') {
+    if (b.type === 'img' || b.type === 'table' || b.type === 'code' || b.type === 'video') {
       preFiltered.push(b);
       continue;
     }
-    const raw = (b.text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    if (b.type === 'hr') {
+      if (preset && preset.rules.keepDividers === false) continue;
+      preFiltered.push(b);
+      continue;
+    }
+    let raw = (b.text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    if (preset?.rules.headingStyle === 'digest') {
+      raw = raw.replace(/^(?:\d+\/\d+\s*|🧵\s*)/, '').trim();
+    }
     if (!raw) continue;
     if (CLUTTER_PATTERNS.some((re) => re.test(raw))) continue;
 
@@ -877,6 +981,7 @@ interface RawFxTweetPayload {
   author?: { name?: string; screen_name?: string };
   media?: {
     photos?: Array<{ url?: string }>;
+    videos?: Array<{ url?: string; thumbnail_url?: string; type?: string }>;
     all?: Array<{ type?: string; url?: string; thumbnail_url?: string }>;
   };
   quote?: { text?: string; author?: { name?: string; screen_name?: string } };
@@ -914,13 +1019,31 @@ interface RawFxTweetPayload {
 
 function parseRawFxTweet(tw: RawFxTweetPayload, fallbackHandle: string): ExtractedXPost {
   const imageSet = new Set<string>();
+  const videoMap = new Map<string, { url: string; poster?: string; caption?: string }>();
   for (const p of tw.media?.photos || []) {
     if (p.url) imageSet.add(p.url);
   }
+  for (const v of tw.media?.videos || []) {
+    if (v.url && !videoMap.has(v.url)) {
+      videoMap.set(v.url, {
+        url: v.url,
+        poster: v.thumbnail_url,
+        caption: v.type === 'gif' ? 'Embedded GIF' : 'X Video',
+      });
+    }
+  }
   for (const m of tw.media?.all || []) {
     if (m.type === 'photo' && m.url) imageSet.add(m.url);
+    if ((m.type === 'video' || m.type === 'gif') && m.url && !videoMap.has(m.url)) {
+      videoMap.set(m.url, {
+        url: m.url,
+        poster: m.thumbnail_url,
+        caption: m.type === 'gif' ? 'Embedded GIF' : 'X Video',
+      });
+    }
   }
   const images = Array.from(imageSet);
+  const videos = Array.from(videoMap.values());
 
   let externalUrl: string | undefined;
   for (const f of tw.raw_text?.facets || []) {
@@ -1056,6 +1179,7 @@ function parseRawFxTweet(tw: RawFxTweetPayload, fallbackHandle: string): Extract
     articleBody: articleBody.trim() || undefined,
     externalUrl,
     images,
+    videos,
     quoteText: tw.quote?.text?.trim(),
     quoteAuthor: tw.quote?.author ? `${tw.quote.author.name || ''} (@${tw.quote.author.screen_name || ''})` : undefined,
     replyingToStatus: tw.replying_to_status ? String(tw.replying_to_status) : undefined,
@@ -1145,6 +1269,7 @@ async function fetchXThreadOrPost(handle: string, statusId: string): Promise<Ext
           articleBlocks: v1Post.articleBlocks || p.articleBlocks,
           articleBody: v1Post.articleBody || p.articleBody,
           images: Array.from(new Set([...p.images, ...v1Post.images])),
+          videos: (p.videos && p.videos.length > 0 ? p.videos : v1Post.videos),
         };
       }
       return p;
@@ -1223,6 +1348,357 @@ function cleanTweetBodyText(raw: string): string {
     .replace(/\s*https?:\/\/t\.co\/[A-Za-z0-9]+\s*$/g, '')
     .replace(/https?:\/\/t\.co\/[A-Za-z0-9]+/g, '')
     .trim();
+}
+
+
+export interface ExtractedHtmlArticle {
+  title: string;
+  byline?: string;
+  blocks: ContentBlock[];
+  leadImage?: string;
+  rawLength: number;
+  wordCount: number;
+  paywallSuspected: boolean;
+}
+
+function resolveMaybeRelativeUrl(raw: string | null | undefined, baseUrl: string): string | undefined {
+  const s = (raw || '').trim();
+  if (!s || s.startsWith('data:') || s.startsWith('javascript:')) return undefined;
+  try {
+    return new URL(s, baseUrl).href;
+  } catch {
+    return /^https?:\/\//i.test(s) ? s : undefined;
+  }
+}
+
+function extractTextWithInlineFormatting(el: Element): string {
+  const parts: string[] = [];
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push(node.textContent || '');
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const child = node as Element;
+    const tag = child.tagName.toLowerCase();
+    if (tag === 'br') {
+      parts.push(' ');
+      return;
+    }
+    if (tag === 'strong' || tag === 'b') {
+      const inner = (child.textContent || '').trim();
+      if (inner) parts.push(`**${inner}**`);
+      return;
+    }
+    if (tag === 'em' || tag === 'i') {
+      const inner = (child.textContent || '').trim();
+      if (inner) parts.push(`*${inner}*`);
+      return;
+    }
+    if (tag === 'code') {
+      const inner = (child.textContent || '').trim();
+      if (inner) parts.push(`\`${inner}\``);
+      return;
+    }
+    child.childNodes.forEach(walk);
+  };
+  el.childNodes.forEach(walk);
+  return parts.join('').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function extractArticleFromHtml(
+  html: string,
+  sourceUrl: string,
+  fallbackTitle = ''
+): ExtractedHtmlArticle {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+
+  try {
+    const baseEl = doc.createElement('base');
+    baseEl.setAttribute('href', sourceUrl);
+    doc.head?.prepend(baseEl);
+  } catch {
+    // Ignore
+  }
+
+  const ogImg =
+    resolveMaybeRelativeUrl(
+      doc.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
+        doc.querySelector('meta[name="twitter:image"]')?.getAttribute('content'),
+      sourceUrl
+    ) || undefined;
+
+  doc.querySelectorAll('img').forEach((img) => {
+    const ds =
+      img.getAttribute('data-src') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('data-lazy-src') ||
+      img.getAttribute('data-url');
+    const curSrc = img.getAttribute('src') || '';
+    if (ds && (!curSrc || curSrc.startsWith('data:') || curSrc.includes('blank') || curSrc.includes('spacer'))) {
+      const resolved = resolveMaybeRelativeUrl(ds, sourceUrl);
+      if (resolved) img.setAttribute('src', resolved);
+    } else if (curSrc && !curSrc.startsWith('data:')) {
+      const resolved = resolveMaybeRelativeUrl(curSrc, sourceUrl);
+      if (resolved) img.setAttribute('src', resolved);
+    } else {
+      const srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
+      const firstCand = srcset.split(',')[0]?.trim().split(/\s+/)[0];
+      const resolved = resolveMaybeRelativeUrl(firstCand, sourceUrl);
+      if (resolved) img.setAttribute('src', resolved);
+    }
+  });
+
+  const rescuedVideos = new Map<string, ContentBlock>();
+  let vSeq = 0;
+
+  doc.querySelectorAll('iframe').forEach((ifr) => {
+    const rawSrc = ifr.getAttribute('src') || ifr.getAttribute('data-src') || '';
+    const absSrc = resolveMaybeRelativeUrl(rawSrc, sourceUrl);
+    if (!absSrc) return;
+    const norm = normalizeEmbedVideoUrl(absSrc);
+    if (!norm) return;
+    const token = `__SANCHAYA_VIDEO_${vSeq++}__`;
+    rescuedVideos.set(token, {
+      type: 'video',
+      videoUrl: norm.videoUrl,
+      embedUrl: norm.embedUrl,
+      posterUrl: norm.posterUrl,
+      caption: ifr.getAttribute('title')?.trim() || norm.caption,
+    });
+    const marker = doc.createElement('p');
+    marker.textContent = token;
+    ifr.replaceWith(marker);
+  });
+
+  doc.querySelectorAll('video').forEach((vid) => {
+    const directSrc =
+      vid.getAttribute('src') ||
+      vid.querySelector('source[type*="mp4"]')?.getAttribute('src') ||
+      vid.querySelector('source')?.getAttribute('src') ||
+      '';
+    const absSrc = resolveMaybeRelativeUrl(directSrc, sourceUrl);
+    if (!absSrc) return;
+    const posterAbs = resolveMaybeRelativeUrl(vid.getAttribute('poster'), sourceUrl);
+    const token = `__SANCHAYA_VIDEO_${vSeq++}__`;
+    rescuedVideos.set(token, {
+      type: 'video',
+      videoUrl: absSrc,
+      posterUrl: posterAbs,
+      caption: vid.getAttribute('title')?.trim() || 'Embedded Video',
+    });
+    const marker = doc.createElement('p');
+    marker.textContent = token;
+    vid.replaceWith(marker);
+  });
+
+  const rescuedCodes = new Map<string, ContentBlock>();
+  let cSeq = 0;
+  doc.querySelectorAll('pre').forEach((pre) => {
+    const codeEl = pre.querySelector('code');
+    const rawCode = (codeEl ? codeEl.textContent : pre.textContent) || '';
+    const trimmed = rawCode.replace(/^\n+/, '').replace(/\n+$/, '');
+    if (!trimmed.trim()) return;
+    const cls = `${pre.className || ''} ${codeEl?.className || ''}`;
+    const langM = cls.match(/(?:language-|lang-)([a-zA-Z0-9_+#.-]+)/i);
+    const token = `__SANCHAYA_CODE_${cSeq++}__`;
+    rescuedCodes.set(token, {
+      type: 'code',
+      text: trimmed,
+      language: langM?.[1],
+    });
+    const marker = doc.createElement('p');
+    marker.textContent = token;
+    pre.replaceWith(marker);
+  });
+
+  let parsedArticle: ReturnType<Readability['parse']> = null;
+  try {
+    const reader = new Readability(doc, { keepClasses: false });
+    parsedArticle = reader.parse();
+  } catch {
+    parsedArticle = null;
+  }
+
+  const hostFallback = (() => {
+    try {
+      return new URL(sourceUrl).hostname.replace(/^www\./, '');
+    } catch {
+      return 'Web Article';
+    }
+  })();
+
+  const title = (parsedArticle?.title || doc.title || fallbackTitle || hostFallback).trim();
+  const contentHtml = parsedArticle?.content || doc.body?.innerHTML || '';
+  const contentDoc = parser.parseFromString(`<div>${contentHtml}</div>`, 'text/html');
+  const root = contentDoc.body.firstElementChild || contentDoc.body;
+
+  const blocks: ContentBlock[] = [];
+  let leadImage: string | undefined;
+  const usedVideos = new Set<string>();
+
+  const walkNode = (el: Element) => {
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === 'hr') {
+      blocks.push({ type: 'hr' });
+      return;
+    }
+
+    if (tag === 'img') {
+      const src = resolveMaybeRelativeUrl(el.getAttribute('src'), sourceUrl);
+      if (src && !/(?:1x1|pixel|spacer|favicon|emoji|avatar)/i.test(src)) {
+        if (!leadImage) leadImage = src;
+        const alt = (el.getAttribute('alt') || 'Diagram').trim();
+        blocks.push({ type: 'img', src, alt, caption: alt.length > 10 && !/^image$/i.test(alt) ? alt : undefined });
+      }
+      return;
+    }
+
+    if (tag === 'figure') {
+      const img = el.querySelector('img');
+      const cap = (el.querySelector('figcaption')?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (img) {
+        const src = resolveMaybeRelativeUrl(img.getAttribute('src'), sourceUrl);
+        if (src && !/(?:1x1|pixel|spacer|favicon|emoji|avatar)/i.test(src)) {
+          if (!leadImage) leadImage = src;
+          blocks.push({ type: 'img', src, alt: img.getAttribute('alt') || cap || 'Diagram', caption: cap || undefined });
+        }
+        return;
+      }
+    }
+
+    if (tag === 'table') {
+      const rowsEls = Array.from(el.querySelectorAll('tr'));
+      const parsedRows = rowsEls
+        .map((tr) =>
+          Array.from(tr.querySelectorAll('th, td')).map((c) => (c.textContent || '').replace(/\s+/g, ' ').trim())
+        )
+        .filter((r) => r.length > 0 && r.some(Boolean));
+      if (parsedRows.length >= 2) {
+        const headers = parsedRows[0];
+        const bodyRows = parsedRows.slice(1);
+        blocks.push({ type: 'table', headers, rows: bodyRows });
+      }
+      return;
+    }
+
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t) {
+        blocks.push({ type: tag === 'h1' ? 'h1' : tag === 'h2' ? 'h2' : 'h3', text: t });
+      }
+      return;
+    }
+
+    if (tag === 'blockquote') {
+      const t = extractTextWithInlineFormatting(el);
+      if (t) blocks.push({ type: 'blockquote', text: t });
+      return;
+    }
+
+    if (tag === 'li') {
+      const t = extractTextWithInlineFormatting(el);
+      if (t) blocks.push({ type: 'li', text: t });
+      return;
+    }
+
+    if (tag === 'p') {
+      const nestedImgs = Array.from(el.querySelectorAll('img'));
+      const rawTxt = (el.textContent || '').trim();
+      if (rescuedVideos.has(rawTxt)) {
+        usedVideos.add(rawTxt);
+        blocks.push(rescuedVideos.get(rawTxt)!);
+        return;
+      }
+      if (rescuedCodes.has(rawTxt)) {
+        blocks.push(rescuedCodes.get(rawTxt)!);
+        return;
+      }
+
+      const formatted = extractTextWithInlineFormatting(el);
+      if (formatted) {
+        const normVid = normalizeEmbedVideoUrl(formatted);
+        if (normVid) {
+          blocks.push({
+            type: 'video',
+            videoUrl: normVid.videoUrl,
+            embedUrl: normVid.embedUrl,
+            posterUrl: normVid.posterUrl,
+            caption: normVid.caption,
+          });
+        } else {
+          blocks.push({ type: 'p', text: formatted });
+        }
+      }
+      for (const img of nestedImgs) {
+        const src = resolveMaybeRelativeUrl(img.getAttribute('src'), sourceUrl);
+        if (src && !/(?:1x1|pixel|spacer|favicon|emoji|avatar)/i.test(src)) {
+          if (!leadImage) leadImage = src;
+          blocks.push({ type: 'img', src, alt: img.getAttribute('alt') || 'Diagram' });
+        }
+      }
+      return;
+    }
+
+    Array.from(el.children).forEach(walkNode);
+  };
+
+  if (root) {
+    Array.from(root.children).forEach(walkNode);
+  }
+
+  const missedVideos = Array.from(rescuedVideos.entries())
+    .filter(([k]) => !usedVideos.has(k))
+    .map(([, v]) => v)
+    .slice(0, 3);
+  if (missedVideos.length > 0 && blocks.length > 0) {
+    blocks.splice(Math.min(2, blocks.length), 0, ...missedVideos);
+  }
+
+  const enhanced = enhanceStructuredBlocks(blocks, title);
+  const textCombined = enhanced
+    .filter((b) => b.type !== 'img' && b.type !== 'video' && b.type !== 'hr' && b.text)
+    .map((b) => b.text!)
+    .join(' ');
+  const wordCount = textCombined.split(/\s+/).filter(Boolean).length;
+  const rawLength = new TextEncoder().encode(textCombined).byteLength;
+
+  const paywallPhrase =
+    /(?:subscribe to continue|already a subscriber|create a free account to continue|sign in to read the full|members-only story|unlock this article|continue reading with a subscription|register to continue reading)/i.test(
+      textCombined
+    );
+  const paywallSuspected = detectLoginWall(textCombined) || paywallPhrase || wordCount < 110;
+
+  return {
+    title,
+    byline: parsedArticle?.byline?.trim() || undefined,
+    blocks: enhanced,
+    leadImage: leadImage || ogImg,
+    rawLength,
+    wordCount,
+    paywallSuspected,
+  };
+}
+
+async function fetchDirectReadabilityArticle(
+  cleanUrl: string
+): Promise<ExtractedHtmlArticle | null> {
+  try {
+    const res = await nativeFetchText(cleanUrl, {
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'User-Agent':
+        'Mozilla/5.0 (Linux; Android 15; Pixel Fold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    });
+    if (!res.ok || !res.text || res.text.length < 400) return null;
+    if (!/<(?:html|body|article|main|p)\b/i.test(res.text)) return null;
+    const extracted = extractArticleFromHtml(res.text, cleanUrl);
+    if (extracted.blocks.length === 0) return null;
+    return extracted;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchJinaArticle(
@@ -1380,6 +1856,20 @@ export async function clipWebOrYouTubeUrl(
         }
       }
 
+      for (const vid of post.videos || []) {
+        if (vid.url && !seenImgSrcs.has(vid.url)) {
+          seenImgSrcs.add(vid.url);
+          rawBlocks.push({
+            type: 'video',
+            videoUrl: vid.url,
+            posterUrl: vid.poster,
+            caption: isMultiThread
+              ? `${vid.caption || 'X Video'} (${pIdx + 1}/${threadPosts.length})`
+              : `${vid.caption || 'X Video'} · @${post.handle}`,
+          });
+        }
+      }
+
       if (post.quoteText) {
         rawBlocks.push({
           type: 'blockquote',
@@ -1405,7 +1895,7 @@ export async function clipWebOrYouTubeUrl(
 
     const coverCandidate =
       articlePost?.articleCover ||
-      threadPosts.map((p) => p.articleCover || p.images[0]).find(Boolean);
+      threadPosts.map((p) => p.articleCover || p.images[0] || p.videos?.[0]?.poster).find(Boolean);
 
     const item: SanchayaItem = {
       id,
@@ -1500,34 +1990,83 @@ export async function clipWebOrYouTubeUrl(
     return { item };
   }
 
-  // 3. Ad-Free Web Article Clipper
-  const clipped = await fetchJinaArticle(cleanUrl, options.jinaApiKey);
+  // 3. Two-Pass Ad-Free Web Article Clipper (Direct Media-Rescuing Readability on APK + Jina fallback)
   const host = new URL(cleanUrl).hostname.replace(/^www\./, '');
+  let directRes: ExtractedHtmlArticle | null = null;
+  if (isNativePlatform()) {
+    directRes = await fetchDirectReadabilityArticle(cleanUrl);
+  }
+
+  let finalTitle = host;
+  let finalAuthor = `Web Clip · ${host}`;
+  let finalBlocks: ContentBlock[] = [];
+  let finalLeadImage: string | undefined;
+  let finalRawLen = 0;
+
+  if (directRes && directRes.wordCount >= 110 && !directRes.paywallSuspected) {
+    finalTitle = directRes.title;
+    finalAuthor = directRes.byline ? `${directRes.byline} · ${host}` : `Web Clip · ${host}`;
+    finalLeadImage = directRes.leadImage;
+    finalRawLen = directRes.rawLength;
+    const cached = await cacheClippedImagesOffline(directRes.blocks, 14);
+    finalBlocks = cached.blocks;
+  } else {
+    try {
+      const jina = await fetchJinaArticle(cleanUrl, options.jinaApiKey);
+      finalTitle = jina.title;
+      finalBlocks = jina.blocks;
+      finalLeadImage = jina.leadImage || directRes?.leadImage;
+      finalRawLen = jina.rawLength;
+
+      if (directRes) {
+        const directVids = directRes.blocks.filter((b) => b.type === 'video');
+        const existingVidUrls = new Set(finalBlocks.filter((b) => b.type === 'video').map((b) => b.videoUrl || b.embedUrl || ''));
+        const toAdd = directVids.filter((v) => !existingVidUrls.has(v.videoUrl || v.embedUrl || ''));
+        if (toAdd.length > 0) {
+          finalBlocks.splice(Math.min(2, finalBlocks.length), 0, ...toAdd);
+        }
+      }
+      const cached = await cacheClippedImagesOffline(finalBlocks, 14);
+      finalBlocks = cached.blocks;
+    } catch (jinaErr) {
+      if (directRes && directRes.blocks.length > 0) {
+        finalTitle = directRes.title;
+        finalAuthor = directRes.byline ? `${directRes.byline} · ${host}` : `Web Clip · ${host}`;
+        finalLeadImage = directRes.leadImage;
+        finalRawLen = directRes.rawLength;
+        const cached = await cacheClippedImagesOffline(directRes.blocks, 14);
+        finalBlocks = cached.blocks;
+      } else {
+        throw jinaErr;
+      }
+    }
+  }
+
   const item: SanchayaItem = {
     id,
-    title: clipped.title,
-    description: makeShortDescription(clipped.blocks, `Ad-free web article clipped from ${host}`),
-    author: `Web Clip · ${host}`,
+    title: finalTitle,
+    description: makeShortDescription(finalBlocks, `Ad-free web article clipped from ${host}`),
+    author: finalAuthor,
     kind: 'document',
     materialType: 'WEB',
     tags: finalTags,
     shelfId: options.shelfId === 'all' ? 'study' : options.shelfId,
     storage: 'local',
-    sizeLabel: formatBytes(clipped.rawLength),
+    sizeLabel: formatBytes(finalRawLen),
     progress: 0,
     lastPage: 1,
     bookmarked: false,
     lastOpenedAt: now,
     language: 'en',
     coverSeed: Math.floor(Math.random() * 900) + 100,
-    coverDataUrl: clipped.leadImage,
-    nativeCoverDataUrl: clipped.leadImage,
-    activeCoverMode: clipped.leadImage ? 'native' : 'procedural',
-    coverSource: clipped.leadImage ? 'native' : 'procedural',
+    coverDataUrl: finalLeadImage,
+    nativeCoverDataUrl: finalLeadImage,
+    activeCoverMode: finalLeadImage ? 'native' : 'procedural',
+    coverSource: finalLeadImage ? 'native' : 'procedural',
     notes: [],
     sourceUrl: cleanUrl,
-    paragraphs: blocksToParagraphs(clipped.blocks),
-    blocks: clipped.blocks,
+    paragraphs: blocksToParagraphs(finalBlocks),
+    blocks: finalBlocks,
     highlights: [],
     sketches: [],
   };
@@ -1799,7 +2338,7 @@ export async function importLocalFile(
  */
 export async function cacheClippedImagesOffline(
   blocks: ContentBlock[],
-  maxImages = 8
+  maxImages = 10
 ): Promise<{ blocks: ContentBlock[]; cachedCount: number }> {
   let cachedCount = 0;
   let attempts = 0;
@@ -1815,9 +2354,121 @@ export async function cacheClippedImagesOffline(
         continue;
       }
     }
+    if (blk.type === 'video' && blk.posterUrl && !blk.cachedPosterUrl && /^https?:\/\//i.test(blk.posterUrl) && attempts < maxImages + 4) {
+      attempts++;
+      const posterData = await fetchImageAsOfflineDataUrl(blk.posterUrl, 720);
+      if (posterData) {
+        cachedCount++;
+        out.push({ ...blk, cachedPosterUrl: posterData });
+        continue;
+      }
+    }
     out.push(blk);
   }
   return { blocks: out, cachedCount };
+}
+
+export interface ReaderPreviewResult {
+  parsed: ParsedImportResult;
+  sourceEngine: 'direct-readability' | 'jina' | 'x-thread' | 'youtube' | 'captured-webview';
+  paywallSuspected: boolean;
+  warning?: string;
+  wordCount: number;
+  imageCount: number;
+  videoCount: number;
+  codeCount: number;
+}
+
+export async function parseCapturedHtmlToImportResult(
+  captured: { url: string; title?: string; html: string },
+  options: { tags: string[]; shelfId: string }
+): Promise<ReaderPreviewResult> {
+  const cleanUrl = captured.url.trim();
+  const host = (() => {
+    try { return new URL(cleanUrl).hostname.replace(/^www\./, ''); } catch { return 'Web Page'; }
+  })();
+  const extracted = extractArticleFromHtml(captured.html, cleanUrl, captured.title || host);
+  const { blocks: cachedBlocks } = await cacheClippedImagesOffline(extracted.blocks, 16);
+  const id = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const now = new Date().toISOString();
+  const finalTags = options.tags.map((t) => t.trim()).filter(Boolean);
+
+  const item: SanchayaItem = {
+    id,
+    title: extracted.title || captured.title || host,
+    description: makeShortDescription(cachedBlocks, `Captured in Sanchaya Reader Mode from ${host}`),
+    author: extracted.byline ? `${extracted.byline} · ${host}` : `Web Clip · ${host}`,
+    kind: 'document',
+    materialType: 'WEB',
+    tags: finalTags,
+    shelfId: options.shelfId === 'all' ? 'study' : options.shelfId,
+    storage: 'local',
+    sizeLabel: formatBytes(extracted.rawLength),
+    progress: 0,
+    lastPage: 1,
+    bookmarked: false,
+    lastOpenedAt: now,
+    language: 'en',
+    coverSeed: Math.floor(Math.random() * 900) + 100,
+    coverDataUrl: extracted.leadImage,
+    nativeCoverDataUrl: extracted.leadImage,
+    activeCoverMode: extracted.leadImage ? 'native' : 'procedural',
+    coverSource: extracted.leadImage ? 'native' : 'procedural',
+    notes: [],
+    sourceUrl: cleanUrl,
+    paragraphs: blocksToParagraphs(cachedBlocks),
+    blocks: cachedBlocks,
+    highlights: [],
+    sketches: [],
+  };
+
+  return {
+    parsed: { item },
+    sourceEngine: 'captured-webview',
+    paywallSuspected: extracted.paywallSuspected,
+    warning: extracted.paywallSuspected
+      ? 'This captured page still looks short or paywalled — make sure you are signed in before tapping Capture.'
+      : undefined,
+    wordCount: extracted.wordCount,
+    imageCount: cachedBlocks.filter((b) => b.type === 'img').length,
+    videoCount: cachedBlocks.filter((b) => b.type === 'video').length,
+    codeCount: cachedBlocks.filter((b) => b.type === 'code').length,
+  };
+}
+
+export async function previewUrlForReaderMode(
+  rawUrl: string,
+  options: { tags: string[]; shelfId: string; jinaApiKey?: string }
+): Promise<ReaderPreviewResult> {
+  const cleanUrl = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+  const isX = Boolean(parseXStatusUrl(cleanUrl));
+  const isYt = Boolean(extractYouTubeVideoId(cleanUrl));
+
+  const parsed = await clipWebOrYouTubeUrl(cleanUrl, options);
+  const blks = parsed.item.blocks || [];
+  const textBody = blks
+    .filter((b) => b.type !== 'img' && b.type !== 'video' && b.type !== 'hr' && b.text)
+    .map((b) => b.text!)
+    .join(' ');
+  const wordCount = textBody.split(/\s+/).filter(Boolean).length;
+  const paywallPhrase =
+    /(?:subscribe to continue|already a subscriber|create a free account to continue|sign in to read the full|members-only story|unlock this article|continue reading with a subscription|register to continue reading)/i.test(
+      textBody
+    );
+  const paywallSuspected = !isX && !isYt && (detectLoginWall(textBody) || paywallPhrase || wordCount < 110);
+
+  return {
+    parsed,
+    sourceEngine: isX ? 'x-thread' : isYt ? 'youtube' : isNativePlatform() ? 'direct-readability' : 'jina',
+    paywallSuspected,
+    warning: paywallSuspected
+      ? 'Soft paywall or truncated text detected. Inspect the preview below, or tap "Open & Capture Page" to sign in and capture the full rendered article.'
+      : undefined,
+    wordCount,
+    imageCount: blks.filter((b) => b.type === 'img').length,
+    videoCount: blks.filter((b) => b.type === 'video').length,
+    codeCount: blks.filter((b) => b.type === 'code').length,
+  };
 }
 
 export async function reclipArticleBlocks(
