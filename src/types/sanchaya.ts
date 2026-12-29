@@ -212,8 +212,10 @@ export interface FolderMeta {
   pinned: boolean;
   usageCount: number;
   lastActiveAt: string;
+  emblemId?: string;
   customCoverDataUrl?: string;
-  coverSource?: 'procedural' | 'ai-svg' | 'upload';
+  coverSource?: 'procedural' | 'emblem' | 'photo-search' | 'ai-svg' | 'upload';
+  coverUpdatedAt?: string;
 }
 
 export interface ReaderPrefs {

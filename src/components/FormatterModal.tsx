@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ContentBlock, FormatPreset, KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
 import { derivePresetFromBlocks, resolveFormatPresets } from '../lib/formatPresets';
 import { koshCleanFormatBlocks } from '../lib/koshRouter';
@@ -49,6 +49,30 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   const [dirty, setDirty] = useState(false);
   const [formattedReady, setFormattedReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const cancelActiveRun = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setBusy(false);
+    setStatus({ kind: 'info', text: 'Stopped formatting. You can try ✦ Quick Format ($0) or pick another model.' });
+  };
+
+  const handleCloseSafe = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    onClose();
+  };
   const [status, setStatus] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
   const allPresets = resolveFormatPresets(formatPresets);
   const [selectedPresetId, setSelectedPresetId] = useState<string>(activePresetId || allPresets[0]?.id || 'editorial-essay');
@@ -134,33 +158,53 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   };
 
   const handleKoshCleanFormat = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     const activeBinding = koshPrefs.bindings.formatting;
     const routeLabel = activeBinding ? `${activeBinding.providerId} / ${activeBinding.modelId}` : 'Yantra Kosh';
     setBusy(true);
     setFormattedReady(false);
-    setStatus({ kind: 'info', text: `Formatting with "${activePreset.name}" via ${routeLabel} (code, diagrams & videos shielded)…` });
+    setStatus({ kind: 'info', text: `Formatting with "${activePreset.name}" via ${routeLabel}…` });
     try {
-      const res = await koshCleanFormatBlocks(title, blocks, catalog, koshPrefs, koshSession, activePreset);
+      const res = await koshCleanFormatBlocks(title, blocks, catalog, koshPrefs, koshSession, activePreset, {
+        signal: controller.signal,
+        onProgress: (msg) => {
+          if (!controller.signal.aborted) {
+            setStatus({ kind: 'info', text: `${msg} (preset: ${activePreset.name})` });
+          }
+        },
+      });
+      if (controller.signal.aborted) return;
       setBlocks(res.blocks);
       if (res.description) setDescription(res.description);
       setDirty(true);
       setFormattedReady(true);
       setStatus({ kind: 'ok', text: `Formatting ready (${res.blocks.length} clean blocks)! Tap the green ✓ Save Format & Sync button above.` });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Kosh formatter failed.';
-      setStatus({ kind: 'err', text: `Kosh format failed: ${msg}` });
+      if (controller.signal.aborted) {
+        setStatus({ kind: 'info', text: 'Formatting stopped. You can run ✦ Quick Format ($0) or close.' });
+      } else {
+        const msg = err instanceof Error ? err.message : 'Kosh formatter failed.';
+        setStatus({ kind: 'err', text: `Kosh format failed: ${msg}` });
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
+    <div className="modal-backdrop" onClick={handleCloseSafe}>
       <div className="modal-sheet wide-sheet formatter-sheet" onClick={(e) => e.stopPropagation()}>
         {/* Sticky Top Header + Morphing Action Bar (Zero Scrolling Needed to Save!) */}
         <div className="formatter-sticky-head">
           <div className="modal-head" style={{ marginBottom: 8 }}>
             <h2>Sanchaya Formatter &amp; Editor</h2>
-            <button className="icon-btn" onClick={onClose} disabled={busy}>✕</button>
+            <button className="icon-btn" onClick={handleCloseSafe} title="Stop & Close">✕</button>
           </div>
 
           <div className="formatter-top-actions">
@@ -305,6 +349,11 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
           {status && (
             <div className={`formatter-status-banner kind-${status.kind}`}>
               <span>{status.text}</span>
+              {busy && (
+                <button type="button" className="stale-sync-btn" onClick={cancelActiveRun} style={{ flexShrink: 0 }}>
+                  ✕ Stop
+                </button>
+              )}
               {status.kind === 'err' && !busy && (
                 <button type="button" className="pill" onClick={handleQuickLocalFormat} style={{ flexShrink: 0 }}>
                   Use ✦ Quick Format ($0)

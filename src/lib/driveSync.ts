@@ -458,13 +458,18 @@ export function mergeVaultStates(
     if (!ex) {
       folderMap.set(rf.tag, rf);
     } else {
+      const exCovMs = parseIsoMs(ex.coverUpdatedAt);
+      const rfCovMs = parseIsoMs(rf.coverUpdatedAt);
+      const useRemoteCover = rfCovMs > exCovMs || (!ex.customCoverDataUrl && !ex.emblemId && Boolean(rf.customCoverDataUrl || rf.emblemId));
       folderMap.set(rf.tag, {
         ...ex,
         pinned: ex.pinned || rf.pinned,
         usageCount: Math.max(ex.usageCount, rf.usageCount),
         lastActiveAt: newestIso(ex.lastActiveAt, rf.lastActiveAt),
-        customCoverDataUrl: ex.customCoverDataUrl || rf.customCoverDataUrl,
-        coverSource: ex.customCoverDataUrl ? ex.coverSource : rf.coverSource,
+        emblemId: useRemoteCover ? rf.emblemId : ex.emblemId,
+        customCoverDataUrl: useRemoteCover ? rf.customCoverDataUrl : ex.customCoverDataUrl,
+        coverSource: useRemoteCover ? rf.coverSource : ex.coverSource,
+        coverUpdatedAt: newestIso(ex.coverUpdatedAt, rf.coverUpdatedAt) || undefined,
       });
     }
   }

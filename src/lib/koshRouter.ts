@@ -134,18 +134,36 @@ function resolveBinding(
   return buildProviderRoute(providerId, modelId, apiKey, catalog);
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 26000): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 22000,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  if (externalSignal?.aborted) {
+    throw new Error('Formatting cancelled.');
+  }
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err) {
+    if (externalSignal?.aborted) {
+      throw new Error('Formatting cancelled.');
+    }
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s). The selected model/free route is congested — try a fast Flash/Mini model in 🔑 Yantra Kosh.`);
+      throw new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s). Try ✦ Quick Format ($0) or switch to a faster Flash/Mini model in 🔑 Yantra Kosh.`);
     }
     throw err;
   } finally {
     window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -155,7 +173,8 @@ async function executeSingleTextCall(
   userPrompt: string,
   maxTokens: number,
   timeoutMs: number,
-  allowReasoningHint: boolean
+  allowReasoningHint: boolean,
+  signal?: AbortSignal
 ): Promise<string> {
   const { providerId, modelId, apiKey, protocol, baseUrl } = route;
 
@@ -172,7 +191,8 @@ async function executeSingleTextCall(
           generationConfig: { temperature: 0.25, maxOutputTokens: maxTokens },
         }),
       },
-      timeoutMs
+      timeoutMs,
+      signal
     );
     if (!res.ok) {
       const errTxt = await res.text().catch(() => '');
@@ -203,7 +223,8 @@ async function executeSingleTextCall(
           messages: [{ role: 'user', content: userPrompt }],
         }),
       },
-      timeoutMs
+      timeoutMs,
+      signal
     );
     if (!res.ok) {
       const errTxt = await res.text().catch(() => '');
@@ -229,7 +250,8 @@ async function executeSingleTextCall(
           ],
         }),
       },
-      timeoutMs
+      timeoutMs,
+      signal
     );
     if (!res.ok) {
       const errTxt = await res.text().catch(() => '');
@@ -271,7 +293,8 @@ async function executeSingleTextCall(
       headers,
       body: JSON.stringify(bodyObj),
     },
-    timeoutMs
+    timeoutMs,
+    signal
   );
   const rawBodyText = await res.text().catch(() => '');
   if (!res.ok) {
@@ -317,47 +340,89 @@ async function runTextProcess(
   catalog: KoshCatalog,
   prefs: KoshPrefs,
   session: KoshRuntimeSession,
-  maxTokens = 900
+  maxTokens = 900,
+  opts?: { signal?: AbortSignal; onProgress?: (msg: string) => void }
 ): Promise<string> {
   const primaryRoute = resolveBinding(processId, catalog, prefs, session);
-  const timeoutMs = processId === 'formatting' ? 45000 : 26000;
+  const timeoutMs = processId === 'formatting' ? 22000 : 22000;
   const useReasoningHint = primaryRoute.providerId === 'openrouter' && processId !== 'formatting';
+
+  opts?.onProgress?.(`Calling ${primaryRoute.providerId} / ${primaryRoute.modelId}…`);
 
   let primaryError: Error | null = null;
   try {
-    const out = await executeSingleTextCall(primaryRoute, systemPrompt, userPrompt, maxTokens, timeoutMs, useReasoningHint);
+    const out = await executeSingleTextCall(
+      primaryRoute,
+      systemPrompt,
+      userPrompt,
+      maxTokens,
+      timeoutMs,
+      useReasoningHint,
+      opts?.signal
+    );
     if (out) return out;
     primaryError = new Error(`${primaryRoute.providerId} (${primaryRoute.modelId}) returned an empty response.`);
   } catch (err) {
     primaryError = err instanceof Error ? err : new Error(String(err));
   }
 
-  // Retry once on OpenRouter cleanly without reasoning hint & with safe 4096 output cap
-  if (primaryRoute.providerId === 'openrouter') {
+  if (opts?.signal?.aborted) {
+    throw new Error('Formatting cancelled.');
+  }
+
+  // Only retry OpenRouter once on parameter rejection (400/422), NEVER double-wait after a timeout!
+  if (
+    primaryRoute.providerId === 'openrouter' &&
+    primaryError &&
+    /(?:400|422|reasoning|max_tokens)/i.test(primaryError.message)
+  ) {
+    opts?.onProgress?.(`Retrying ${primaryRoute.modelId} with compact settings…`);
     try {
-      const safeCap = Math.min(maxTokens, 4096);
-      const retryOut = await executeSingleTextCall(primaryRoute, systemPrompt, userPrompt, safeCap, timeoutMs, false);
+      const safeCap = Math.min(maxTokens, 3200);
+      const retryOut = await executeSingleTextCall(
+        primaryRoute,
+        systemPrompt,
+        userPrompt,
+        safeCap,
+        18000,
+        false,
+        opts?.signal
+      );
       if (retryOut) return retryOut;
     } catch (retryErr) {
       primaryError = retryErr instanceof Error ? retryErr : primaryError;
     }
   }
 
-  // Smart fallback: if primary route failed and another text-capable provider key is unlocked, try it seamlessly
-  const fallbackOrder = ['openrouter', 'google', 'openai', 'anthropic', 'deepseek', 'mistral', 'groq', 'zai', 'alibaba', 'xai'];
+  if (opts?.signal?.aborted) {
+    throw new Error('Formatting cancelled.');
+  }
+
+  // Bounded fast fallback: try at most ONE alternate unlocked text provider so the UI never hangs!
+  const fallbackOrder = ['openrouter', 'google', 'openai', 'anthropic', 'deepseek', 'mistral', 'groq'];
   for (const altId of fallbackOrder) {
     if (altId === primaryRoute.providerId) continue;
     const altKey = session.keys[altId];
     if (!altKey) continue;
     const altModel = pickFirstTextModelForProvider(catalog, altId);
     if (!altModel) continue;
+    opts?.onProgress?.(`Primary route busy — trying fallback ${altId} / ${altModel}…`);
     try {
       const altRoute = buildProviderRoute(altId, altModel, altKey, catalog);
-      const altOut = await executeSingleTextCall(altRoute, systemPrompt, userPrompt, Math.min(maxTokens, 4096), timeoutMs, false);
+      const altOut = await executeSingleTextCall(
+        altRoute,
+        systemPrompt,
+        userPrompt,
+        Math.min(maxTokens, 3600),
+        18000,
+        false,
+        opts?.signal
+      );
       if (altOut) return altOut;
     } catch {
-      // Continue trying remaining unlocked providers
+      // Stop after 1 fallback attempt — do not chain indefinitely!
     }
+    break;
   }
 
   throw primaryError || new Error(`Kosh ${processId} failed.`);
@@ -496,7 +561,8 @@ export async function koshCleanFormatBlocks(
   catalog: KoshCatalog,
   prefs: KoshPrefs,
   session: KoshRuntimeSession,
-  preset?: FormatPreset
+  preset?: FormatPreset,
+  opts?: { signal?: AbortSignal; onProgress?: (msg: string) => void }
 ): Promise<{ blocks: ContentBlock[]; description?: string }> {
   const imgMap = new Map<string, ContentBlock>();
   const tableMap = new Map<string, ContentBlock>();
@@ -541,7 +607,7 @@ export async function koshCleanFormatBlocks(
     `You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs/lists WITHOUT summarizing or deleting the author’s substance.${presetClause} NEVER modify or rewrite code or media — keep every [IMG_n], [TABLE_n], [CODE_n], and [VIDEO_n] placeholder token verbatim in its exact position as {"type":"p","text":"[TOKEN]"}. Return ONLY valid JSON (no markdown fences): {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.`;
   const user = `Title: ${title}\n\nRaw Clipped Blocks:\n${textPayload}`;
 
-  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 4096);
+  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 4096, opts);
   const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
 
   let parsed: { blocks?: ContentBlock[]; description?: string } | null = null;

@@ -1,11 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { FolderMeta, SanchayaItem, SortMode, ViewMode } from '../types/sanchaya';
 import { SMART_SHELF_UNSORTED, SMART_SHELF_VIDEOS } from '../data/seedVault';
 import {
-  compressImageDataUrl,
   generateIndependentShelfCoverUri,
   resolveActiveCover,
 } from '../lib/coverGenerator';
+import { ShelfCoverModal } from './ShelfCoverModal';
 
 interface ShelvesScreenProps {
   folders: FolderMeta[];
@@ -19,8 +19,8 @@ interface ShelvesScreenProps {
   onCreateShelf: (name: string) => void;
   onRenameShelf: (oldName: string, newName: string) => void;
   onDeleteShelf: (name: string) => void;
-  onGenerateShelfCover: (shelfName: string) => void;
-  onUploadShelfCover: (shelfName: string, dataUrl: string) => void;
+  onSetShelfEmblem: (shelfName: string, emblemId: string) => void;
+  onUploadShelfCover: (shelfName: string, dataUrl: string, source?: 'photo-search' | 'upload') => void;
   onResetShelfCover: (shelfName: string) => void;
   onOpenShelf: (shelfKey: string) => void;
   onOpenItem: (itemId: string) => void;
@@ -45,6 +45,7 @@ interface ShelfCardModel {
   pinned: boolean;
   usageCount: number;
   lastActiveAt: string;
+  emblemId?: string;
   customCoverDataUrl?: string;
   items: SanchayaItem[];
 }
@@ -61,7 +62,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onCreateShelf,
   onRenameShelf,
   onDeleteShelf,
-  onGenerateShelfCover,
+  onSetShelfEmblem,
   onUploadShelfCover,
   onResetShelfCover,
   onOpenShelf,
@@ -82,10 +83,22 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   const [libraryTab, setLibraryTab] = useState<'shelves' | 'all'>('shelves');
   const [shelfMenuKey, setShelfMenuKey] = useState<string | null>(null);
   const [itemMenuId, setItemMenuId] = useState<string | null>(null);
+  const [coverStudioShelf, setCoverStudioShelf] = useState<ShelfCardModel | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SanchayaItem | null>(null);
   const [mergeSource, setMergeSource] = useState('');
   const [mergeTarget, setMergeTarget] = useState('');
-  const uploadTargetShelfRef = useRef<string>('');
-  const shelfImgInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShelfMenuKey(null);
+        setItemMenuId(null);
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const videoItems = useMemo(() => items.filter((it) => it.kind === 'video'), [items]);
   const unsortedItems = useMemo(() => items.filter((it) => it.tags.length === 0 && it.kind !== 'video'), [items]);
@@ -136,6 +149,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           pinned: f.pinned,
           usageCount: f.usageCount,
           lastActiveAt: tagged[0]?.lastOpenedAt || f.lastActiveAt,
+          emblemId: f.emblemId,
           customCoverDataUrl: f.customCoverDataUrl,
           items: tagged,
         };
@@ -173,6 +187,16 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
     return [...list].sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
   }, [items, searchQuery]);
 
+  const activeMenuShelf = useMemo(
+    () => (shelfMenuKey ? visibleShelves.find((s) => s.key === shelfMenuKey && s.kind === 'custom') || null : null),
+    [shelfMenuKey, visibleShelves]
+  );
+
+  const activeMenuItem = useMemo(
+    () => (itemMenuId ? items.find((i) => i.id === itemMenuId) || null : null),
+    [itemMenuId, items]
+  );
+
   const promptCreateShelf = () => {
     const name = window.prompt('Create new Shelf (e.g., AI Strategy, Yantra OS, Weekend Books):');
     if (name && name.trim()) onCreateShelf(name.trim());
@@ -180,25 +204,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
   return (
     <main className="screen-content">
-      <input
-        ref={shelfImgInputRef}
-        type="file"
-        accept="image/*"
-        style={{ display: 'none' }}
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          const targetShelf = uploadTargetShelfRef.current;
-          e.target.value = '';
-          if (!f || !targetShelf) return;
-          const reader = new FileReader();
-          reader.onload = async () => {
-            const compressed = await compressImageDataUrl(String(reader.result || ''), 520);
-            onUploadShelfCover(targetShelf, compressed);
-          };
-          reader.readAsDataURL(f);
-        }}
-      />
-
       <div className="shelf-pills library-nav-pills">
         <button className={`pill ${libraryTab === 'shelves' ? 'active' : ''}`} onClick={() => setLibraryTab('shelves')}>
           Shelves ({visibleShelves.length})
@@ -234,7 +239,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           <div className="section-kicker">YOUR SANCHAYA LIBRARY IS CLEAN</div>
           <h2 className="empty-vault-title">Add your first Material — PDF, EPUB, X Post, Web Article, or Video</h2>
           <p className="modal-desc" style={{ maxWidth: 500, margin: '8px auto 18px' }}>
-            Organize Materials across topic Shelves (one Material can live on multiple Shelves with zero duplicate storage). Keep tentative links in 🔖 Bookmarks until you are ready to download them.
+            Organize Materials across unlimited topic Shelves (one Material can live on multiple Shelves with zero duplicate storage). Keep tentative links in 🔖 Bookmarks until you are ready to download them.
           </p>
           <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
             <button className="primary-btn" onClick={onOpenImport}>+ Add Material</button>
@@ -253,7 +258,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
               {visibleShelves.map((shelf) => {
                 const latest = shelf.items[0];
                 const shelfCoverSrc =
-                  shelf.customCoverDataUrl || generateIndependentShelfCoverUri(shelf.name, shelf.kind);
+                  shelf.customCoverDataUrl ||
+                  generateIndependentShelfCoverUri(shelf.name, shelf.kind, shelf.emblemId);
                 const isBusyShelf = busyShelfName === shelf.name;
                 const kickerLabel =
                   shelf.kind === 'smart-videos'
@@ -271,7 +277,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
                     <div className="shelf-preview-stage">
                       <img src={shelfCoverSrc} alt={shelf.name} className="folder-cover-img" />
-                      {isBusyShelf && <div className="busy-overlay">Designing…</div>}
+                      {isBusyShelf && <div className="busy-overlay">Updating…</div>}
                       {shelf.kind === 'custom' && (
                         <button
                           className={`pin-badge ${shelf.pinned ? 'pinned' : ''}`}
@@ -292,7 +298,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                             title="Shelf options"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setShelfMenuKey(shelfMenuKey === shelf.key ? null : shelf.key);
+                              setShelfMenuKey(shelf.key);
                             }}
                           >
                             ⋯
@@ -311,60 +317,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                         )}
                       </div>
                     </div>
-
-                    {shelfMenuKey === shelf.key && shelf.kind === 'custom' && (
-                      <div className="context-menu" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          onClick={() => {
-                            const renamed = window.prompt(`Rename Shelf "${shelf.name}" to:`, shelf.name);
-                            if (renamed && renamed.trim() && renamed.trim() !== shelf.name) {
-                              onRenameShelf(shelf.name, renamed.trim());
-                            }
-                            setShelfMenuKey(null);
-                          }}
-                        >
-                          ✎ Rename Shelf
-                        </button>
-                        <button
-                          onClick={() => {
-                            onGenerateShelfCover(shelf.name);
-                            setShelfMenuKey(null);
-                          }}
-                        >
-                          {koshUnlocked ? '✦ AI Shelf Cover ($0 SVG)' : '🔑 Unlock Kosh for AI Shelf Cover'}
-                        </button>
-                        <button
-                          onClick={() => {
-                            uploadTargetShelfRef.current = shelf.name;
-                            shelfImgInputRef.current?.click();
-                            setShelfMenuKey(null);
-                          }}
-                        >
-                          🖼 Upload Shelf Image
-                        </button>
-                        {shelf.customCoverDataUrl && (
-                          <button
-                            onClick={() => {
-                              onResetShelfCover(shelf.name);
-                              setShelfMenuKey(null);
-                            }}
-                          >
-                            ↺ Reset Shelf Banner
-                          </button>
-                        )}
-                        <button
-                          className="danger"
-                          onClick={() => {
-                            if (window.confirm(`Remove Shelf "${shelf.name}"? (Materials inside will NOT be deleted.)`)) {
-                              onDeleteShelf(shelf.name);
-                            }
-                            setShelfMenuKey(null);
-                          }}
-                        >
-                          ✕ Delete Shelf
-                        </button>
-                      </div>
-                    )}
                   </article>
                 );
               })}
@@ -423,6 +375,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                       {it.tags.length > 0 && (
                         <div className="card-tag-strip">
                           {it.tags.slice(0, 2).map((t) => <span key={t} className="card-mini-tag">{t}</span>)}
+                          {it.tags.length > 2 && <span className="card-mini-tag">+{it.tags.length - 2}</span>}
                         </div>
                       )}
                       <div className="item-card-meta">
@@ -439,31 +392,17 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                           )}
                           <button
                             className="dots-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setItemMenuId(itemMenuId === it.id ? null : it.id);
-                          }}
+                            title="Material options"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setItemMenuId(it.id);
+                            }}
                           >
                             ⋯
                           </button>
                         </div>
                       </div>
                     </div>
-
-                    {itemMenuId === it.id && (
-                      <div className="context-menu" onClick={(e) => e.stopPropagation()}>
-                        <button onClick={() => { onOpenSummary(it.id); setItemMenuId(null); }}>📋 Summary &amp; Brief</button>
-                        <button onClick={() => { onEditItem(it.id); setItemMenuId(null); }}>✎ Edit Material, Tags &amp; Cover</button>
-                        <button onClick={() => { onGenerateSvgCover(it.id); setItemMenuId(null); }}>
-                          {koshUnlocked ? '✦ Free AI SVG Cover' : '🔑 Unlock Kosh for AI SVG Cover'}
-                        </button>
-                        {(it.nativeCoverDataUrl || it.materialType === 'PDF' || it.materialType === 'YT') && (
-                          <button onClick={() => { onRestoreOriginalCover(it.id); setItemMenuId(null); }}>↺ Restore Original Cover</button>
-                        )}
-                        <button onClick={() => { onExportItem(it.id); setItemMenuId(null); }}>↗ Export / Mandala</button>
-                        <button className="danger" onClick={() => { onDeleteItem(it.id); setItemMenuId(null); }}>✕ Delete Material</button>
-                      </div>
-                    )}
                   </article>
                 );
               })}
@@ -479,13 +418,167 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                   </div>
                   <div className="row-right" style={{ display: 'flex', gap: 8 }}>
                     <button className="text-btn" onClick={(e) => { e.stopPropagation(); onEditItem(it.id); }}>Edit</button>
-                    <button className="text-btn" onClick={(e) => { e.stopPropagation(); onDeleteItem(it.id); }}>Delete</button>
+                    <button className="text-btn" onClick={(e) => { e.stopPropagation(); setDeleteTarget(it); }}>Delete</button>
                   </div>
                 </div>
               ))}
             </div>
           )}
         </>
+      )}
+
+      {activeMenuShelf && (
+        <div className="action-sheet-backdrop" onClick={() => setShelfMenuKey(null)}>
+          <div className="action-sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="action-sheet-head">
+              <div style={{ minWidth: 0 }}>
+                <div className="action-sheet-title">{activeMenuShelf.name}</div>
+                <div className="row-meta">
+                  {activeMenuShelf.items.length} {activeMenuShelf.items.length === 1 ? 'material' : 'materials'}
+                </div>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setShelfMenuKey(null)} aria-label="Close shelf menu">✕</button>
+            </div>
+            <div className="action-sheet-list">
+              <button
+                type="button"
+                onClick={() => {
+                  setCoverStudioShelf(activeMenuShelf);
+                  setShelfMenuKey(null);
+                }}
+              >
+                🎨 Shelf Cover · Photo Search &amp; Emblems
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const renamed = window.prompt(`Rename Shelf "${activeMenuShelf.name}" to:`, activeMenuShelf.name);
+                  if (renamed && renamed.trim() && renamed.trim() !== activeMenuShelf.name) {
+                    onRenameShelf(activeMenuShelf.name, renamed.trim());
+                  }
+                  setShelfMenuKey(null);
+                }}
+              >
+                ✎ Rename Shelf
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onTogglePinShelf(activeMenuShelf.key);
+                  setShelfMenuKey(null);
+                }}
+              >
+                {activeMenuShelf.pinned ? '☆ Unpin Shelf' : '★ Pin Shelf to Top'}
+              </button>
+              {(activeMenuShelf.customCoverDataUrl || activeMenuShelf.emblemId) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetShelfCover(activeMenuShelf.name);
+                    setShelfMenuKey(null);
+                  }}
+                >
+                  ↺ Reset to Auto Subject Emblem
+                </button>
+              )}
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  if (window.confirm(`Remove Shelf "${activeMenuShelf.name}"? (Materials inside will NOT be deleted.)`)) {
+                    onDeleteShelf(activeMenuShelf.name);
+                  }
+                  setShelfMenuKey(null);
+                }}
+              >
+                ✕ Delete Shelf
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeMenuItem && (
+        <div className="action-sheet-backdrop" onClick={() => setItemMenuId(null)}>
+          <div className="action-sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="action-sheet-head">
+              <div style={{ minWidth: 0 }}>
+                <div className="action-sheet-title">{activeMenuItem.title}</div>
+                <div className="row-meta">
+                  {activeMenuItem.materialType} · {activeMenuItem.tags.length > 0 ? activeMenuItem.tags.join(' · ') : 'Unsorted'}
+                </div>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setItemMenuId(null)} aria-label="Close material menu">✕</button>
+            </div>
+            <div className="action-sheet-list">
+              <button type="button" onClick={() => { onOpenSummary(activeMenuItem.id); setItemMenuId(null); }}>📋 Summary &amp; Brief</button>
+              <button type="button" onClick={() => { onEditItem(activeMenuItem.id); setItemMenuId(null); }}>✎ Edit Material, Tags &amp; Cover</button>
+              <button type="button" onClick={() => { onGenerateSvgCover(activeMenuItem.id); setItemMenuId(null); }}>
+                {koshUnlocked ? '✦ Free AI SVG Cover' : '🔑 Unlock Kosh for AI SVG Cover'}
+              </button>
+              {(activeMenuItem.nativeCoverDataUrl || activeMenuItem.materialType === 'PDF' || activeMenuItem.materialType === 'YT') && (
+                <button type="button" onClick={() => { onRestoreOriginalCover(activeMenuItem.id); setItemMenuId(null); }}>↺ Restore Original Cover</button>
+              )}
+              <button type="button" onClick={() => { onExportItem(activeMenuItem.id); setItemMenuId(null); }}>↗ Export / Mandala</button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  setDeleteTarget(activeMenuItem);
+                  setItemMenuId(null);
+                }}
+              >
+                ✕ Delete Material…
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="action-sheet-backdrop" onClick={() => setDeleteTarget(null)}>
+          <div className="action-sheet-card delete-choice-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="action-sheet-head">
+              <div style={{ minWidth: 0 }}>
+                <div className="action-sheet-title">Delete Material Permanently?</div>
+                <div className="row-meta">{deleteTarget.title}</div>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setDeleteTarget(null)}>✕</button>
+            </div>
+            <div className="form-stack" style={{ padding: '12px 14px 14px' }}>
+              <p className="modal-desc" style={{ margin: 0 }}>
+                {deleteTarget.tags.length > 0
+                  ? `This material is filed under: ${deleteTarget.tags.join(', ')}. Deleting here removes it permanently from ALL shelves and Google Drive.`
+                  : 'This permanently deletes the material from Sanchaya and Google Drive.'}
+              </p>
+              <div className="inline-wrap" style={{ justifyContent: 'flex-end' }}>
+                <button type="button" className="pill" onClick={() => setDeleteTarget(null)}>Cancel</button>
+                <button
+                  type="button"
+                  className="danger-outline-btn"
+                  onClick={() => {
+                    onDeleteItem(deleteTarget.id);
+                    setDeleteTarget(null);
+                  }}
+                >
+                  ✕ Delete Permanently
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {coverStudioShelf && (
+        <ShelfCoverModal
+          shelfName={coverStudioShelf.name}
+          currentEmblemId={coverStudioShelf.emblemId}
+          hasCustomPhoto={Boolean(coverStudioShelf.customCoverDataUrl)}
+          onClose={() => setCoverStudioShelf(null)}
+          onSelectEmblem={(emblemId) => onSetShelfEmblem(coverStudioShelf.name, emblemId)}
+          onSelectPhotoDataUrl={(dataUrl, source) => onUploadShelfCover(coverStudioShelf.name, dataUrl, source)}
+          onResetToAutoEmblem={() => onResetShelfCover(coverStudioShelf.name)}
+        />
       )}
 
       {tagDrawerOpen && (

@@ -38,6 +38,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     prefillShare?.url ? 'url' : prefillShare?.text ? 'manual' : defaultMode || 'file'
   );
   const [tagInput, setTagInput] = useState(defaultTag || '');
+  const [tagFilter, setTagFilter] = useState('');
   const [useAiTags, setUseAiTags] = useState(koshAccessMode !== 'locked' && koshPrefs.autoTagOnImport);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -208,6 +209,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       lastPage: 1,
       bookmarked: false,
       lastOpenedAt: new Date().toISOString(),
+      contentUpdatedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       language: 'en',
       coverSeed: Math.floor(Math.random() * 900) + 100,
       activeCoverMode: 'procedural',
@@ -249,21 +252,41 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             />
           </label>
           {existingShelves.length > 0 && (
-            <div className="tag-cloud">
-              {existingShelves.slice(0, 10).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  className="pill"
-                  style={{ fontSize: 11, padding: '3px 9px' }}
-                  onClick={() => {
-                    const list = parseTagList();
-                    if (!list.includes(t)) setTagInput([...list, t].join(', '));
-                  }}
-                >
-                  + {t}
-                </button>
-              ))}
+            <div className="import-tags-panel">
+              {existingShelves.length > 12 && (
+                <input
+                  value={tagFilter}
+                  onChange={(e) => setTagFilter(e.target.value)}
+                  placeholder={`Filter all ${existingShelves.length} saved tags/shelves…`}
+                  className="tag-filter-input"
+                  disabled={busy}
+                />
+              )}
+              <div className="tag-cloud import-tag-cloud">
+                {existingShelves
+                  .filter((t) => !tagFilter.trim() || t.toLowerCase().includes(tagFilter.trim().toLowerCase()))
+                  .map((t) => {
+                    const selectedList = parseTagList();
+                    const isPicked = selectedList.some((x) => x.toLowerCase() === t.toLowerCase());
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        className={`pill ${isPicked ? 'active' : ''}`}
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => {
+                          if (isPicked) {
+                            setTagInput(selectedList.filter((x) => x.toLowerCase() !== t.toLowerCase()).join(', '));
+                          } else {
+                            setTagInput([...selectedList, t].join(', '));
+                          }
+                        }}
+                      >
+                        {isPicked ? '✓ ' : '+ '}{t}
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
           )}
 

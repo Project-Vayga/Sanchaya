@@ -209,69 +209,325 @@ export async function compressImageDataUrl(srcUrl: string, maxWidth = 420): Prom
 }
 
 
-const SHELF_PALETTES = [
-  { bg: '#2B2420', band: '#3A302A', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
-  { bg: '#1F2C2A', band: '#2A3C39', accent: '#D89B32', gold: '#88A47C', ink: '#FAF8F3' },
-  { bg: '#262835', band: '#333648', accent: '#E07A5F', gold: '#D89B32', ink: '#FAF8F3' },
-  { bg: '#352624', band: '#46322F', accent: '#D89B32', gold: '#E8A87C', ink: '#FAF8F3' },
-  { bg: '#242F28', band: '#304036', accent: '#D8522B', gold: '#C5B06B', ink: '#FAF8F3' },
-  { bg: '#2E2A25', band: '#3E3831', accent: '#C46838', gold: '#D89B32', ink: '#FAF8F3' },
+export interface ShelfEmblemSpec {
+  id: string;
+  label: string;
+  keywords: string[];
+  palette: { bg: string; band: string; accent: string; gold: string; ink: string };
+  draw: (accent: string, gold: string, ink: string) => string;
+}
+
+export const SHELF_EMBLEMS: ShelfEmblemSpec[] = [
+  {
+    id: 'cybersecurity',
+    label: 'Cybersecurity',
+    keywords: ['cyber', 'security', 'infosec', 'privacy', 'defense', 'defence', 'hack', 'crypto', 'zero trust', 'firewall'],
+    palette: { bg: '#222831', band: '#2D3542', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 160 34 L 204 50 V 92 C 204 124 185 144 160 154 C 135 144 116 124 116 92 V 50 Z" fill="${a}" fill-opacity="0.16" stroke="${g}" stroke-width="2.4" stroke-linejoin="round"/>
+      <rect x="147" y="84" width="26" height="24" rx="4" fill="none" stroke="${i}" stroke-width="2.2"/>
+      <path d="M 152 84 V 75 A 8 8 0 0 1 168 75 V 84" fill="none" stroke="${i}" stroke-width="2.2"/>
+      <circle cx="160" cy="96" r="2.8" fill="${a}"/>`,
+  },
+  {
+    id: 'intelligence',
+    label: 'Intelligence',
+    keywords: ['intel', 'osint', 'radar', 'surveil', 'threat', 'signal', 'recon', 'espionage', 'analysis', 'forensic'],
+    palette: { bg: '#1F2A2B', band: '#29383A', accent: '#D89B32', gold: '#8AB093', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <circle cx="160" cy="90" r="50" fill="none" stroke="${g}" stroke-opacity="0.45" stroke-width="1.6"/>
+      <circle cx="160" cy="90" r="33" fill="none" stroke="${g}" stroke-opacity="0.65" stroke-width="1.8"/>
+      <circle cx="160" cy="90" r="15" fill="${a}" fill-opacity="0.22" stroke="${i}" stroke-width="2"/>
+      <line x1="160" y1="34" x2="160" y2="146" stroke="${i}" stroke-opacity="0.28" stroke-width="1.2"/>
+      <line x1="104" y1="90" x2="216" y2="90" stroke="${i}" stroke-opacity="0.28" stroke-width="1.2"/>
+      <line x1="160" y1="90" x2="196" y2="56" stroke="${a}" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="184" cy="68" r="4" fill="${a}"/>`,
+  },
+  {
+    id: 'geopolitics',
+    label: 'Geopolitics',
+    keywords: ['geopolit', 'world', 'global', 'foreign', 'diplomac', 'policy', 'sovereign', 'nation', 'india', 'china', 'macro'],
+    palette: { bg: '#2B2421', band: '#3A302B', accent: '#D8522B', gold: '#E2AC4C', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <circle cx="160" cy="90" r="48" fill="${a}" fill-opacity="0.13" stroke="${g}" stroke-width="2.2"/>
+      <ellipse cx="160" cy="90" rx="22" ry="48" fill="none" stroke="${i}" stroke-opacity="0.72" stroke-width="1.7"/>
+      <line x1="112" y1="90" x2="208" y2="90" stroke="${i}" stroke-opacity="0.72" stroke-width="1.7"/>
+      <path d="M 122 65 Q 160 76 198 65" fill="none" stroke="${i}" stroke-opacity="0.55" stroke-width="1.5"/>
+      <path d="M 122 115 Q 160 104 198 115" fill="none" stroke="${i}" stroke-opacity="0.55" stroke-width="1.5"/>
+      <circle cx="182" cy="70" r="4.5" fill="${a}"/>`,
+  },
+  {
+    id: 'hardware',
+    label: 'Hardware & Chips',
+    keywords: ['hardware', 'esp32', 'esp', 'arduino', 'silicon', 'semiconductor', 'chip', 'gpu', 'hpc', 'cpu', 'circuit', 'iot', 'sensor', 'robot', 'embed'],
+    palette: { bg: '#1E2A26', band: '#283832', accent: '#D89B32', gold: '#7DA070', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <rect x="128" y="58" width="64" height="64" rx="8" fill="${a}" fill-opacity="0.16" stroke="${g}" stroke-width="2.4"/>
+      <rect x="142" y="72" width="36" height="36" rx="4" fill="none" stroke="${i}" stroke-width="2"/>
+      <circle cx="160" cy="90" r="5" fill="${a}"/>
+      <path d="M 142 58 V 44 M 160 58 V 44 M 178 58 V 44 M 142 122 V 136 M 160 122 V 136 M 178 122 V 136 M 128 72 H 114 M 128 90 H 114 M 128 108 H 114 M 192 72 H 206 M 192 90 H 206 M 192 108 H 206" stroke="${i}" stroke-opacity="0.82" stroke-width="2.2" stroke-linecap="round"/>`,
+  },
+  {
+    id: 'diy',
+    label: 'DIY & Maker',
+    keywords: ['diy', 'maker', 'build', 'craft', 'solder', 'tool', 'workshop', 'repair', 'home', 'wood', '3d'],
+    palette: { bg: '#322620', band: '#43332B', accent: '#E07A5F', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 126 124 L 172 78 A 18 18 0 1 1 190 96 L 144 142 A 10 10 0 0 1 126 124 Z" fill="${a}" fill-opacity="0.2" stroke="${g}" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M 134 52 L 154 72 M 176 94 L 198 116" stroke="${i}" stroke-width="3" stroke-linecap="round"/>
+      <polygon points="124,48 138,44 142,58 128,62" fill="${a}"/>
+      <circle cx="135" cy="133" r="3" fill="${i}"/>`,
+  },
+  {
+    id: 'ai',
+    label: 'AI & Agents',
+    keywords: ['ai', 'llm', 'ml', 'agent', 'model', 'neural', 'machine', 'gpt', 'claude', 'gemini', 'sutra', 'yantra', 'kosh', 'prompt'],
+    palette: { bg: '#252334', band: '#322F47', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <line x1="122" y1="64" x2="160" y2="90" stroke="${g}" stroke-width="1.8"/>
+      <line x1="122" y1="116" x2="160" y2="90" stroke="${g}" stroke-width="1.8"/>
+      <line x1="198" y1="64" x2="160" y2="90" stroke="${g}" stroke-width="1.8"/>
+      <line x1="198" y1="116" x2="160" y2="90" stroke="${g}" stroke-width="1.8"/>
+      <line x1="160" y1="44" x2="160" y2="136" stroke="${i}" stroke-opacity="0.45" stroke-width="1.6"/>
+      <circle cx="160" cy="90" r="14" fill="${a}" stroke="${i}" stroke-width="2"/>
+      <circle cx="122" cy="64" r="7" fill="${i}"/>
+      <circle cx="122" cy="116" r="7" fill="${g}"/>
+      <circle cx="198" cy="64" r="7" fill="${g}"/>
+      <circle cx="198" cy="116" r="7" fill="${i}"/>
+      <circle cx="160" cy="44" r="6" fill="${i}"/>
+      <circle cx="160" cy="136" r="6" fill="${g}"/>`,
+  },
+  {
+    id: 'code',
+    label: 'Software & Code',
+    keywords: ['code', 'dev', 'software', 'program', 'python', 'rust', 'linux', 'cloud', 'web', 'api', 'system', 'tech', 'architect'],
+    palette: { bg: '#1F242D', band: '#2B3240', accent: '#E8B84B', gold: '#7EA8BE', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <rect x="106" y="48" width="108" height="84" rx="10" fill="${g}" fill-opacity="0.12" stroke="${g}" stroke-width="2.2"/>
+      <line x1="106" y1="68" x2="214" y2="68" stroke="${g}" stroke-opacity="0.55" stroke-width="1.6"/>
+      <polyline points="140,86 126,98 140,110" fill="none" stroke="${i}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <polyline points="180,86 194,98 180,110" fill="none" stroke="${i}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="166" y1="82" x2="154" y2="114" stroke="${a}" stroke-width="2.6" stroke-linecap="round"/>`,
+  },
+  {
+    id: 'finance',
+    label: 'Finance & Markets',
+    keywords: ['finance', 'market', 'stock', 'invest', 'econ', 'trade', 'money', 'wealth', 'bfsi', 'bank', 'capital', 'portfolio'],
+    palette: { bg: '#1E2C27', band: '#293D36', accent: '#D89B32', gold: '#8AB093', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <rect x="116" y="104" width="18" height="32" rx="3" fill="${g}" fill-opacity="0.45" stroke="${g}" stroke-width="1.6"/>
+      <rect x="148" y="84" width="18" height="52" rx="3" fill="${g}" fill-opacity="0.65" stroke="${g}" stroke-width="1.6"/>
+      <rect x="180" y="60" width="18" height="76" rx="3" fill="${a}" fill-opacity="0.8" stroke="${i}" stroke-width="1.6"/>
+      <polyline points="116,90 150,70 172,76 202,46" fill="none" stroke="${i}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <polyline points="190,46 202,46 202,58" fill="none" stroke="${i}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+  {
+    id: 'science',
+    label: 'Science & Research',
+    keywords: ['science', 'physics', 'quantum', 'bio', 'chem', 'research', 'lab', 'math', 'space', 'astro', 'paper'],
+    palette: { bg: '#212734', band: '#2C3445', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <ellipse cx="160" cy="90" rx="52" ry="20" fill="none" stroke="${g}" stroke-width="2" transform="rotate(30 160 90)"/>
+      <ellipse cx="160" cy="90" rx="52" ry="20" fill="none" stroke="${i}" stroke-opacity="0.8" stroke-width="2" transform="rotate(-30 160 90)"/>
+      <ellipse cx="160" cy="90" rx="52" ry="20" fill="none" stroke="${g}" stroke-opacity="0.55" stroke-width="1.6" transform="rotate(90 160 90)"/>
+      <circle cx="160" cy="90" r="8" fill="${a}"/>`,
+  },
+  {
+    id: 'health',
+    label: 'Health & Wellness',
+    keywords: ['health', 'med', 'fitness', 'wellness', 'mind', 'nutrition', 'sleep', 'yoga', 'saamya', 'shvaas', 'longevity', 'mental'],
+    palette: { bg: '#253129', band: '#314237', accent: '#E07A5F', gold: '#A4C3A2', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <circle cx="160" cy="90" r="46" fill="${g}" fill-opacity="0.14" stroke="${g}" stroke-width="2"/>
+      <polyline points="116,92 138,92 148,66 162,116 174,80 182,92 204,92" fill="none" stroke="${i}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="174" cy="80" r="4" fill="${a}"/>`,
+  },
+  {
+    id: 'energy',
+    label: 'Energy & Infra',
+    keywords: ['energy', 'power', 'solar', 'nuclear', 'datacenter', 'data center', 'cooling', 'grid', 'climate', 'battery', 'infra', 'mdc'],
+    palette: { bg: '#2E261E', band: '#3D3228', accent: '#E8B84B', gold: '#D8522B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <circle cx="160" cy="90" r="46" fill="none" stroke="${g}" stroke-opacity="0.45" stroke-width="1.8" stroke-dasharray="6 5"/>
+      <polygon points="166,42 132,96 158,96 150,138 190,82 162,82" fill="${a}" fill-opacity="0.88" stroke="${i}" stroke-width="1.8" stroke-linejoin="round"/>`,
+  },
+  {
+    id: 'books',
+    label: 'Books & Reading',
+    keywords: ['book', 'read', 'literature', 'essay', 'novel', 'library', 'study', 'note', 'learn', 'weekend'],
+    palette: { bg: '#2F2522', band: '#3E312D', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 110 56 C 134 50 150 56 160 66 C 170 56 186 50 210 56 V 126 C 186 120 170 126 160 136 C 150 126 134 120 110 126 Z" fill="${g}" fill-opacity="0.14" stroke="${i}" stroke-width="2.2" stroke-linejoin="round"/>
+      <line x1="160" y1="66" x2="160" y2="136" stroke="${g}" stroke-width="2"/>
+      <line x1="124" y1="78" x2="148" y2="78" stroke="${a}" stroke-width="2" stroke-linecap="round"/>
+      <line x1="124" y1="94" x2="148" y2="94" stroke="${i}" stroke-opacity="0.6" stroke-width="1.8" stroke-linecap="round"/>
+      <line x1="172" y1="78" x2="196" y2="78" stroke="${i}" stroke-opacity="0.6" stroke-width="1.8" stroke-linecap="round"/>
+      <line x1="172" y1="94" x2="196" y2="94" stroke="${i}" stroke-opacity="0.6" stroke-width="1.8" stroke-linecap="round"/>`,
+  },
+  {
+    id: 'design',
+    label: 'Design & Creative',
+    keywords: ['design', 'art', 'ui', 'ux', 'typo', 'brand', 'creative', 'photo', 'music', 'film', 'aesthetic'],
+    palette: { bg: '#302329', band: '#402F37', accent: '#E07A5F', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 160 40 L 186 94 L 160 138 L 134 94 Z" fill="${a}" fill-opacity="0.2" stroke="${g}" stroke-width="2.2" stroke-linejoin="round"/>
+      <line x1="160" y1="40" x2="160" y2="88" stroke="${i}" stroke-width="2"/>
+      <circle cx="160" cy="94" r="6" fill="${a}" stroke="${i}" stroke-width="1.8"/>`,
+  },
+  {
+    id: 'strategy',
+    label: 'Strategy & Business',
+    keywords: ['strategy', 'business', 'gtm', 'sales', 'product', 'startup', 'enterprise', 'deal', 'growth', 'founder', 'management', 'leadership'],
+    palette: { bg: '#22272F', band: '#2E3540', accent: '#D8522B', gold: '#D89B32', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <circle cx="160" cy="90" r="46" fill="none" stroke="${g}" stroke-width="2"/>
+      <polygon points="160,50 172,90 160,130 148,90" fill="${a}" fill-opacity="0.25" stroke="${i}" stroke-width="2" stroke-linejoin="round"/>
+      <polygon points="160,50 172,90 148,90" fill="${a}"/>
+      <circle cx="160" cy="90" r="4.5" fill="${i}"/>`,
+  },
+  {
+    id: 'data',
+    label: 'Data & Telecom',
+    keywords: ['data', 'telecom', 'network', 'analytics', 'refinery', 'sql', 'graph', 'geoai', 'geospatial', 'satellite', 'eo'],
+    palette: { bg: '#1F2933', band: '#2A3744', accent: '#D89B32', gold: '#7EA8BE', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <ellipse cx="160" cy="58" rx="40" ry="13" fill="${a}" fill-opacity="0.22" stroke="${g}" stroke-width="2.2"/>
+      <path d="M 120 58 V 122 C 120 129 138 135 160 135 C 182 135 200 129 200 122 V 58" fill="none" stroke="${i}" stroke-width="2.2"/>
+      <path d="M 120 80 C 120 87 138 93 160 93 C 182 93 200 87 200 80" fill="none" stroke="${g}" stroke-width="1.8"/>
+      <path d="M 120 102 C 120 109 138 115 160 115 C 182 115 200 109 200 102" fill="none" stroke="${g}" stroke-width="1.8"/>`,
+  },
+  {
+    id: 'law',
+    label: 'Law & Governance',
+    keywords: ['law', 'legal', 'regulat', 'compliance', 'contract', 'rfp', 'tender', 'gov', 'dgca', 'aviation', 'safety'],
+    palette: { bg: '#2A2622', band: '#3A342E', accent: '#D89B32', gold: '#C9B382', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <line x1="160" y1="46" x2="160" y2="132" stroke="${i}" stroke-width="2.4"/>
+      <line x1="120" y1="64" x2="200" y2="64" stroke="${g}" stroke-width="2.4" stroke-linecap="round"/>
+      <line x1="138" y1="132" x2="182" y2="132" stroke="${i}" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M 120 64 L 108 98 H 132 Z" fill="${a}" fill-opacity="0.28" stroke="${g}" stroke-width="1.8"/>
+      <path d="M 200 64 L 188 98 H 212 Z" fill="${a}" fill-opacity="0.28" stroke="${g}" stroke-width="1.8"/>`,
+  },
+  {
+    id: 'history',
+    label: 'History & Philosophy',
+    keywords: ['history', 'philosophy', 'culture', 'myth', 'heritage', 'ancient', 'ved', 'dharma', 'society', 'civiliz'],
+    palette: { bg: '#322821', band: '#44362D', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <polygon points="116,62 160,40 204,62" fill="${a}" fill-opacity="0.22" stroke="${g}" stroke-width="2.2" stroke-linejoin="round"/>
+      <line x1="126" y1="68" x2="126" y2="124" stroke="${i}" stroke-width="2.4"/>
+      <line x1="148" y1="68" x2="148" y2="124" stroke="${i}" stroke-width="2.4"/>
+      <line x1="172" y1="68" x2="172" y2="124" stroke="${i}" stroke-width="2.4"/>
+      <line x1="194" y1="68" x2="194" y2="124" stroke="${i}" stroke-width="2.4"/>
+      <line x1="112" y1="128" x2="208" y2="128" stroke="${g}" stroke-width="3" stroke-linecap="round"/>`,
+  },
+  {
+    id: 'news',
+    label: 'News & Digests',
+    keywords: ['news', 'digest', 'weekly', 'brief', 'press', 'media', 'thread', 'newsletter', 'blog', 'journal'],
+    palette: { bg: '#262523', band: '#353330', accent: '#D8522B', gold: '#D89B32', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <rect x="114" y="46" width="92" height="88" rx="7" fill="${g}" fill-opacity="0.12" stroke="${i}" stroke-width="2.2"/>
+      <rect x="126" y="60" width="32" height="26" rx="3" fill="${a}" fill-opacity="0.75"/>
+      <line x1="166" y1="64" x2="194" y2="64" stroke="${g}" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="166" y1="76" x2="194" y2="76" stroke="${i}" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+      <line x1="126" y1="100" x2="194" y2="100" stroke="${i}" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+      <line x1="126" y1="114" x2="176" y2="114" stroke="${i}" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>`,
+  },
+  {
+    id: 'travel',
+    label: 'Travel & Places',
+    keywords: ['travel', 'trip', 'flight', 'city', 'place', 'map', 'explore', 'hotel', 'rail', 'europe'],
+    palette: { bg: '#1F2C30', band: '#2B3D42', accent: '#E07A5F', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 160 40 C 136 40 120 57 120 80 C 120 110 160 144 160 144 C 160 144 200 110 200 80 C 200 57 184 40 160 40 Z" fill="${a}" fill-opacity="0.2" stroke="${g}" stroke-width="2.4"/>
+      <circle cx="160" cy="79" r="14" fill="none" stroke="${i}" stroke-width="2.2"/>
+      <circle cx="160" cy="79" r="4.5" fill="${a}"/>`,
+  },
+  {
+    id: 'nature',
+    label: 'Nature & Food',
+    keywords: ['nature', 'earth', 'food', 'coffee', 'tea', 'cook', 'agri', 'mountain', 'forest', 'garden'],
+    palette: { bg: '#213026', band: '#2D4134', accent: '#D89B32', gold: '#8AB093', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 122 128 C 124 72 156 46 202 46 C 200 94 176 128 122 128 Z" fill="${g}" fill-opacity="0.24" stroke="${g}" stroke-width="2.4" stroke-linejoin="round"/>
+      <path d="M 118 134 Q 154 94 190 58" fill="none" stroke="${i}" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="166" cy="82" r="4" fill="${a}"/>`,
+  },
+  {
+    id: 'people',
+    label: 'People & Ideas',
+    keywords: ['people', 'career', 'team', 'family', 'psych', 'life', 'habit', 'creator', 'personal'],
+    palette: { bg: '#2C242B', band: '#3B303A', accent: '#E07A5F', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <circle cx="146" cy="72" r="15" fill="${a}" fill-opacity="0.24" stroke="${i}" stroke-width="2.2"/>
+      <path d="M 118 124 C 118 104 130 94 146 94 C 162 94 174 104 174 124" fill="none" stroke="${i}" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="182" cy="76" r="11" fill="none" stroke="${g}" stroke-width="2"/>
+      <path d="M 174 96 C 186 96 198 104 200 120" fill="none" stroke="${g}" stroke-width="2" stroke-linecap="round"/>`,
+  },
+  {
+    id: 'video',
+    label: 'Video & Audio',
+    keywords: ['video', 'watch', 'youtube', 'talk', 'podcast', 'audio', 'lecture', 'cinema', 'movie'],
+    palette: { bg: '#232026', band: '#312D36', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <circle cx="160" cy="90" r="44" fill="${a}" fill-opacity="0.16" stroke="${g}" stroke-width="2.2"/>
+      <polygon points="148,70 184,90 148,110" fill="${a}" stroke="${i}" stroke-width="1.6" stroke-linejoin="round"/>`,
+  },
+  {
+    id: 'archive',
+    label: 'Archive & Saved',
+    keywords: ['archive', 'saved', 'unsorted', 'inbox', 'reference', 'misc', 'general', 'bookmark'],
+    palette: { bg: '#322C26', band: '#423A32', accent: '#D89B32', gold: '#E2D0B1', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 130 46 H 190 V 138 L 160 118 L 130 138 Z" fill="${a}" fill-opacity="0.22" stroke="${g}" stroke-width="2.4" stroke-linejoin="round"/>
+      <line x1="144" y1="74" x2="176" y2="74" stroke="${i}" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="144" y1="90" x2="168" y2="90" stroke="${i}" stroke-opacity="0.7" stroke-width="2" stroke-linecap="round"/>`,
+  },
+  {
+    id: 'sparkles',
+    label: 'Creations & Sparks',
+    keywords: ['creation', 'idea', 'spark', 'manthan', 'mandala', 'project', 'future', 'vision'],
+    palette: { bg: '#28232E', band: '#362F3F', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' },
+    draw: (a, g, i) => `
+      <path d="M 160 40 L 172 78 L 210 90 L 172 102 L 160 140 L 148 102 L 110 90 L 148 78 Z" fill="${a}" fill-opacity="0.25" stroke="${g}" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="160" cy="90" r="6" fill="${i}"/>`,
+  },
 ];
+
+export function matchShelfEmblemId(
+  shelfName: string,
+  kind: 'custom' | 'smart-videos' | 'smart-unsorted' = 'custom'
+): string {
+  if (kind === 'smart-videos') return 'video';
+  if (kind === 'smart-unsorted') return 'archive';
+  const low = (shelfName || '').toLowerCase();
+  for (const emb of SHELF_EMBLEMS) {
+    if (emb.keywords.some((kw) => low.includes(kw))) return emb.id;
+  }
+  const hash = low.split('').reduce((acc, ch, i) => acc + ch.charCodeAt(0) * (i + 7), 19);
+  const fallbackPool = ['books', 'sparkles', 'strategy', 'news', 'archive', 'people'];
+  return fallbackPool[Math.abs(hash) % fallbackPool.length];
+}
 
 export function generateIndependentShelfCoverUri(
   shelfName: string,
-  kind: 'custom' | 'smart-videos' | 'smart-unsorted'
+  kind: 'custom' | 'smart-videos' | 'smart-unsorted',
+  emblemId?: string
 ): string {
-  const hash = shelfName.split('').reduce((acc, ch, i) => acc + ch.charCodeAt(0) * (i + 7), 31);
-  const pal =
-    kind === 'smart-videos'
-      ? { bg: '#232026', band: '#312D36', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' }
-      : kind === 'smart-unsorted'
-      ? { bg: '#3B342D', band: '#4B433B', accent: '#D89B32', gold: '#E6D5B8', ink: '#FAF8F3' }
-      : SHELF_PALETTES[Math.abs(hash) % SHELF_PALETTES.length];
-
-  const motifIdx = Math.abs(hash) % 4;
-  let motif = '';
-  if (kind === 'smart-videos') {
-    motif = `<circle cx="246" cy="96" r="38" fill="none" stroke="${pal.gold}" stroke-opacity="0.55" stroke-width="1.5"/>
-      <polygon points="236,78 266,96 236,114" fill="${pal.accent}" fill-opacity="0.9"/>
-      <line x1="26" y1="154" x2="184" y2="154" stroke="${pal.gold}" stroke-opacity="0.45" stroke-width="1.4"/>`;
-  } else if (motifIdx === 0) {
-    motif = `<circle cx="248" cy="96" r="44" fill="none" stroke="${pal.gold}" stroke-opacity="0.45" stroke-width="1.4"/>
-      <circle cx="248" cy="96" r="26" fill="none" stroke="${pal.accent}" stroke-opacity="0.7" stroke-width="1.4"/>
-      <circle cx="248" cy="96" r="7" fill="${pal.accent}"/>`;
-  } else if (motifIdx === 1) {
-    motif = `<rect x="206" y="54" width="76" height="76" rx="8" fill="none" stroke="${pal.gold}" stroke-opacity="0.45" stroke-width="1.4" transform="rotate(12 244 92)"/>
-      <rect x="218" y="66" width="52" height="52" rx="4" fill="${pal.accent}" fill-opacity="0.22" stroke="${pal.accent}" stroke-width="1.3"/>`;
-  } else if (motifIdx === 2) {
-    motif = `<path d="M 192 128 Q 222 52 252 128 T 308 128" fill="none" stroke="${pal.gold}" stroke-opacity="0.65" stroke-width="1.6"/>
-      <path d="M 192 104 Q 222 38 252 104 T 308 104" fill="none" stroke="${pal.accent}" stroke-opacity="0.75" stroke-width="1.4"/>`;
-  } else {
-    motif = `<polygon points="246,48 286,124 206,124" fill="none" stroke="${pal.gold}" stroke-opacity="0.55" stroke-width="1.5"/>
-      <polygon points="246,72 272,118 220,118" fill="${pal.accent}" fill-opacity="0.24" stroke="${pal.accent}" stroke-width="1.2"/>`;
-  }
-
-  const monogram = escapeSvg(
-    shelfName
-      .trim()
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((w) => w[0] || '')
-      .join('')
-      .toUpperCase() || 'SH'
-  );
-  const subtitle = escapeSvg(
-    kind === 'smart-videos' ? 'VIDEO COLLECTION' : kind === 'smart-unsorted' ? 'INBOX QUEUE' : 'CURATED SHELF'
+  const chosenId = emblemId || matchShelfEmblemId(shelfName, kind);
+  const spec = SHELF_EMBLEMS.find((e) => e.id === chosenId) || SHELF_EMBLEMS[0];
+  const pal = spec.palette;
+  const labelText = escapeSvg(
+    (kind === 'smart-videos' ? 'VIDEO COLLECTION' : kind === 'smart-unsorted' ? 'INBOX QUEUE' : spec.label.toUpperCase()).slice(0, 22)
   );
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">
     <rect width="320" height="180" fill="${pal.bg}"/>
-    <rect x="0" y="0" width="12" height="180" fill="${pal.accent}"/>
-    <rect x="12" y="0" width="156" height="180" fill="${pal.band}" fill-opacity="0.55"/>
-    <rect x="24" y="20" width="276" height="140" rx="6" fill="none" stroke="${pal.ink}" stroke-opacity="0.12" stroke-width="1"/>
-    ${motif}
-    <text x="36" y="106" font-family="Georgia, serif" font-size="42" font-weight="700" fill="${pal.ink}" fill-opacity="0.92">${monogram}</text>
-    <text x="36" y="136" font-family="monospace" font-size="9" letter-spacing="1.8" fill="${pal.gold}">${subtitle}</text>
+    <rect x="0" y="0" width="10" height="180" fill="${pal.accent}"/>
+    <rect x="18" y="14" width="288" height="152" rx="8" fill="${pal.band}" fill-opacity="0.42" stroke="${pal.ink}" stroke-opacity="0.1" stroke-width="1"/>
+    ${spec.draw(pal.accent, pal.gold, pal.ink)}
+    <text x="160" y="160" text-anchor="middle" font-family="monospace" font-size="9" letter-spacing="1.8" fill="${pal.gold}" fill-opacity="0.82">${labelText}</text>
   </svg>`;
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;

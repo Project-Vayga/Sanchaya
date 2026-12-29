@@ -377,7 +377,9 @@ export const App: React.FC = () => {
   const summaryItem = vault.items.find((i) => i.id === summaryItemId);
   const koshKeyCount = Object.keys(koshSession.keys).filter((k) => Boolean(koshSession.keys[k])).length;
   const koshUnlocked = koshSession.accessMode !== 'locked' && koshKeyCount > 0;
-  const existingShelfNames = vault.folders.map((f) => f.tag);
+  const existingShelfNames = [...vault.folders]
+    .sort((a, b) => (b.lastActiveAt || '').localeCompare(a.lastActiveAt || ''))
+    .map((f) => f.tag);
 
   const shelfDisplayName =
     activeShelfKey === SMART_SHELF_VIDEOS
@@ -771,24 +773,65 @@ export const App: React.FC = () => {
     setBusyShelfName(null);
   };
 
-  const handleUploadShelfCover = (shelfName: string, dataUrl: string) => {
+  const handleSetShelfEmblem = (shelfName: string, emblemId: string) => {
+    const now = new Date().toISOString();
     setVault((prev) => ({
       ...prev,
       folders: prev.folders.map((f) =>
-        f.tag === shelfName ? { ...f, customCoverDataUrl: dataUrl, coverSource: 'upload' } : f
+        f.tag === shelfName
+          ? { ...f, emblemId, customCoverDataUrl: undefined, coverSource: 'emblem', coverUpdatedAt: now }
+          : f
       ),
     }));
-    notify(`Uploaded custom Shelf cover for "${shelfName}"`);
+    notify(`Updated subject emblem for "${shelfName}"`);
+  };
+
+  const handleUploadShelfCover = (
+    shelfName: string,
+    dataUrl: string,
+    source: 'photo-search' | 'upload' = 'upload'
+  ) => {
+    const now = new Date().toISOString();
+    setVault((prev) => ({
+      ...prev,
+      folders: prev.folders.map((f) =>
+        f.tag === shelfName
+          ? { ...f, customCoverDataUrl: dataUrl, coverSource: source, coverUpdatedAt: now }
+          : f
+      ),
+    }));
+    notify(`Saved cover photo for "${shelfName}"`);
   };
 
   const handleResetShelfCover = (shelfName: string) => {
+    const now = new Date().toISOString();
     setVault((prev) => ({
       ...prev,
       folders: prev.folders.map((f) =>
-        f.tag === shelfName ? { ...f, customCoverDataUrl: undefined, coverSource: 'procedural' } : f
+        f.tag === shelfName
+          ? { ...f, emblemId: undefined, customCoverDataUrl: undefined, coverSource: 'emblem', coverUpdatedAt: now }
+          : f
       ),
     }));
-    notify(`Reset Shelf banner for "${shelfName}"`);
+    notify(`Reset "${shelfName}" to auto subject emblem`);
+  };
+
+  const handleRemoveItemFromShelf = (itemId: string, shelfTag: string) => {
+    const now = new Date().toISOString();
+    setVault((prev) => ({
+      ...prev,
+      items: prev.items.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              tags: it.tags.filter((t) => t !== shelfTag),
+              contentUpdatedAt: now,
+              updatedAt: now,
+            }
+          : it
+      ),
+    }));
+    notify(`Removed from "${shelfTag}" (kept intact in other shelves)`);
   };
 
   const handleSendToBuiltInMandala = (selectedItems: SanchayaItem[]) => {
@@ -1049,8 +1092,9 @@ export const App: React.FC = () => {
         koshPrefs,
         koshSession
       );
+      const mergedTags = res.tags.length > 0 ? Array.from(new Set([...item.tags, ...res.tags])) : item.tags;
       applyMaterialPatch(item.id, {
-        tags: res.tags.length > 0 ? res.tags : item.tags,
+        tags: mergedTags,
         description: res.description || item.description,
       });
       notify(res.tags.length > 0 ? `Tagged: ${res.tags.join(', ')}` : 'Updated summary');
@@ -1454,7 +1498,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.14"
+          version="1.0.15"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1900,7 +1944,7 @@ export const App: React.FC = () => {
           onCreateShelf={handleCreateShelf}
           onRenameShelf={handleRenameShelf}
           onDeleteShelf={handleDeleteShelf}
-          onGenerateShelfCover={handleGenerateShelfCover}
+          onSetShelfEmblem={handleSetShelfEmblem}
           onUploadShelfCover={handleUploadShelfCover}
           onResetShelfCover={handleResetShelfCover}
           onOpenShelf={(key) => {
@@ -1986,6 +2030,7 @@ export const App: React.FC = () => {
             }));
             notify('Removed local copy — stays safe in Google Drive (☁ Sync)');
           }}
+          onRemoveFromShelf={handleRemoveItemFromShelf}
           onDeleteItem={(id) => {
             deleteFileBlob(id);
             const now = new Date().toISOString();
