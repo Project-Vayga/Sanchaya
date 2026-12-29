@@ -31,7 +31,56 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<'about' | 'manual' | 'gestures'>('about');
-  const runtimeLabel = isNativeAndroid() ? 'Android Native APK (Capacitor)' : 'Cross-Platform Web PWA';
+  const [refreshingPwa, setRefreshingPwa] = useState(false);
+  const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
+  const isAndroidApk = isNativeAndroid();
+  const runtimeLabel = isAndroidApk ? 'Android Native APK (Capacitor)' : 'Cross-Platform Web PWA';
+
+  const handleForcePwaRefresh = async () => {
+    if (refreshingPwa) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setRefreshMsg('Offline — connect to the internet first so your offline copy stays intact.');
+      return;
+    }
+    setRefreshingPwa(true);
+    setRefreshMsg('Checking server & pulling latest build…');
+    try {
+      // Verify live server reachability BEFORE clearing any cached app shell!
+      const probeUrl = `${window.location.origin}${window.location.pathname}?refresh_probe=${Date.now()}`;
+      const probe = await fetch(probeUrl, { cache: 'no-store' });
+      if (!probe.ok) {
+        throw new Error(`Server returned ${probe.status}`);
+      }
+
+      // Clear app-shell Cache Storage buckets (never touches IndexedDB library or Kosh keys!)
+      if ('caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => k.startsWith('sanchaya-shell'))
+            .map((k) => window.caches.delete(k))
+        );
+      }
+
+      // Unregister active Service Worker so iOS/iPadOS Home Screen PWA drops the stale bundle cleanly
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(
+          regs.map(async (r) => {
+            try { await r.update(); } catch {}
+            try { await r.unregister(); } catch {}
+          })
+        );
+      }
+
+      setRefreshMsg('Reloading latest Sanchaya build…');
+      const freshUrl = `${window.location.origin}${window.location.pathname}?r=${Date.now()}`;
+      window.location.replace(freshUrl);
+    } catch {
+      setRefreshingPwa(false);
+      setRefreshMsg('Could not reach server — offline cache was kept untouched.');
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -78,7 +127,25 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             <div className="about-meta-grid">
               <div className="about-stat">
                 <span className="section-kicker">RUNTIME</span>
-                <strong>{runtimeLabel}</strong>
+                <div className="about-refresh-row">
+                  <strong>{runtimeLabel}</strong>
+                  {!isAndroidApk && (
+                    <button
+                      type="button"
+                      className="about-refresh-btn"
+                      onClick={handleForcePwaRefresh}
+                      disabled={refreshingPwa}
+                      title="Clear cached PWA shell and reload the latest build (keeps your local library & keys safe)"
+                    >
+                      {refreshingPwa ? 'Refreshing…' : '↻ Refresh App'}
+                    </button>
+                  )}
+                </div>
+                {!isAndroidApk && refreshMsg && (
+                  <div className="row-meta" style={{ marginTop: 4, color: 'var(--terracotta)' }}>
+                    {refreshMsg}
+                  </div>
+                )}
               </div>
               <div className="about-stat">
                 <span className="section-kicker">DEVICE POSTURE</span>

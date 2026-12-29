@@ -1575,7 +1575,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.20"
+          version="1.0.21"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}

@@ -642,25 +642,35 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     };
   }, [item.id]);
 
-  // Save checkpoint for Original PDF and Paginated Reflow (only after initial restoration completes!)
+  // Save checkpoint for Original PDF and Paginated Reflow (debounced so landing frame stays 60fps!)
   useEffect(() => {
+    let snapshot: ReadingCheckpoint | null = null;
     if (showOriginalPdf && pdfDoc) {
       const total = pdfDoc.numPages;
-      onUpdateProgress({
+      snapshot = {
         page: pdfPage,
         totalPages: total,
         scrollRatio: total > 1 ? Number(((pdfPage - 1) / (total - 1)).toFixed(4)) : 0,
         progress: total > 0 ? Math.min(100, Math.round((pdfPage / total) * 100)) : item.progress,
-      });
+      };
     } else if (isPaginatedReflow && restoredModeKeyRef.current === `${item.id}:paginated`) {
       const total = Math.max(1, reflowTotalPages);
-      onUpdateProgress({
+      snapshot = {
         page: reflowPage + 1,
         totalPages: total,
         scrollRatio: total > 1 ? Number((reflowPage / (total - 1)).toFixed(4)) : 0,
         progress: Math.min(100, Math.round(((reflowPage + 1) / total) * 100)),
-      });
+      };
     }
+    if (!snapshot) return;
+    lastScrollSnapshotRef.current = snapshot;
+    const tId = window.setTimeout(() => {
+      if (lastScrollSnapshotRef.current === snapshot) {
+        onUpdateProgress(snapshot);
+        lastScrollSnapshotRef.current = null;
+      }
+    }, 300);
+    return () => window.clearTimeout(tId);
   }, [pdfPage, pdfDoc, showOriginalPdf, isPaginatedReflow, reflowPage, reflowTotalPages]);
 
   const handleStageScroll = () => {
@@ -1431,7 +1441,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setSavingVideoIdx(null);
   };
 
-  const renderBlocksMarkup = () => (
+  const blocksMarkup = useMemo(() => (
     <>
       <header className="doc-header">
         <div className="doc-kicker">
@@ -1638,7 +1648,22 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         );
       })}
     </>
-  );
+  ), [
+    item.materialType,
+    item.tags,
+    item.title,
+    item.author,
+    item.summary,
+    item.highlights,
+    inlineSummaryOpen,
+    contentBlocks,
+    playingVideoIdxs,
+    offlineVideoUrls,
+    savingVideoIdx,
+    inDocQuery,
+    speaking,
+    voiceParaIdx,
+  ]);
 
   const jumpToPage = (targetPage?: number) => {
     if (!targetPage) return;
@@ -1820,20 +1845,28 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                       transform: `translate3d(-${(curl.dir === 'next' ? Math.min(reflowTotalPages - 1, reflowPage + 1) : reflowPage) * reflowStride}px, 0, 0)`,
                     }}
                   >
-                    {renderBlocksMarkup()}
+                    {blocksMarkup}
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Turning sheet (stationary text masked cleanly along foldX via GPU counter-shift — zero ghost!) */}
+            {/* Turning sheet (persistent GPU layer — zero teardown flash, zero double refresh!) */}
             <div
-              className={curl.active ? 'curl-mask-box' : 'curl-idle-layer curl-center-flex'}
-              style={curl.active ? { transform: `translate3d(${shiftPct.toFixed(3)}%, 0, 0)` } : undefined}
+              className={`curl-mask-box ${curl.active ? '' : 'is-idle'}`}
+              style={{
+                transform: curl.active
+                  ? `translate3d(${shiftPct.toFixed(3)}%, 0, 0)`
+                  : 'translate3d(0%, 0, 0)',
+              }}
             >
               <div
-                className={curl.active ? 'curl-counter-content curl-center-flex' : 'curl-sheet-fill curl-center-flex'}
-                style={curl.active ? { transform: `translate3d(${(-shiftPct).toFixed(3)}%, 0, 0)` } : undefined}
+                className="curl-counter-content curl-center-flex"
+                style={{
+                  transform: curl.active
+                    ? `translate3d(${(-shiftPct).toFixed(3)}%, 0, 0)`
+                    : 'translate3d(0%, 0, 0)',
+                }}
               >
                 <div
                   className="paginated-clip"
@@ -1862,49 +1895,48 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                       transform: `translate3d(-${(curl.active && curl.dir === 'prev' ? Math.max(0, reflowPage - 1) : reflowPage) * reflowStride}px, 0, 0)`,
                     }}
                   >
-                    {renderBlocksMarkup()}
+                    {blocksMarkup}
                   </div>
 
-                  {/* Page-anchored Ink Overlay for Paginated Reflow */}
-                  {!curl.active && (
-                    <svg
-                      ref={svgRef}
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
-                      onPointerDown={handleReflowPointerDown}
-                      onPointerMove={handleReflowPointerMove}
-                      onPointerUp={handleReflowPointerUp}
-                      onPointerCancel={handleReflowPointerUp}
-                      onTouchStart={(e) => {
-                        if (sketchMode) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                        }
-                      }}
-                    >
-                      {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
-                        const isHl = st.tool === 'highlighter';
-                        const swPx = resolveStrokePixelWidth(st);
-                        const d = buildSmoothSvgPath(st.points);
-                        if (!d) return null;
-                        return (
-                          <path
-                            key={st.id}
-                            d={d}
-                            fill="none"
-                            stroke={st.color}
-                            strokeWidth={swPx}
-                            vectorEffect="non-scaling-stroke"
-                            strokeOpacity={st.opacity ?? (isHl ? (prefs.theme === 'dark' ? 0.38 : 0.34) : 0.96)}
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            style={isHl ? { mixBlendMode: prefs.theme === 'dark' ? 'screen' : 'multiply' } : undefined}
-                          />
-                        );
-                      })}
-                    </svg>
-                  )}
+                  {/* Page-anchored Ink Overlay for Paginated Reflow (stays mounted; hidden during curl) */}
+                  <svg
+                    ref={svgRef}
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    className={`sketch-overlay ${sketchMode && !curl.active ? 'drawing' : ''}`}
+                    style={curl.active ? { visibility: 'hidden' } : undefined}
+                    onPointerDown={handleReflowPointerDown}
+                    onPointerMove={handleReflowPointerMove}
+                    onPointerUp={handleReflowPointerUp}
+                    onPointerCancel={handleReflowPointerUp}
+                    onTouchStart={(e) => {
+                      if (sketchMode) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }
+                    }}
+                  >
+                    {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
+                      const isHl = st.tool === 'highlighter';
+                      const swPx = resolveStrokePixelWidth(st);
+                      const d = buildSmoothSvgPath(st.points);
+                      if (!d) return null;
+                      return (
+                        <path
+                          key={st.id}
+                          d={d}
+                          fill="none"
+                          stroke={st.color}
+                          strokeWidth={swPx}
+                          vectorEffect="non-scaling-stroke"
+                          strokeOpacity={st.opacity ?? (isHl ? (prefs.theme === 'dark' ? 0.38 : 0.34) : 0.96)}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          style={isHl ? { mixBlendMode: prefs.theme === 'dark' ? 'screen' : 'multiply' } : undefined}
+                        />
+                      );
+                    })}
+                  </svg>
                 </div>
               </div>
             </div>
@@ -1991,7 +2023,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 </div>
               )}
 
-              {renderBlocksMarkup()}
+              {blocksMarkup}
             </div>
 
             {/* Document-Anchored Ink Overlay for Scroll Mode (scrolls WITH your paragraphs!) */}
