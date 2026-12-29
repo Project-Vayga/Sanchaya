@@ -779,7 +779,15 @@ export const App: React.FC = () => {
       ...prev,
       folders: prev.folders.map((f) =>
         f.tag === shelfName
-          ? { ...f, emblemId, customCoverDataUrl: undefined, coverSource: 'emblem', coverUpdatedAt: now }
+          ? {
+              ...f,
+              emblemId,
+              customCoverDataUrl: undefined,
+              coverCreditName: undefined,
+              coverCreditUrl: undefined,
+              coverSource: 'emblem',
+              coverUpdatedAt: now,
+            }
           : f
       ),
     }));
@@ -789,14 +797,22 @@ export const App: React.FC = () => {
   const handleUploadShelfCover = (
     shelfName: string,
     dataUrl: string,
-    source: 'photo-search' | 'upload' = 'upload'
+    source: 'photo-search' | 'upload' = 'upload',
+    credit?: { name?: string; url?: string }
   ) => {
     const now = new Date().toISOString();
     setVault((prev) => ({
       ...prev,
       folders: prev.folders.map((f) =>
         f.tag === shelfName
-          ? { ...f, customCoverDataUrl: dataUrl, coverSource: source, coverUpdatedAt: now }
+          ? {
+              ...f,
+              customCoverDataUrl: dataUrl,
+              coverSource: source,
+              coverCreditName: credit?.name,
+              coverCreditUrl: credit?.url,
+              coverUpdatedAt: now,
+            }
           : f
       ),
     }));
@@ -809,11 +825,19 @@ export const App: React.FC = () => {
       ...prev,
       folders: prev.folders.map((f) =>
         f.tag === shelfName
-          ? { ...f, emblemId: undefined, customCoverDataUrl: undefined, coverSource: 'emblem', coverUpdatedAt: now }
+          ? {
+              ...f,
+              emblemId: undefined,
+              customCoverDataUrl: undefined,
+              coverCreditName: undefined,
+              coverCreditUrl: undefined,
+              coverSource: 'emblem',
+              coverUpdatedAt: now,
+            }
           : f
       ),
     }));
-    notify(`Reset "${shelfName}" to auto subject emblem`);
+    notify(`Reset "${shelfName}" to color-coded editorial cover`);
   };
 
   const handleRemoveItemFromShelf = (itemId: string, shelfTag: string) => {
@@ -1498,7 +1522,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.15"
+          version="1.0.16"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1939,6 +1963,7 @@ export const App: React.FC = () => {
           sortMode={sortMode}
           searchQuery={searchQuery}
           koshUnlocked={koshUnlocked}
+          unsplashKey={koshSession.keys.unsplash}
           busyItemId={busyItemId}
           busyShelfName={busyShelfName}
           onCreateShelf={handleCreateShelf}
@@ -1981,6 +2006,7 @@ export const App: React.FC = () => {
             setImportDefaultMode('file');
             pushSnapshot({ modal: 'import' });
           }}
+          onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
           tagDrawerOpen={activeModal === 'tags'}
           onCloseTagDrawer={stepBack}
           onMergeTags={(fromTag, toTag) =>

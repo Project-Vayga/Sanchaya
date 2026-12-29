@@ -469,6 +469,8 @@ export function mergeVaultStates(
         emblemId: useRemoteCover ? rf.emblemId : ex.emblemId,
         customCoverDataUrl: useRemoteCover ? rf.customCoverDataUrl : ex.customCoverDataUrl,
         coverSource: useRemoteCover ? rf.coverSource : ex.coverSource,
+        coverCreditName: useRemoteCover ? rf.coverCreditName : ex.coverCreditName,
+        coverCreditUrl: useRemoteCover ? rf.coverCreditUrl : ex.coverCreditUrl,
         coverUpdatedAt: newestIso(ex.coverUpdatedAt, rf.coverUpdatedAt) || undefined,
       });
     }

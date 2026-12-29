@@ -6,10 +6,88 @@ export interface ShelfPhotoResult {
   thumbUrl: string;
   fullUrl: string;
   credit: string;
-  source: 'Openverse' | 'Wikimedia';
+  creditName?: string;
+  creditUrl?: string;
+  downloadLocation?: string;
+  source: 'Unsplash' | 'Openverse' | 'Wikimedia';
 }
 
-async function searchOpenverse(query: string, limit = 10): Promise<ShelfPhotoResult[]> {
+export interface PhotoSearchResponse {
+  results: ShelfPhotoResult[];
+  engine: 'unsplash' | 'fallback';
+  notice?: string;
+}
+
+const UNSPLASH_UTM = 'utm_source=sanchaya&utm_medium=referral';
+
+function appendUtm(rawUrl: string): string {
+  if (!rawUrl) return `https://unsplash.com/?${UNSPLASH_UTM}`;
+  return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}${UNSPLASH_UTM}`;
+}
+
+export async function trackUnsplashDownload(downloadLocation?: string, accessKey?: string): Promise<void> {
+  if (!downloadLocation || !accessKey?.trim()) return;
+  try {
+    await nativeFetchText(downloadLocation, {
+      Authorization: `Client-ID ${accessKey.trim()}`,
+      'Accept-Version': 'v1',
+    });
+  } catch {
+    // Non-fatal analytics ping per Unsplash API guidelines
+  }
+}
+
+async function searchUnsplash(query: string, accessKey: string, limit = 18): Promise<{ results: ShelfPhotoResult[]; error?: string }> {
+  try {
+    const url =
+      `https://api.unsplash.com/search/photos?query=${encodeURIComponent(query)}` +
+      `&per_page=${limit}&orientation=landscape&content_filter=high`;
+    const res = await nativeFetchText(url, {
+      Authorization: `Client-ID ${accessKey.trim()}`,
+      'Accept-Version': 'v1',
+      Accept: 'application/json',
+    });
+    if (!res.ok) {
+      if (res.status === 401) return { results: [], error: 'Unsplash Access Key rejected (401). Make sure you saved the Access Key (not Secret Key) in 🔑 Yantra Kosh.' };
+      if (res.status === 403) return { results: [], error: 'Unsplash hourly rate limit reached (50 req/hr Demo tier). Showing Openverse/Wikimedia fallback for now.' };
+      return { results: [], error: `Unsplash search returned HTTP ${res.status}.` };
+    }
+    const data = JSON.parse(res.text) as {
+      results?: Array<{
+        id?: string;
+        alt_description?: string;
+        description?: string;
+        urls?: { small?: string; regular?: string; thumb?: string };
+        links?: { download_location?: string; html?: string };
+        user?: { name?: string; links?: { html?: string } };
+      }>;
+    };
+    const out: ShelfPhotoResult[] = [];
+    for (const r of data.results || []) {
+      const thumb = r.urls?.small || r.urls?.thumb;
+      const full = r.urls?.regular || r.urls?.small;
+      if (!thumb || !full) continue;
+      const authorName = (r.user?.name || 'Unsplash Photographer').trim();
+      const authorUrl = appendUtm(r.user?.links?.html || 'https://unsplash.com/');
+      out.push({
+        id: `un-${r.id || Math.random().toString(36).slice(2, 7)}`,
+        title: (r.alt_description || r.description || query).slice(0, 72),
+        thumbUrl: thumb,
+        fullUrl: full,
+        credit: `Photo by ${authorName} on Unsplash`,
+        creditName: authorName,
+        creditUrl: authorUrl,
+        downloadLocation: r.links?.download_location,
+        source: 'Unsplash',
+      });
+    }
+    return { results: out };
+  } catch {
+    return { results: [], error: 'Could not reach Unsplash right now.' };
+  }
+}
+
+async function searchOpenverse(query: string, limit = 8): Promise<ShelfPhotoResult[]> {
   try {
     const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${limit}&mature=false`;
     const res = await nativeFetchText(url, { Accept: 'application/json' });
@@ -21,7 +99,6 @@ async function searchOpenverse(query: string, limit = 10): Promise<ShelfPhotoRes
         thumbnail?: string;
         url?: string;
         creator?: string;
-        source?: string;
       }>;
     };
     const out: ShelfPhotoResult[] = [];
@@ -45,7 +122,7 @@ async function searchOpenverse(query: string, limit = 10): Promise<ShelfPhotoRes
   }
 }
 
-async function searchWikimediaCommons(query: string, limit = 10): Promise<ShelfPhotoResult[]> {
+async function searchWikimediaCommons(query: string, limit = 8): Promise<ShelfPhotoResult[]> {
   try {
     const url =
       `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
@@ -96,14 +173,23 @@ async function searchWikimediaCommons(query: string, limit = 10): Promise<ShelfP
   }
 }
 
-/**
- * Zero-key cover photo search combining Openverse & Wikimedia Commons.
- * Interleaves results so both curated CC photos and niche technical images (e.g., ESP32, hardware) surface cleanly.
- */
-export async function searchShelfCoverPhotos(rawQuery: string): Promise<ShelfPhotoResult[]> {
+export async function searchShelfCoverPhotos(
+  rawQuery: string,
+  unsplashAccessKey?: string
+): Promise<PhotoSearchResponse> {
   const q = rawQuery.trim();
-  if (!q) return [];
-  const [ov, wm] = await Promise.all([searchOpenverse(q, 10), searchWikimediaCommons(q, 10)]);
+  if (!q) return { results: [], engine: 'fallback' };
+
+  let unsplashNotice: string | undefined;
+  if (unsplashAccessKey?.trim()) {
+    const un = await searchUnsplash(q, unsplashAccessKey, 18);
+    if (un.results.length > 0) {
+      return { results: un.results, engine: 'unsplash' };
+    }
+    unsplashNotice = un.error || `No Unsplash photos matched "${q}" — showing Openverse/Wikimedia fallback.`;
+  }
+
+  const [ov, wm] = await Promise.all([searchOpenverse(q, 8), searchWikimediaCommons(q, 8)]);
   const merged: ShelfPhotoResult[] = [];
   const seen = new Set<string>();
   const maxLen = Math.max(ov.length, wm.length);
@@ -114,5 +200,9 @@ export async function searchShelfCoverPhotos(rawQuery: string): Promise<ShelfPho
       merged.push(cand);
     }
   }
-  return merged.slice(0, 18);
+  return {
+    results: merged.slice(0, 16),
+    engine: 'fallback',
+    notice: unsplashNotice,
+  };
 }

@@ -6,15 +6,25 @@ import {
   matchShelfEmblemId,
 } from '../lib/coverGenerator';
 import { fetchImageAsOfflineDataUrl } from '../lib/nativeBridge';
-import { searchShelfCoverPhotos, type ShelfPhotoResult } from '../lib/photoSearch';
+import {
+  searchShelfCoverPhotos,
+  trackUnsplashDownload,
+  type ShelfPhotoResult,
+} from '../lib/photoSearch';
 
 interface ShelfCoverModalProps {
   shelfName: string;
   currentEmblemId?: string;
   hasCustomPhoto: boolean;
+  unsplashKey?: string;
+  onOpenKosh: () => void;
   onClose: () => void;
   onSelectEmblem: (emblemId: string) => void;
-  onSelectPhotoDataUrl: (dataUrl: string, source: 'photo-search' | 'upload') => void;
+  onSelectPhotoDataUrl: (
+    dataUrl: string,
+    source: 'photo-search' | 'upload',
+    credit?: { name?: string; url?: string }
+  ) => void;
   onResetToAutoEmblem: () => void;
 }
 
@@ -22,6 +32,8 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
   shelfName,
   currentEmblemId,
   hasCustomPhoto,
+  unsplashKey,
+  onOpenKosh,
   onClose,
   onSelectEmblem,
   onSelectPhotoDataUrl,
@@ -36,34 +48,58 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const hasUnsplash = Boolean(unsplashKey?.trim());
   const activeEmblemId = currentEmblemId || matchShelfEmblemId(shelfName, 'custom');
 
   const runPhotoSearch = async (q: string) => {
     const clean = q.trim();
     if (!clean) return;
     setSearching(true);
-    setStatusMsg({ kind: 'info', text: `Searching Openverse & Wikimedia Commons for "${clean}"…` });
+    setStatusMsg({
+      kind: 'info',
+      text: hasUnsplash
+        ? `Searching Unsplash for "${clean}"…`
+        : `Searching Openverse & Wikimedia for "${clean}"…`,
+    });
     try {
-      const hits = await searchShelfCoverPhotos(clean);
-      setResults(hits);
-      if (hits.length === 0) {
-        setStatusMsg({ kind: 'info', text: `No photos found for "${clean}". Try a simpler keyword (e.g. "circuit board", "world map", "shield") or pick a Subject Emblem.` });
+      const resp = await searchShelfCoverPhotos(clean, unsplashKey);
+      setResults(resp.results);
+      if (resp.results.length === 0) {
+        setStatusMsg({
+          kind: 'info',
+          text: resp.notice || `No photos found for "${clean}". Try a broader visual keyword (e.g. "circuit", "architecture", "globe").`,
+        });
+      } else if (resp.notice) {
+        setStatusMsg({ kind: 'info', text: resp.notice });
       } else {
         setStatusMsg(null);
       }
     } catch {
-      setStatusMsg({ kind: 'err', text: 'Photo search could not reach Openverse/Wikimedia right now. Pick a Subject Emblem or upload an image.' });
+      setStatusMsg({ kind: 'err', text: 'Photo search could not connect right now. Pick a Subject Emblem or upload an image.' });
     }
     setSearching(false);
   };
 
   useEffect(() => {
     runPhotoSearch(shelfName);
-  }, [shelfName]);
+  }, [shelfName, unsplashKey]);
 
   const handlePickPhoto = async (photo: ShelfPhotoResult) => {
     if (applyingId) return;
     setApplyingId(photo.id);
+    if (photo.source === 'Unsplash') {
+      setStatusMsg({ kind: 'info', text: `Applying Unsplash photo by ${photo.creditName || 'photographer'}…` });
+      // Per Unsplash API guidelines: hotlink photo.urls.regular directly & ping download_location!
+      await trackUnsplashDownload(photo.downloadLocation, unsplashKey);
+      onSelectPhotoDataUrl(photo.fullUrl, 'photo-search', {
+        name: photo.creditName,
+        url: photo.creditUrl,
+      });
+      setApplyingId(null);
+      onClose();
+      return;
+    }
+
     setStatusMsg({ kind: 'info', text: `Caching cover photo from ${photo.source}…` });
     try {
       const cached = await fetchImageAsOfflineDataUrl(photo.thumbUrl, 640);
@@ -123,14 +159,18 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
         <div className="modal-head">
           <div>
             <h2>Shelf Cover · {shelfName}</h2>
-            <div className="row-meta">Search Openverse/Wikimedia photos, pick a subject emblem, or upload an image</div>
+            <div className="row-meta">
+              {hasUnsplash
+                ? '✦ Unsplash Connected · Editorial photography, emblems, or custom upload'
+                : 'Add your Unsplash Access Key in 🔑 Yantra Kosh for studio photography'}
+            </div>
           </div>
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
 
         <div className="shelf-pills" style={{ paddingBottom: 10 }}>
           <button type="button" className={`pill ${tab === 'photo' ? 'active' : ''}`} onClick={() => setTab('photo')}>
-            🔍 Search Photos (Free)
+            🔍 {hasUnsplash ? 'Unsplash Photos' : 'Search Photos'}
           </button>
           <button type="button" className={`pill ${tab === 'emblem' ? 'active' : ''}`} onClick={() => setTab('emblem')}>
             ✦ Subject Emblems
@@ -142,6 +182,23 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
 
         {tab === 'photo' && (
           <div className="form-stack">
+            {!hasUnsplash && (
+              <div className="formatter-status-banner kind-info" style={{ marginTop: 0 }}>
+                <span>Add your Unsplash Access Key in 🔑 Yantra Kosh → Tab 2 (Keys) to unlock studio-grade Unsplash search.</span>
+                <button
+                  type="button"
+                  className="pill active"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenKosh();
+                  }}
+                >
+                  🔑 Open Kosh
+                </button>
+              </div>
+            )}
+
             <form
               className="input-inline"
               onSubmit={(e) => {
@@ -152,7 +209,7 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search keyword (e.g., microcontroller, globe, security)…"
+                placeholder="Search keyword (e.g., microchip, architecture, globe, security)…"
                 disabled={searching || Boolean(applyingId)}
               />
               <button type="submit" className="primary-btn" disabled={searching || !query.trim()}>
@@ -172,7 +229,9 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
                     title={`${ph.title} (${ph.credit})`}
                   >
                     <img src={ph.thumbUrl} alt={ph.title} loading="lazy" />
-                    <span className="photo-source-tag">{ph.source}</span>
+                    <span className="photo-source-tag">
+                      {ph.source === 'Unsplash' && ph.creditName ? ph.creditName : ph.source}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -262,7 +321,7 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
               onClose();
             }}
           >
-            ↺ Reset to Auto Subject Emblem
+            ↺ Reset to Editorial Cover
           </button>
           <button type="button" className="pill" onClick={onClose}>Close</button>
         </div>

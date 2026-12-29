@@ -14,13 +14,14 @@ interface ShelvesScreenProps {
   sortMode: SortMode;
   searchQuery: string;
   koshUnlocked: boolean;
+  unsplashKey?: string;
   busyItemId: string | null;
   busyShelfName: string | null;
   onCreateShelf: (name: string) => void;
   onRenameShelf: (oldName: string, newName: string) => void;
   onDeleteShelf: (name: string) => void;
   onSetShelfEmblem: (shelfName: string, emblemId: string) => void;
-  onUploadShelfCover: (shelfName: string, dataUrl: string, source?: 'photo-search' | 'upload') => void;
+  onUploadShelfCover: (shelfName: string, dataUrl: string, source?: 'photo-search' | 'upload', credit?: { name?: string; url?: string }) => void;
   onResetShelfCover: (shelfName: string) => void;
   onOpenShelf: (shelfKey: string) => void;
   onOpenItem: (itemId: string) => void;
@@ -33,6 +34,7 @@ interface ShelvesScreenProps {
   onRestoreOriginalCover: (itemId: string) => void;
   onTogglePinShelf: (tag: string) => void;
   onOpenImport: () => void;
+  onOpenKosh: () => void;
   tagDrawerOpen: boolean;
   onCloseTagDrawer: () => void;
   onMergeTags: (fromTag: string, toTag: string) => void;
@@ -47,6 +49,8 @@ interface ShelfCardModel {
   lastActiveAt: string;
   emblemId?: string;
   customCoverDataUrl?: string;
+  coverCreditName?: string;
+  coverCreditUrl?: string;
   items: SanchayaItem[];
 }
 
@@ -57,6 +61,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   sortMode,
   searchQuery,
   koshUnlocked,
+  unsplashKey,
   busyItemId,
   busyShelfName,
   onCreateShelf,
@@ -76,6 +81,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onRestoreOriginalCover,
   onTogglePinShelf,
   onOpenImport,
+  onOpenKosh,
   tagDrawerOpen,
   onCloseTagDrawer,
   onMergeTags,
@@ -151,6 +157,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           lastActiveAt: tagged[0]?.lastOpenedAt || f.lastActiveAt,
           emblemId: f.emblemId,
           customCoverDataUrl: f.customCoverDataUrl,
+          coverCreditName: f.coverCreditName,
+          coverCreditUrl: f.coverCreditUrl,
           items: tagged,
         };
       })
@@ -277,6 +285,17 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
                     <div className="shelf-preview-stage">
                       <img src={shelfCoverSrc} alt={shelf.name} className="folder-cover-img" />
+                      {shelf.customCoverDataUrl && shelf.coverCreditName && (
+                        <div className="unsplash-credit-pill" onClick={(e) => e.stopPropagation()}>
+                          <a href={shelf.coverCreditUrl || 'https://unsplash.com/?utm_source=sanchaya&utm_medium=referral'} target="_blank" rel="noreferrer">
+                            {shelf.coverCreditName}
+                          </a>
+                          <span> / </span>
+                          <a href="https://unsplash.com/?utm_source=sanchaya&utm_medium=referral" target="_blank" rel="noreferrer">
+                            Unsplash
+                          </a>
+                        </div>
+                      )}
                       {isBusyShelf && <div className="busy-overlay">Updating…</div>}
                       {shelf.kind === 'custom' && (
                         <button
@@ -574,9 +593,11 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
           shelfName={coverStudioShelf.name}
           currentEmblemId={coverStudioShelf.emblemId}
           hasCustomPhoto={Boolean(coverStudioShelf.customCoverDataUrl)}
+          unsplashKey={unsplashKey}
+          onOpenKosh={onOpenKosh}
           onClose={() => setCoverStudioShelf(null)}
           onSelectEmblem={(emblemId) => onSetShelfEmblem(coverStudioShelf.name, emblemId)}
-          onSelectPhotoDataUrl={(dataUrl, source) => onUploadShelfCover(coverStudioShelf.name, dataUrl, source)}
+          onSelectPhotoDataUrl={(dataUrl, source, credit) => onUploadShelfCover(coverStudioShelf.name, dataUrl, source, credit)}
           onResetToAutoEmblem={() => onResetShelfCover(coverStudioShelf.name)}
         />
       )}

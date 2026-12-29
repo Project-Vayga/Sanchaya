@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sanchaya-shell-v10-15';
+const CACHE_NAME = 'sanchaya-shell-v10-16';
 const SHELL_ASSETS = ['./', './index.html', './manifest.webmanifest', './icons/favicon.svg'];
 
 self.addEventListener('install', (event) => {

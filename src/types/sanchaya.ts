@@ -215,6 +215,8 @@ export interface FolderMeta {
   emblemId?: string;
   customCoverDataUrl?: string;
   coverSource?: 'procedural' | 'emblem' | 'photo-search' | 'ai-svg' | 'upload';
+  coverCreditName?: string;
+  coverCreditUrl?: string;
   coverUpdatedAt?: string;
 }
 

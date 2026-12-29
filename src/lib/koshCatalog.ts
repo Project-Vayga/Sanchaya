@@ -17,11 +17,24 @@ export function canonicalProviderId(id: string): string {
   if (lower === 'z.ai' || lower === 'zhipu') return 'zai';
   if (lower === 'open-router' || lower === 'openrouter-ai') return 'openrouter';
   if (lower === 'x-ai') return 'xai';
+  if (lower === 'unsplash-api' || lower === 'unsplash-photos' || lower === 'unsplash-search') return 'unsplash';
   return lower;
 }
 
 export function getBundledCatalog(): KoshCatalog {
   return fallbackCatalogRaw as unknown as KoshCatalog;
+}
+
+function ensureBuiltInMediaProviders(catalog: KoshCatalog): KoshCatalog {
+  const bundled = getBundledCatalog();
+  const hasUnsplash = (catalog.providers || []).some((p) => canonicalProviderId(p.id) === 'unsplash');
+  if (hasUnsplash) return catalog;
+  const bundledUnsplash = (bundled.providers || []).find((p) => canonicalProviderId(p.id) === 'unsplash');
+  if (!bundledUnsplash) return catalog;
+  return {
+    ...catalog,
+    providers: [...(catalog.providers || []), bundledUnsplash],
+  };
 }
 
 export async function loadKoshCatalog(forceRefresh = false): Promise<{
@@ -34,7 +47,7 @@ export async function loadKoshCatalog(forceRefresh = false): Promise<{
       if (cached) {
         const parsed = JSON.parse(cached) as { fetchedAt: number; catalog: KoshCatalog };
         if (parsed?.catalog?.providers?.length && Date.now() - parsed.fetchedAt < 6 * 3600 * 1000) {
-          return { catalog: parsed.catalog, source: 'cache' };
+          return { catalog: ensureBuiltInMediaProviders(parsed.catalog), source: 'cache' };
         }
       }
     } catch {
@@ -53,7 +66,7 @@ export async function loadKoshCatalog(forceRefresh = false): Promise<{
           } catch {
             // Ignore
           }
-          return { catalog, source: 'live' };
+          return { catalog: ensureBuiltInMediaProviders(catalog), source: 'live' };
         }
       }
     } catch {

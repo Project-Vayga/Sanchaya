@@ -510,6 +510,21 @@ export function matchShelfEmblemId(
   return fallbackPool[Math.abs(hash) % fallbackPool.length];
 }
 
+const DISTINCT_SHELF_THEMES = [
+  { bg: '#213547', band: '#2B445B', accent: '#E07A5F', gold: '#F0C97D', ink: '#FAF8F3' }, // Deep Cobalt
+  { bg: '#263B32', band: '#324D41', accent: '#E2A84B', gold: '#C4DEC9', ink: '#FAF8F3' }, // Forest Sage
+  { bg: '#5C3128', band: '#723D32', accent: '#F0B65E', gold: '#F7DFC4', ink: '#FAF8F3' }, // Terracotta Clay
+  { bg: '#3B2C42', band: '#4D3956', accent: '#E88B68', gold: '#E8C574', ink: '#FAF8F3' }, // Mineral Plum
+  { bg: '#4E3B26', band: '#634C32', accent: '#E69F45', gold: '#F5DFB0', ink: '#FAF8F3' }, // Warm Ochre
+  { bg: '#1F3F46', band: '#29525B', accent: '#E6835A', gold: '#AED9D6', ink: '#FAF8F3' }, // Peacock Teal
+  { bg: '#3E2A33', band: '#513742', accent: '#E8B84B', gold: '#F0C9CE', ink: '#FAF8F3' }, // Burgundy Ink
+  { bg: '#353C2A', band: '#454E37', accent: '#E68A4C', gold: '#D8DFBA', ink: '#FAF8F3' }, // Olive Leaf
+  { bg: '#282F47', band: '#353E5D', accent: '#E67350', gold: '#C4D4F0', ink: '#FAF8F3' }, // Indigo Night
+  { bg: '#4A332A', band: '#5E4237', accent: '#E6A94A', gold: '#EED6C4', ink: '#FAF8F3' }, // Roasted Umber
+  { bg: '#2E3A40', band: '#3C4B52', accent: '#E38654', gold: '#C7DCE3', ink: '#FAF8F3' }, // Slate Mist
+  { bg: '#4A2C2C', band: '#5E3939', accent: '#E8B44C', gold: '#F4CFC5', ink: '#FAF8F3' }, // Crimson Ochre
+];
+
 export function generateIndependentShelfCoverUri(
   shelfName: string,
   kind: 'custom' | 'smart-videos' | 'smart-unsorted',
@@ -517,17 +532,53 @@ export function generateIndependentShelfCoverUri(
 ): string {
   const chosenId = emblemId || matchShelfEmblemId(shelfName, kind);
   const spec = SHELF_EMBLEMS.find((e) => e.id === chosenId) || SHELF_EMBLEMS[0];
-  const pal = spec.palette;
-  const labelText = escapeSvg(
-    (kind === 'smart-videos' ? 'VIDEO COLLECTION' : kind === 'smart-unsorted' ? 'INBOX QUEUE' : spec.label.toUpperCase()).slice(0, 22)
+
+  // If user explicitly picked a Subject Emblem, use its signature palette & centered emblem.
+  if (emblemId) {
+    const pal = spec.palette;
+    const labelText = escapeSvg(spec.label.toUpperCase().slice(0, 22));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">
+      <rect width="320" height="180" fill="${pal.bg}"/>
+      <rect x="0" y="0" width="10" height="180" fill="${pal.accent}"/>
+      <rect x="18" y="14" width="288" height="152" rx="8" fill="${pal.band}" fill-opacity="0.42" stroke="${pal.ink}" stroke-opacity="0.1" stroke-width="1"/>
+      ${spec.draw(pal.accent, pal.gold, pal.ink)}
+      <text x="160" y="160" text-anchor="middle" font-family="monospace" font-size="9" letter-spacing="1.8" fill="${pal.gold}" fill-opacity="0.82">${labelText}</text>
+    </svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+
+  // Distinct per-shelf color-coded editorial typographic banner so adjacent shelves never blend together!
+  const hash = (shelfName || 'Shelf').split('').reduce((acc, ch, idx) => acc * 31 + ch.charCodeAt(0) + idx * 13, 7);
+  const pal =
+    kind === 'smart-videos'
+      ? { bg: '#232026', band: '#312D36', accent: '#D8522B', gold: '#E8B84B', ink: '#FAF8F3' }
+      : kind === 'smart-unsorted'
+      ? { bg: '#3B342D', band: '#4B433B', accent: '#D89B32', gold: '#E6D5B8', ink: '#FAF8F3' }
+      : DISTINCT_SHELF_THEMES[Math.abs(hash) % DISTINCT_SHELF_THEMES.length];
+
+  const cleanName = (shelfName || 'Shelf').trim();
+  const words = cleanName.split(/\s+/).filter(Boolean);
+  const line1 = escapeSvg((words.length > 2 ? words.slice(0, 2).join(' ') : cleanName).slice(0, 18));
+  const line2 = words.length > 2 ? escapeSvg(words.slice(2).join(' ').slice(0, 18)) : '';
+  const monogram = escapeSvg(
+    (words.length >= 2 ? `${words[0][0] || ''}${words[1][0] || ''}` : cleanName.slice(0, 2)).toUpperCase() || 'SH'
+  );
+  const kicker = escapeSvg(
+    kind === 'smart-videos' ? 'VIDEO COLLECTION' : kind === 'smart-unsorted' ? 'INBOX QUEUE' : spec.label.toUpperCase()
   );
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">
     <rect width="320" height="180" fill="${pal.bg}"/>
-    <rect x="0" y="0" width="10" height="180" fill="${pal.accent}"/>
-    <rect x="18" y="14" width="288" height="152" rx="8" fill="${pal.band}" fill-opacity="0.42" stroke="${pal.ink}" stroke-opacity="0.1" stroke-width="1"/>
-    ${spec.draw(pal.accent, pal.gold, pal.ink)}
-    <text x="160" y="160" text-anchor="middle" font-family="monospace" font-size="9" letter-spacing="1.8" fill="${pal.gold}" fill-opacity="0.82">${labelText}</text>
+    <rect x="0" y="0" width="12" height="180" fill="${pal.accent}"/>
+    <path d="M 190 0 L 320 0 L 320 180 L 148 180 Z" fill="${pal.band}" fill-opacity="0.58"/>
+    <g transform="translate(88, 2) scale(0.86)" opacity="0.32">
+      ${spec.draw(pal.accent, pal.gold, pal.ink)}
+    </g>
+    <rect x="22" y="18" width="280" height="144" rx="7" fill="none" stroke="${pal.ink}" stroke-opacity="0.14" stroke-width="1"/>
+    <text x="34" y="50" font-family="monospace" font-size="9" letter-spacing="1.8" fill="${pal.gold}" fill-opacity="0.9">${kicker}</text>
+    <text x="34" y="${line2 ? '98' : '110'}" font-family="Georgia, serif" font-size="${line1.length > 13 ? '23' : '27'}" font-weight="700" fill="${pal.ink}">${line1}</text>
+    ${line2 ? `<text x="34" y="128" font-family="Georgia, serif" font-size="22" font-weight="600" fill="${pal.ink}" fill-opacity="0.9">${line2}</text>` : ''}
+    <text x="34" y="148" font-family="monospace" font-size="10" letter-spacing="2" fill="${pal.accent}" font-weight="700">${monogram}</text>
   </svg>`;
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;

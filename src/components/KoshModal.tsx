@@ -136,7 +136,8 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const inviteFileRef = useRef<HTMLInputElement | null>(null);
 
   const localSavedVault = loadLocalEncryptedVault();
-  const nonLocalProviders = catalog.providers.filter((p) => p.protocol !== 'local');
+  const keyProviders = catalog.providers.filter((p) => p.protocol !== 'local');
+  const llmProviders = keyProviders.filter((p) => p.protocol !== 'unsplash');
   const unlockedProviderIds = Object.keys(session.keys).filter((k) => Boolean(session.keys[k]));
 
   useEffect(() => {
@@ -687,10 +688,10 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                   <div className="section-kicker">ADD OR UPDATE PROVIDER KEY</div>
                   <div className="two-inputs">
                     <select value={editProviderId} onChange={(e) => setEditProviderId(e.target.value)}>
-                      {nonLocalProviders.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}
+                      {keyProviders.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}
                     </select>
                     <div className="input-inline">
-                      <input type={showApiKey ? 'text' : 'password'} value={editApiKey} onChange={(e) => setEditApiKey(e.target.value)} placeholder="Paste provider API key…" />
+                      <input type={showApiKey ? 'text' : 'password'} value={editApiKey} onChange={(e) => setEditApiKey(e.target.value)} placeholder={editProviderId === 'unsplash' ? 'Paste Unsplash Access Key (not Secret Key)…' : 'Paste provider API key…'} />
                       <button type="button" className="pill" onClick={() => setShowApiKey((v) => !v)}>{showApiKey ? 'Hide' : 'Show'}</button>
                     </div>
                   </div>
@@ -789,7 +790,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                         }));
                       }}
                     >
-                      {nonLocalProviders.map((p) => (
+                      {llmProviders.map((p) => (
                         <option key={p.id} value={p.id}>{session.keys[canonicalProviderId(p.id)] ? '✓ ' : ''}{p.name}</option>
                       ))}
                     </select>
