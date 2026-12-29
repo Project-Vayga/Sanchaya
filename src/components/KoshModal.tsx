@@ -7,6 +7,7 @@ import type {
   KoshRuntimeSession,
 } from '../types/sanchaya';
 import { canonicalProviderId, getModelsForProvider } from '../lib/koshCatalog';
+import { openExternalBrowserUrl } from '../lib/nativeBridge';
 import {
   clearAllRememberedPassphrases,
   clearCachedInvite,
