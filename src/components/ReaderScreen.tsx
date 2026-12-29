@@ -21,7 +21,8 @@ import type {
 } from '../types/sanchaya';
 import { loadFileBlob, saveFileBlob } from '../lib/storage';
 import { fetchBinaryBlobOffline } from '../lib/nativeBridge';
-import { koshLookupTerm, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
+import { canonicalProviderId } from '../lib/koshCatalog';
+import { getVoiceOptionsForTtsBinding, koshLookupTerm, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
 import { extractYouTubeVideoId } from '../lib/importer';
 import type { StaleCloudReport } from '../lib/driveSync';
 import { PdfPageCanvas, type PdfDocHandle } from './PdfPageCanvas';
@@ -1073,8 +1074,43 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setLiveStroke(null);
   };
 
+  const voiceRateRef = useRef<number>(prefs.voiceRate || 1.0);
+  const voiceLangRef = useRef<'source' | 'en' | 'hi'>(prefs.voiceLang || 'source');
+  const voiceSpeakerRef = useRef<string>(prefs.voiceSpeaker || '');
+  const voicePrefetchRef = useRef<{ idx: number; runId: number; promise: Promise<{ audioUri: string; engineLabel: string } | null> } | null>(null);
+  const [voiceActiveModelLabel, setVoiceActiveModelLabel] = useState<string>('');
+
+  const ttsBinding = koshPrefs.bindings.tts || { providerId: 'google', modelId: 'gemini-3.8-flash-lite-tts' };
+  const ttsProviderId = canonicalProviderId(ttsBinding.providerId || 'google');
+  const ttsModelId = ttsBinding.modelId || 'gemini-3.8-flash-lite-tts';
+  const ttsVoiceOptions = getVoiceOptionsForTtsBinding(ttsProviderId, ttsModelId);
+  const ttsIsLocal = ttsProviderId === 'local' || ttsModelId === 'device-voice';
+  const ttsKeyReady = !ttsIsLocal && Boolean(koshSession.keys[ttsProviderId]);
+
+  useEffect(() => {
+    const rate = Math.min(2.0, Math.max(0.7, Number(prefs.voiceRate || 1.0)));
+    voiceRateRef.current = rate;
+    if (voiceAudioRef.current) {
+      try {
+        voiceAudioRef.current.preservesPitch = true;
+        voiceAudioRef.current.playbackRate = rate;
+      } catch {
+        // Ignore
+      }
+    }
+  }, [prefs.voiceRate]);
+
+  useEffect(() => {
+    voiceLangRef.current = prefs.voiceLang || 'source';
+  }, [prefs.voiceLang]);
+
+  useEffect(() => {
+    voiceSpeakerRef.current = prefs.voiceSpeaker || '';
+  }, [prefs.voiceSpeaker]);
+
   const stopVoiceRead = () => {
     voiceRunIdRef.current += 1;
+    voicePrefetchRef.current = null;
     try { window.speechSynthesis?.cancel(); } catch {}
     if (voiceAudioRef.current) {
       voiceAudioRef.current.pause();
@@ -1085,6 +1121,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setVoicePaused(false);
     setVoiceLoading(false);
     setVoiceParaIdx(-1);
+    setVoiceActiveModelLabel('');
   };
 
   useEffect(() => stopVoiceRead, [item.id]);
@@ -1103,6 +1140,26 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
     const engine = prefs.voiceEngine || 'device';
 
+    const playBrowserSpeech = (passage: string, idx: number) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        notify('Browser voice unavailable on this device');
+        stopVoiceRead();
+        return;
+      }
+      setVoiceActiveModelLabel('Device Voice ($0)');
+      const utter = new SpeechSynthesisUtterance(passage);
+      utter.rate = voiceRateRef.current;
+      utter.lang = voiceLangRef.current === 'hi' ? 'hi-IN' : 'en-IN';
+      utter.onend = () => {
+        if (voiceRunIdRef.current === runId) playPassage(idx + 1);
+      };
+      utter.onerror = () => {
+        if (voiceRunIdRef.current === runId) stopVoiceRead();
+      };
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+    };
+
     const playPassage = async (idx: number) => {
       if (voiceRunIdRef.current !== runId || idx >= passages.length) {
         if (voiceRunIdRef.current === runId) stopVoiceRead();
@@ -1111,20 +1168,55 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       setVoiceParaIdx(idx);
       const passage = passages[idx];
 
-      // Auto-scroll active narrated block into view in scroll mode
       if (!showOriginalPdf && !isPaginatedReflow) {
         const el = stageRef.current?.querySelector(`[data-block-idx="${idx}"]`);
         if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
 
-      if (engine === 'kosh') {
+      if (engine === 'kosh' && !ttsIsLocal) {
         setVoiceLoading(true);
         try {
-          const audioUri = await koshSynthesizeSpeech(passage, prefs.voiceLang, prefs.voiceRate, koshSession);
+          let synthPromise: Promise<{ audioUri: string; engineLabel: string } | null>;
+          if (voicePrefetchRef.current && voicePrefetchRef.current.runId === runId && voicePrefetchRef.current.idx === idx) {
+            synthPromise = voicePrefetchRef.current.promise;
+            voicePrefetchRef.current = null;
+          } else {
+            synthPromise = koshSynthesizeSpeech(
+              passage,
+              voiceLangRef.current,
+              koshPrefs,
+              koshSession,
+              voiceSpeakerRef.current || undefined
+            );
+          }
+
+          const result = await synthPromise;
           if (voiceRunIdRef.current !== runId) return;
           setVoiceLoading(false);
-          const audio = new Audio(audioUri);
+
+          if (!result) {
+            playBrowserSpeech(passage, idx);
+            return;
+          }
+
+          setVoiceActiveModelLabel(result.engineLabel);
+          const audio = new Audio(result.audioUri);
+          audio.preservesPitch = true;
+          audio.playbackRate = voiceRateRef.current;
           voiceAudioRef.current = audio;
+
+          if (idx + 1 < passages.length) {
+            const nextPassage = passages[idx + 1];
+            const nextPromise = koshSynthesizeSpeech(
+              nextPassage,
+              voiceLangRef.current,
+              koshPrefs,
+              koshSession,
+              voiceSpeakerRef.current || undefined
+            ).catch(() => null);
+            voicePrefetchRef.current = { idx: idx + 1, runId, promise: nextPromise };
+          }
+
           audio.onended = () => {
             if (voiceRunIdRef.current === runId) playPassage(idx + 1);
           };
@@ -1134,28 +1226,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           await audio.play();
         } catch (err) {
           setVoiceLoading(false);
-          notify(err instanceof Error ? err.message : 'Kosh TTS failed — falling back to Device Voice');
+          notify(err instanceof Error ? err.message : 'Kosh TTS failed — switch provider in Process Map or use Device Voice');
           stopVoiceRead();
         }
         return;
       }
 
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        notify('Browser voice unavailable on this device');
-        stopVoiceRead();
-        return;
-      }
-      const utter = new SpeechSynthesisUtterance(passage);
-      utter.rate = prefs.voiceRate;
-      utter.lang = prefs.voiceLang === 'hi' ? 'hi-IN' : 'en-IN';
-      utter.onend = () => {
-        if (voiceRunIdRef.current === runId) playPassage(idx + 1);
-      };
-      utter.onerror = () => {
-        if (voiceRunIdRef.current === runId) stopVoiceRead();
-      };
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utter);
+      playBrowserSpeech(passage, idx);
     };
 
     playPassage(clampedIdx);
@@ -1169,6 +1246,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     const engine = prefs.voiceEngine || 'device';
     if (engine === 'kosh' && voiceAudioRef.current) {
       if (voicePaused) {
+        voiceAudioRef.current.playbackRate = voiceRateRef.current;
         voiceAudioRef.current.play().catch(() => {});
         setVoicePaused(false);
       } else {
@@ -2422,6 +2500,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                     {notesTab === 'shruti' && (
             <ShrutiRecorder
               currentPage={currentLogicalPage}
+              koshPrefs={koshPrefs}
               koshSession={koshSession}
               notes={item.shrutiNotes || []}
               onSaveShrutiNote={(note) => {
@@ -2557,11 +2636,46 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               <button
                 className={prefs.voiceEngine === 'kosh' ? 'active' : ''}
                 onClick={() => { stopVoiceRead(); onUpdatePrefs({ voiceEngine: 'kosh' }); }}
-                title="Uses Sarvam Bulbul v4 Flash via Yantra Kosh"
+                title="Uses your mapped TTS provider & model from Yantra Kosh Process Map"
               >
-                ✦ Sarvam TTS
+                ✦ Kosh AI Voice
               </button>
             </div>
+
+            {prefs.voiceEngine === 'kosh' && (
+              <div className="voice-kosh-meta">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span className="row-meta" style={{ color: ttsKeyReady ? '#86efac' : '#f87171', fontSize: 11 }}>
+                    {ttsIsLocal
+                      ? 'Mapped: Device Voice ($0)'
+                      : `${ttsProviderId} · ${ttsModelId}${ttsKeyReady ? '' : ' (Key Locked)'}`}
+                  </span>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    style={{ color: '#e8b84b', fontSize: 11, padding: 0 }}
+                    onClick={() => { setActivePanel('none'); onOpenKosh(); }}
+                  >
+                    Switch ↗
+                  </button>
+                </div>
+
+                {ttsVoiceOptions.length > 0 && (
+                  <select
+                    className="voice-speaker-select"
+                    value={ttsVoiceOptions.some((v) => v.id === (prefs.voiceSpeaker || '')) ? (prefs.voiceSpeaker || '') : ttsVoiceOptions[0].id}
+                    onChange={(e) => {
+                      onUpdatePrefs({ voiceSpeaker: e.target.value });
+                      voicePrefetchRef.current = null;
+                    }}
+                  >
+                    {ttsVoiceOptions.map((v) => (
+                      <option key={v.id || 'auto'} value={v.id}>{v.label}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
 
             <div className="stepper-row">
               <button disabled={!speaking || voiceParaIdx <= 0} onClick={() => speakFromIndex(Math.max(0, voiceParaIdx - 1))}>⏮</button>
@@ -2574,15 +2688,46 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
             <div className="stepper-row">
               {(['source', 'en', 'hi'] as const).map((lang) => (
-                <button key={lang} className={prefs.voiceLang === lang ? 'active' : ''} onClick={() => onUpdatePrefs({ voiceLang: lang })}>
+                <button
+                  key={lang}
+                  className={prefs.voiceLang === lang ? 'active' : ''}
+                  onClick={() => {
+                    onUpdatePrefs({ voiceLang: lang });
+                    voicePrefetchRef.current = null;
+                  }}
+                >
                   {lang === 'source' ? 'Source' : lang === 'en' ? 'English' : 'Hindi'}
                 </button>
               ))}
             </div>
+
             <label className="slider-label">
-              <span>Pace ({prefs.voiceRate.toFixed(1)}x)</span>
-              <input type="range" min={0.7} max={1.6} step={0.1} value={prefs.voiceRate} onChange={(e) => onUpdatePrefs({ voiceRate: Number(e.target.value) })} />
+              <span>Pace ({prefs.voiceRate.toFixed(2).replace(/0$/, '')}x) · live</span>
+              <input
+                type="range"
+                min={0.7}
+                max={2.0}
+                step={0.05}
+                value={prefs.voiceRate}
+                onChange={(e) => onUpdatePrefs({ voiceRate: Number(e.target.value) })}
+              />
             </label>
+            <div className="stepper-row">
+              {[1.0, 1.25, 1.5, 1.75].map((sp) => (
+                <button
+                  key={sp}
+                  className={Math.abs(prefs.voiceRate - sp) < 0.03 ? 'active' : ''}
+                  onClick={() => onUpdatePrefs({ voiceRate: sp })}
+                >
+                  {sp}x
+                </button>
+              ))}
+            </div>
+            {voiceActiveModelLabel && (
+              <div className="row-meta" style={{ fontSize: 10.5, color: '#c8c2b8' }}>
+                Playing via {voiceActiveModelLabel}
+              </div>
+            )}
           </div>
         </div>
       )}

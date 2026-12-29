@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { KoshRuntimeSession, ShrutiVoiceNote } from '../types/sanchaya';
+import type { KoshPrefs, KoshRuntimeSession, ShrutiVoiceNote } from '../types/sanchaya';
+import { canonicalProviderId } from '../lib/koshCatalog';
 import { koshTranscribeShrutiAudio } from '../lib/koshRouter';
 
 interface ShrutiRecorderProps {
   currentPage: number;
+  koshPrefs: KoshPrefs;
   koshSession: KoshRuntimeSession;
   notes: ShrutiVoiceNote[];
   onSaveShrutiNote: (note: Omit<ShrutiVoiceNote, 'id' | 'createdAt'>) => void;
@@ -23,6 +25,7 @@ interface SpeechRecLike {
 
 export const ShrutiRecorder: React.FC<ShrutiRecorderProps> = ({
   currentPage,
+  koshPrefs,
   koshSession,
   notes,
   onSaveShrutiNote,
@@ -46,7 +49,9 @@ export const ShrutiRecorder: React.FC<ShrutiRecorderProps> = ({
   const liveSpeechBufRef = useRef<string>('');
   const elapsedRef = useRef<number>(0);
 
-  const hasKoshStt = Boolean(koshSession.keys.sarvam || koshSession.keys.groq || koshSession.keys.openai);
+  const sttBinding = koshPrefs.bindings.stt || { providerId: 'sarvam', modelId: 'saaras:v4' };
+  const sttProvider = canonicalProviderId(sttBinding.providerId || 'sarvam');
+  const hasKoshStt = sttProvider !== 'local' && Boolean(koshSession.keys[sttProvider]);
 
   const cleanupStreams = () => {
     if (timerRef.current) {
@@ -119,7 +124,7 @@ export const ShrutiRecorder: React.FC<ShrutiRecorderProps> = ({
           setTranscribing(true);
           setStatusMsg('Transcribing via Yantra Kosh…');
           try {
-            const res = await koshTranscribeShrutiAudio(blob, koshSession);
+            const res = await koshTranscribeShrutiAudio(blob, koshPrefs, koshSession);
             setTranscript(res.transcript);
             setEngineUsed(res.engine);
             setStatusMsg(`Transcribed (${res.engine}) · ${dur}s`);
@@ -206,7 +211,7 @@ export const ShrutiRecorder: React.FC<ShrutiRecorderProps> = ({
           {recording ? `■ Stop (${elapsedSec}s / 30s)` : '🎙 Record Reflection'}
         </button>
         <span className="row-meta" style={{ color: '#c8c2b8' }}>
-          {hasKoshStt ? 'Kosh STT Ready' : 'Device Mic'}
+          {hasKoshStt ? `Kosh · ${sttProvider}/${sttBinding.modelId}` : 'Device Mic ($0)'}
         </span>
       </div>
 

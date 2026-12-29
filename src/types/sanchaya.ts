@@ -236,6 +236,7 @@ export interface ReaderPrefs {
   voiceLang: 'source' | 'en' | 'hi';
   voiceRate: number;
   voiceEngine?: 'device' | 'kosh';
+  voiceSpeaker?: string;
 }
 
 export interface MandalaNode {
@@ -302,7 +303,7 @@ export interface KoshCatalog {
   providers: KoshCatalogProvider[];
 }
 
-export type KoshProcessId = 'tagging' | 'formatting' | 'cover_gen' | 'lookup_translate' | 'synthesis';
+export type KoshProcessId = 'tagging' | 'formatting' | 'cover_gen' | 'lookup_translate' | 'synthesis' | 'tts' | 'stt';
 
 export interface KoshProcessBinding {
   providerId: string;
@@ -327,6 +328,8 @@ export interface KoshRuntimeSession {
   inviteLabel?: string;
   inviteExpiresAt?: string;
   keys: Record<string, string>;
+  sharedKeys?: Record<string, string>;
+  personalOverrideIds?: string[];
   rawPayload?: Record<string, unknown> | null;
   passphrase?: string;
 }

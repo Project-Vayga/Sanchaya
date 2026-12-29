@@ -18,7 +18,10 @@ import {
   extractKeysFromPayload,
   getCachedGoogleAuth,
   listDriveYantraVaults,
+  clearPersonalKeyOverrides,
   loadLocalEncryptedVault,
+  loadPersonalKeyOverrides,
+  savePersonalKeyOverrides,
   mergeKeysIntoPayload,
   readSharedPassphrase,
   redeemSharedInvitation,
@@ -51,7 +54,8 @@ const PROCESS_META: Array<{
   id: KoshProcessId;
   label: string;
   desc: string;
-  cap?: 'chat' | 'image_gen' | 'translation';
+  cap?: 'chat' | 'image_gen' | 'translation' | 'tts' | 'transcription';
+  allowedProviders?: string[];
 }> = [
   {
     id: 'tagging',
@@ -82,6 +86,20 @@ const PROCESS_META: Array<{
     label: 'Manthan Synthesis',
     desc: 'Cross-material synthesis & creation cards',
     cap: 'chat',
+  },
+  {
+    id: 'tts',
+    label: 'Read-Aloud Narration (TTS)',
+    desc: 'Natural AI voice readover in Reader (Google Gemini TTS, Sarvam Bulbul, or Device Voice)',
+    cap: 'tts',
+    allowedProviders: ['google', 'sarvam', 'local'],
+  },
+  {
+    id: 'stt',
+    label: 'Shruti Spoken Reflections (STT)',
+    desc: 'Voice-to-text transcription for Shruti notes (Sarvam Codemix, Google Gemini, Groq, OpenAI, or Device Mic)',
+    cap: 'transcription',
+    allowedProviders: ['sarvam', 'google', 'groq', 'openai', 'local'],
   },
 ];
 
@@ -130,6 +148,10 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const [editProviderId, setEditProviderId] = useState('openrouter');
   const [editApiKey, setEditApiKey] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
+  const keyInputRef = useRef<HTMLInputElement | null>(null);
+  const [shareSubTab, setShareSubTab] = useState<'send' | 'redeem'>(
+    initialInviteCode || session.accessMode !== 'owned' ? 'redeem' : 'send'
+  );
 
   const [inviteLabel, setInviteLabel] = useState('Family / Friend Sanchaya Access');
   const [inviteRecipient, setInviteRecipient] = useState('');
@@ -144,6 +166,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   useEffect(() => {
     if (initialInviteCode) {
       setTab('invite');
+      setShareSubTab('redeem');
       setRedeemCode(initialInviteCode);
       setStatus({
         ok: true,
@@ -391,21 +414,61 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
   const handleSaveProviderKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (session.accessMode === 'shared' || !editApiKey.trim()) return;
+    if (!editApiKey.trim()) return;
     setBusy(true);
     try {
       const cid = canonicalProviderId(editProviderId);
-      const nextKeys = { ...session.keys, [cid]: editApiKey.trim() };
-      await persistUpdatedKeys(nextKeys);
-      setEditApiKey('');
-      setStatus({
-        ok: true,
-        msg: `Saved ${cid} key${session.vaultSource === 'drive' && driveToken ? ' & synced .yantra-vault to Drive' : ' to encrypted vault'}.`,
-      });
+      if (session.accessMode === 'shared') {
+        const nextOverrides = savePersonalKeyOverrides({
+          ...loadPersonalKeyOverrides(),
+          [cid]: editApiKey.trim(),
+        });
+        const baseShared = session.sharedKeys || {};
+        onUpdateSession({
+          ...session,
+          keys: { ...baseShared, ...nextOverrides },
+          personalOverrideIds: Object.keys(nextOverrides),
+        });
+        setEditApiKey('');
+        setStatus({
+          ok: true,
+          msg: baseShared[cid]
+            ? `Saved your own ${cid} key on this device (overrides shared key).`
+            : `Added your own ${cid} key on this device.`,
+        });
+      } else {
+        const nextKeys = { ...session.keys, [cid]: editApiKey.trim() };
+        await persistUpdatedKeys(nextKeys);
+        setEditApiKey('');
+        setStatus({
+          ok: true,
+          msg: `Saved ${cid} key${session.vaultSource === 'drive' && driveToken ? ' & synced .yantra-vault to Drive' : ' to encrypted vault'}.`,
+        });
+      }
     } catch (err) {
       setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Could not save key.' });
     }
     setBusy(false);
+  };
+
+  const handleRemovePersonalOverride = (pid: string) => {
+    const canon = canonicalProviderId(pid);
+    const current = loadPersonalKeyOverrides();
+    delete current[canon];
+    const nextOverrides = savePersonalKeyOverrides(current);
+    const baseShared = session.sharedKeys || {};
+    const nextKeys = { ...baseShared, ...nextOverrides };
+    onUpdateSession({
+      ...session,
+      keys: nextKeys,
+      personalOverrideIds: Object.keys(nextOverrides),
+    });
+    setStatus({
+      ok: true,
+      msg: baseShared[canon]
+        ? `Removed your personal ${canon} override — reverted to hidden shared key.`
+        : `Removed your personal ${canon} key.`,
+    });
   };
 
   const handleSaveProcessMap = () => {
@@ -789,41 +852,114 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
         {tab === 'keys' && (
           <div className="form-stack">
-            {session.accessMode === 'shared' ? (
+            {session.accessMode === 'shared' && (
               <div className="kosh-box">
-                <div className="section-kicker">SHARED ACCESS ACTIVE · {session.vaultName.toUpperCase()}</div>
-                <p className="modal-desc">
-                  Using keys shared via an encrypted Yantra Kosh invitation. Raw keys remain hidden and non-exportable:
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div className="section-kicker" style={{ margin: 0 }}>
+                    SHARED ACCESS ACTIVE · {session.vaultName.toUpperCase()}
+                  </div>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => {
+                      clearCachedInvite();
+                      onLockVault();
+                      setTab('vault');
+                      setStatus({ ok: true, msg: 'Detached shared invite. You can now connect or create your own vault.' });
+                    }}
+                  >
+                    Switch to My Own Vault
+                  </button>
+                </div>
+                <p className="modal-desc" style={{ margin: '6px 0 0' }}>
+                  Shared keys stay hidden &amp; non-exportable. You can override any provider below with your own API key (stored only on this device) or add new providers.
                 </p>
-                <div className="tag-cloud">
-                  {unlockedProviderIds.map((pid) => <span key={pid} className="pill active">✓ {pid}</span>)}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveProviderKey} className="kosh-box form-stack">
+              <div className="section-kicker">
+                {session.accessMode === 'shared' ? 'ADD OR REPLACE WITH MY OWN KEY (LOCAL DEVICE)' : 'ADD OR UPDATE PROVIDER KEY'}
+              </div>
+              <div className="two-inputs">
+                <select value={editProviderId} onChange={(e) => setEditProviderId(e.target.value)}>
+                  {keyProviders.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
+                  ))}
+                </select>
+                <div className="input-inline">
+                  <input
+                    ref={keyInputRef}
+                    type={showApiKey ? 'text' : 'password'}
+                    value={editApiKey}
+                    onChange={(e) => setEditApiKey(e.target.value)}
+                    placeholder={
+                      editProviderId === 'unsplash'
+                        ? 'Paste Unsplash Access Key (not Secret Key)…'
+                        : 'Paste your API key…'
+                    }
+                  />
+                  <button type="button" className="pill" onClick={() => setShowApiKey((v) => !v)}>
+                    {showApiKey ? 'Hide' : 'Show'}
+                  </button>
                 </div>
               </div>
-            ) : (
-              <>
-                <form onSubmit={handleSaveProviderKey} className="kosh-box form-stack">
-                  <div className="section-kicker">ADD OR UPDATE PROVIDER KEY</div>
-                  <div className="two-inputs">
-                    <select value={editProviderId} onChange={(e) => setEditProviderId(e.target.value)}>
-                      {keyProviders.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}
-                    </select>
-                    <div className="input-inline">
-                      <input type={showApiKey ? 'text' : 'password'} value={editApiKey} onChange={(e) => setEditApiKey(e.target.value)} placeholder={editProviderId === 'unsplash' ? 'Paste Unsplash Access Key (not Secret Key)…' : 'Paste provider API key…'} />
-                      <button type="button" className="pill" onClick={() => setShowApiKey((v) => !v)}>{showApiKey ? 'Hide' : 'Show'}</button>
-                    </div>
-                  </div>
-                  <button type="submit" className="primary-btn" disabled={busy || !editApiKey.trim()}>Save Provider Key</button>
-                </form>
+              <button type="submit" className="primary-btn" disabled={busy || !editApiKey.trim()}>
+                {session.accessMode === 'shared' ? 'Save My Personal Key' : 'Save Provider Key'}
+              </button>
+            </form>
 
-                <div className="kosh-box">
-                  <div className="section-kicker">UNLOCKED KEYS ({unlockedProviderIds.length})</div>
-                  {unlockedProviderIds.length === 0 ? (
-                    <p className="modal-desc">No keys loaded yet. Unlock a vault in Tab 1 or add a provider key above.</p>
-                  ) : (
-                    <div className="list-stack" style={{ marginTop: 8 }}>
-                      {unlockedProviderIds.map((pid) => (
-                        <div key={pid} className="export-row">
-                          <span><strong>{pid}</strong> · ••••••••{session.keys[pid].slice(-4)}</span>
+            <div className="kosh-box">
+              <div className="section-kicker">
+                {session.accessMode === 'shared'
+                  ? `ACTIVE KEYS (${unlockedProviderIds.length} · SHARED + YOUR OVERRIDES)`
+                  : `UNLOCKED KEYS (${unlockedProviderIds.length})`}
+              </div>
+              {unlockedProviderIds.length === 0 ? (
+                <p className="modal-desc">No keys loaded yet. Unlock a vault in Tab 1 or add a provider key above.</p>
+              ) : (
+                <div className="list-stack" style={{ marginTop: 8 }}>
+                  {unlockedProviderIds.map((pid) => {
+                    const isSharedMode = session.accessMode === 'shared';
+                    const isPersonalOverride = isSharedMode && (session.personalOverrideIds || []).includes(pid);
+                    const hasUnderlyingShared = isSharedMode && Boolean(session.sharedKeys?.[pid]);
+                    return (
+                      <div key={pid} className="export-row">
+                        <span>
+                          <strong>{pid}</strong>{' '}
+                          {isSharedMode ? (
+                            isPersonalOverride ? (
+                              <>· <span style={{ color: '#2e6f56', fontWeight: 600 }}>My Key</span> · ••••••••{session.keys[pid].slice(-4)}</>
+                            ) : (
+                              <>· <span className="row-meta" style={{ display: 'inline' }}>Shared (hidden)</span></>
+                            )
+                          ) : (
+                            <>· ••••••••{session.keys[pid].slice(-4)}</>
+                          )}
+                        </span>
+                        {isSharedMode ? (
+                          isPersonalOverride ? (
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() => handleRemovePersonalOverride(pid)}
+                            >
+                              {hasUnderlyingShared ? 'Revert to Shared' : 'Remove'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() => {
+                                setEditProviderId(pid);
+                                setEditApiKey('');
+                                window.setTimeout(() => keyInputRef.current?.focus(), 60);
+                              }}
+                            >
+                              Use My Key
+                            </button>
+                          )
+                        ) : (
                           <button
                             type="button"
                             className="text-btn"
@@ -836,13 +972,29 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                           >
                             Remove
                           </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              </>
-            )}
+              )}
+              {session.accessMode === 'shared' && (session.personalOverrideIds || []).length > 0 && (
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => {
+                      clearPersonalKeyOverrides();
+                      const baseShared = session.sharedKeys || {};
+                      onUpdateSession({ ...session, keys: { ...baseShared }, personalOverrideIds: [] });
+                      setStatus({ ok: true, msg: 'Cleared all personal key overrides — back to shared keys.' });
+                    }}
+                  >
+                    Clear all my personal overrides
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -877,10 +1029,15 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
             {PROCESS_META.map((proc) => {
               const binding = draftPrefs.bindings[proc.id];
-              const providerId = canonicalProviderId(binding?.providerId || 'openrouter');
+              const defaultPid = proc.id === 'tts' ? 'google' : proc.id === 'stt' ? 'sarvam' : 'openrouter';
+              const providerId = canonicalProviderId(binding?.providerId || defaultPid);
               const models = getModelsForProvider(catalog, providerId, liveOpenRouterModels, proc.cap, liveOpenRouterImageModels);
               const fallbackModels = models.length > 0 ? models : getModelsForProvider(catalog, providerId, liveOpenRouterModels);
-              const hasKey = Boolean(session.keys[providerId]);
+              const isLocalChoice = providerId === 'local';
+              const hasKey = isLocalChoice || Boolean(session.keys[providerId]);
+              const procProviders = proc.allowedProviders
+                ? catalog.providers.filter((p) => proc.allowedProviders!.includes(canonicalProviderId(p.id)))
+                : llmProviders;
 
               return (
                 <div key={proc.id} className="kosh-box">
@@ -890,7 +1047,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                       <div className="row-meta">{proc.desc}</div>
                     </div>
                     <span className={`mono-chip ${hasKey ? 'chip-ok' : ''}`} style={{ flexShrink: 0 }}>
-                      {hasKey ? '✓ READY' : 'LOCKED'}
+                      {isLocalChoice ? '✓ LOCAL $0' : hasKey ? '✓ READY' : 'LOCKED'}
                     </span>
                   </div>
                   <div className="kosh-routing-grid">
@@ -907,8 +1064,8 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                         }));
                       }}
                     >
-                      {llmProviders.map((p) => (
-                        <option key={p.id} value={p.id}>{session.keys[canonicalProviderId(p.id)] ? '✓ ' : ''}{p.name}</option>
+                      {procProviders.map((p) => (
+                        <option key={p.id} value={p.id}>{(canonicalProviderId(p.id) === 'local' || session.keys[canonicalProviderId(p.id)]) ? '✓ ' : ''}{p.name}</option>
                       ))}
                     </select>
 
@@ -974,126 +1131,155 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
         {tab === 'invite' && (
           <div className="form-stack">
-            <div className="kosh-box form-stack">
-              <div className="section-kicker">REDEEM SHARED INVITATION</div>
-              <p className="modal-desc" style={{ margin: 0 }}>
-                Paste the invite link, WhatsApp message, or <code>YKINV1:…</code> code from the sender, then enter the share passphrase.
-              </p>
-              <textarea
-                rows={3}
-                value={redeemCode}
-                onChange={(e) => setRedeemCode(e.target.value)}
-                placeholder="Paste Sanchaya invite link, WhatsApp message, or YKINV1:... code"
-              />
-              <input
-                type="password"
-                value={redeemPass}
-                onChange={(e) => setRedeemPass(e.target.value)}
-                placeholder="Invitation share passphrase"
-              />
-              <div className="inline-wrap">
-                <button type="button" className="primary-btn" onClick={handleRedeemInvite} disabled={busy}>
-                  Unlock Shared Access
+            <div className="inline-wrap" style={{ gap: 8 }}>
+              {session.accessMode === 'owned' && (
+                <button
+                  type="button"
+                  className={`pill ${shareSubTab === 'send' ? 'active' : ''}`}
+                  onClick={() => setShareSubTab('send')}
+                >
+                  Send Invite (Owner)
                 </button>
-                <input
-                  ref={inviteFileRef}
-                  type="file"
-                  accept=".yantra-invite,.json,.txt"
-                  style={{ display: 'none' }}
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    if (f) setRedeemCode(await f.text());
-                  }}
-                />
-                <button type="button" className="pill" onClick={() => inviteFileRef.current?.click()}>
-                  Load File
-                </button>
-              </div>
+              )}
+              <button
+                type="button"
+                className={`pill ${shareSubTab === 'redeem' ? 'active' : ''}`}
+                onClick={() => setShareSubTab('redeem')}
+              >
+                Redeem Shared Invite
+              </button>
             </div>
 
-            {session.accessMode === 'owned' && unlockedProviderIds.length > 0 && (
-              <div className="kosh-box form-stack">
-                <div className="section-kicker">SHARE KEYS VIA ENCRYPTED INVITE (OWNED)</div>
-                <p className="modal-desc" style={{ margin: 0 }}>
-                  Generate a 1-tap encrypted Sanchaya link and send it directly via WhatsApp or Email. Recipients never see your raw API keys.
-                </p>
-                <input
-                  value={inviteLabel}
-                  onChange={(e) => setInviteLabel(e.target.value)}
-                  placeholder="Recipient label (e.g. Family iPad)"
-                />
-                <input
-                  value={inviteRecipient}
-                  onChange={(e) => setInviteRecipient(e.target.value)}
-                  placeholder="Optional: Recipient Email or WhatsApp number (e.g. +91 98… or name@email.com)"
-                />
-                <div className="tag-cloud">
-                  {unlockedProviderIds.map((pid) => {
-                    const on = inviteProviders.includes(pid);
-                    return (
-                      <button
-                        key={pid}
-                        type="button"
-                        className={`pill ${on ? 'active' : ''}`}
-                        onClick={() =>
-                          setInviteProviders((prev) => (prev.includes(pid) ? prev.filter((x) => x !== pid) : [...prev, pid]))
-                        }
-                      >
-                        {on ? '✓ ' : '+ '}{pid}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="two-inputs">
+            {shareSubTab === 'send' && session.accessMode === 'owned' && (
+              unlockedProviderIds.length > 0 ? (
+                <div className="kosh-box form-stack">
+                  <div className="section-kicker">SHARE KEYS VIA ENCRYPTED INVITE (OWNED)</div>
+                  <p className="modal-desc" style={{ margin: 0 }}>
+                    Generate a 1-tap encrypted Sanchaya link and send it via WhatsApp or Email. Recipients never see your raw keys and can replace any key with their own.
+                  </p>
                   <input
-                    type="password"
-                    value={invitePass}
-                    onChange={(e) => setInvitePass(e.target.value)}
-                    placeholder="Share passphrase (min 4 chars)"
+                    value={inviteLabel}
+                    onChange={(e) => setInviteLabel(e.target.value)}
+                    placeholder="Recipient label (e.g. Family iPad)"
                   />
                   <input
-                    type="number"
-                    min={0}
-                    max={365}
-                    value={inviteDays}
-                    onChange={(e) => setInviteDays(Number(e.target.value))}
-                    placeholder="Expiry days (0 = never)"
+                    value={inviteRecipient}
+                    onChange={(e) => setInviteRecipient(e.target.value)}
+                    placeholder="Optional: Recipient Email or WhatsApp number (e.g. +91 98… or name@email.com)"
                   />
-                </div>
-                <button type="button" className="primary-btn" onClick={handleCreateInvite} disabled={busy}>
-                  Generate Invite Code &amp; Link
-                </button>
-                {generatedCode && (
-                  <div className="form-stack invite-ready-box">
-                    <div className="section-kicker">READY TO SEND (PASSPHRASE NOT INCLUDED)</div>
-                    <textarea rows={3} readOnly value={buildInviteLink(generatedCode)} />
-                    <div className="inline-wrap">
-                      <button type="button" className="primary-btn" onClick={handleShareViaWhatsApp}>
-                        💬 Send via WhatsApp
-                      </button>
-                      <button type="button" className="pill active" onClick={handleShareViaEmail}>
-                        ✉ Send via Email
-                      </button>
-                      <button type="button" className="pill" onClick={handleCopyFullMessage}>
-                        📋 Copy Message
-                      </button>
-                      <button
-                        type="button"
-                        className="text-btn"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(generatedCode);
-                          setStatus({ ok: true, msg: 'Raw YKINV1 code copied — send passphrase separately.' });
-                        }}
-                      >
-                        Copy Code Only
-                      </button>
-                    </div>
-                    <div className="row-meta">
-                      Tapping the link opens Sanchaya directly to Unlock Shared Access with the invite pre-filled. Share the passphrase in a separate message.
-                    </div>
+                  <div className="tag-cloud">
+                    {unlockedProviderIds.map((pid) => {
+                      const on = inviteProviders.includes(pid);
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          className={`pill ${on ? 'active' : ''}`}
+                          onClick={() =>
+                            setInviteProviders((prev) => (prev.includes(pid) ? prev.filter((x) => x !== pid) : [...prev, pid]))
+                          }
+                        >
+                          {on ? '✓ ' : '+ '}{pid}
+                        </button>
+                      );
+                    })}
                   </div>
-                )}
+                  <div className="two-inputs">
+                    <input
+                      type="password"
+                      value={invitePass}
+                      onChange={(e) => setInvitePass(e.target.value)}
+                      placeholder="Share passphrase (min 4 chars)"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      value={inviteDays}
+                      onChange={(e) => setInviteDays(Number(e.target.value))}
+                      placeholder="Expiry days (0 = never)"
+                    />
+                  </div>
+                  <button type="button" className="primary-btn" onClick={handleCreateInvite} disabled={busy}>
+                    Generate Invite Code &amp; Link
+                  </button>
+                  {generatedCode && (
+                    <div className="form-stack invite-ready-box">
+                      <div className="section-kicker">READY TO SEND (PASSPHRASE NOT INCLUDED)</div>
+                      <textarea rows={3} readOnly value={buildInviteLink(generatedCode)} />
+                      <div className="inline-wrap">
+                        <button type="button" className="primary-btn" onClick={handleShareViaWhatsApp}>
+                          💬 Send via WhatsApp
+                        </button>
+                        <button type="button" className="pill active" onClick={handleShareViaEmail}>
+                          ✉ Send via Email
+                        </button>
+                        <button type="button" className="pill" onClick={handleCopyFullMessage}>
+                          📋 Copy Message
+                        </button>
+                        <button
+                          type="button"
+                          className="text-btn"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(generatedCode);
+                            setStatus({ ok: true, msg: 'Raw YKINV1 code copied — send passphrase separately.' });
+                          }}
+                        >
+                          Copy Code Only
+                        </button>
+                      </div>
+                      <div className="row-meta">
+                        Tapping the link opens Sanchaya directly to Unlock Shared Access with the invite pre-filled. Share the passphrase in a separate message.
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="kosh-box">
+                  <p className="modal-desc" style={{ margin: 0 }}>
+                    Add at least one API key in Tab 2 first to generate a shared invite.
+                  </p>
+                </div>
+              )
+            )}
+
+            {(shareSubTab === 'redeem' || session.accessMode !== 'owned') && (
+              <div className="kosh-box form-stack">
+                <div className="section-kicker">REDEEM SHARED INVITATION</div>
+                <p className="modal-desc" style={{ margin: 0 }}>
+                  Paste the invite link, WhatsApp message, or <code>YKINV1:…</code> code from the sender, then enter the share passphrase.
+                </p>
+                <textarea
+                  rows={3}
+                  value={redeemCode}
+                  onChange={(e) => setRedeemCode(e.target.value)}
+                  placeholder="Paste Sanchaya invite link, WhatsApp message, or YKINV1:... code"
+                />
+                <input
+                  type="password"
+                  value={redeemPass}
+                  onChange={(e) => setRedeemPass(e.target.value)}
+                  placeholder="Invitation share passphrase"
+                />
+                <div className="inline-wrap">
+                  <button type="button" className="primary-btn" onClick={handleRedeemInvite} disabled={busy}>
+                    Unlock Shared Access
+                  </button>
+                  <input
+                    ref={inviteFileRef}
+                    type="file"
+                    accept=".yantra-invite,.json,.txt"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) setRedeemCode(await f.text());
+                    }}
+                  />
+                  <button type="button" className="pill" onClick={() => inviteFileRef.current?.click()}>
+                    Load File
+                  </button>
+                </div>
               </div>
             )}
           </div>

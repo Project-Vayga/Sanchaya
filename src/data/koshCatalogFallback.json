@@ -136,15 +136,13 @@
           ],
           "models": [
             {
-              "id": "bulbul:v4",
-              "name": "Bulbul v4 Flash",
-              "tier": "standard",
+              "id": "bulbul:v4-flash",
+              "name": "Bulbul v4 Flash (200+ Personas \u00b7 Indic & Hinglish)",
               "active": true
             },
             {
               "id": "bulbul:v3",
-              "name": "Bulbul v3",
-              "tier": "standard",
+              "name": "Bulbul v3 (37 Classic Speakers \u00b7 Indic & English)",
               "active": true
             }
           ]
@@ -353,6 +351,11 @@
           ],
           "models": [
             {
+              "id": "gemini-3.5-transcribe",
+              "name": "Gemini 3.5 Transcribe (Multilingual STT)",
+              "active": true
+            },
+            {
               "id": "gemini-transcribe-1",
               "name": "Gemini Transcribe 1",
               "tier": "standard",
@@ -362,6 +365,37 @@
                 "transcription",
                 "tts"
               ]
+            },
+            {
+              "id": "gemini-3.8-flash",
+              "name": "Gemini 3.8 Flash (Audio Transcription)",
+              "active": true
+            }
+          ]
+        },
+        {
+          "id": "gemini-tts",
+          "name": "Gemini TTS (Natural Speech)",
+          "categoryId": "audio-processing",
+          "capabilities": [
+            "tts",
+            "audio"
+          ],
+          "models": [
+            {
+              "id": "gemini-3.8-flash-lite-tts",
+              "name": "Gemini 3.8 Flash-Lite TTS (Fast Read-Aloud \u00b7 103 langs)",
+              "active": true
+            },
+            {
+              "id": "gemini-3.8-flash-tts",
+              "name": "Gemini 3.8 Flash TTS (Studio Narration \u00b7 132 langs)",
+              "active": true
+            },
+            {
+              "id": "gemini-3.1-flash-tts-preview",
+              "name": "Gemini 3.1 Flash TTS (Preview)",
+              "active": true
             }
           ]
         }
@@ -998,6 +1032,34 @@
               "name": "Aurora / SONAR LCMs (Watchlist)",
               "tier": "research",
               "active": false
+            }
+          ]
+        },
+        {
+          "id": "local-voice",
+          "name": "On-Device Speech ($0 Offline)",
+          "categoryId": "audio-processing",
+          "capabilities": [
+            "tts",
+            "transcription",
+            "audio"
+          ],
+          "models": [
+            {
+              "id": "device-voice",
+              "name": "Device Voice ($0 Browser/OS Speech)",
+              "capabilities": [
+                "tts"
+              ],
+              "active": true
+            },
+            {
+              "id": "device-mic",
+              "name": "Device Mic ($0 Browser SpeechRecognition)",
+              "capabilities": [
+                "transcription"
+              ],
+              "active": true
             }
           ]
         }

@@ -986,19 +986,130 @@ export async function koshGenerateMaterialSummary(
 }
 
 
+export interface TtsVoiceOption {
+  id: string;
+  label: string;
+}
+
+export const GEMINI_TTS_VOICES: TtsVoiceOption[] = [
+  { id: 'Kore', label: 'Kore · Clear & Firm' },
+  { id: 'Aoede', label: 'Aoede · Warm & Natural' },
+  { id: 'Charon', label: 'Charon · Calm & Informative' },
+  { id: 'Fenrir', label: 'Fenrir · Deep & Resonant' },
+  { id: 'Puck', label: 'Puck · Upbeat & Lively' },
+  { id: 'Zephyr', label: 'Zephyr · Bright & Crisp' },
+  { id: 'Orus', label: 'Orus · Steady Narrative' },
+  { id: 'Leda', label: 'Leda · Soft & Gentle' },
+];
+
+export const SARVAM_V3_VOICES: TtsVoiceOption[] = [
+  { id: 'anand', label: 'Anand · Warm & Reassuring' },
+  { id: 'kavya', label: 'Kavya · Polished & Articulate' },
+  { id: 'kabir', label: 'Kabir · Rich & Cinematic' },
+  { id: 'priya', label: 'Priya · Engaging' },
+  { id: 'shubh', label: 'Shubh · Confident & Bold' },
+  { id: 'ishita', label: 'Ishita · Clear & Crisp' },
+  { id: 'mani', label: 'Mani · Calm & Composed' },
+];
+
+export const SARVAM_V4_VOICES: TtsVoiceOption[] = [
+  { id: '', label: 'Auto (Bulbul v4 Default)' },
+  { id: 'simran_en_customer', label: 'Simran · English' },
+  { id: 'shubh_enhi_ads', label: 'Shubh · Hinglish' },
+  { id: 'ishita_hi_devotional', label: 'Ishita · Hindi' },
+];
+
+export function getVoiceOptionsForTtsBinding(providerId: string, modelId: string): TtsVoiceOption[] {
+  const canon = canonicalProviderId(providerId);
+  if (canon === 'google') return GEMINI_TTS_VOICES;
+  if (canon === 'sarvam') {
+    return /v4/i.test(modelId) ? SARVAM_V4_VOICES : SARVAM_V3_VOICES;
+  }
+  return [];
+}
+
+function pcmBase64ToWavDataUrl(base64Data: string, mimeType: string): string {
+  const cleanB64 = base64Data.replace(/\s+/g, '');
+  const bin = atob(cleanB64);
+  const len = bin.length;
+  // Already a complete WAV (starts with 'RIFF') or MP3/OGG/AAC container
+  if (
+    (len >= 4 && bin.charCodeAt(0) === 0x52 && bin.charCodeAt(1) === 0x49 && bin.charCodeAt(2) === 0x46 && bin.charCodeAt(3) === 0x46) ||
+    /^audio\/(wav|x-wav|mpeg|mp3|ogg|webm|mp4|aac)/i.test(mimeType)
+  ) {
+    const safeMime = /^audio\//i.test(mimeType) ? mimeType.split(';')[0] : 'audio/wav';
+    return `data:${safeMime};base64,${cleanB64}`;
+  }
+
+  // Wrap raw 16-bit mono PCM (e.g. audio/L16;codec=pcm;rate=24000) in a 44-byte RIFF WAV header
+  const rateMatch = mimeType.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+
+  const wavBuf = new ArrayBuffer(44 + len);
+  const view = new DataView(wavBuf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + len, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, 'data');
+  view.setUint32(40, len, true);
+
+  const outBytes = new Uint8Array(wavBuf);
+  for (let i = 0; i < len; i++) outBytes[44 + i] = bin.charCodeAt(i);
+
+  let outBin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < outBytes.length; i += CHUNK) {
+    outBin += String.fromCharCode(...outBytes.subarray(i, i + CHUNK));
+  }
+  return `data:audio/wav;base64,${btoa(outBin)}`;
+}
+
+async function blobToBase64Raw(blob: Blob): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => {
+      const s = String(fr.result || '');
+      const comma = s.indexOf(',');
+      resolve(comma >= 0 ? s.slice(comma + 1) : s);
+    };
+    fr.onerror = () => reject(fr.error || new Error('Failed to read audio blob'));
+    fr.readAsDataURL(blob);
+  });
+}
+
 /**
- * Sarvam Bulbul TTS (bulbul:v4-flash with bulbul:v3 fallback) via Yantra Kosh.
- * Supports crisp en-IN & hi-IN (plus Hindi-English code-mixed prose!).
+ * Yantra Kosh Process-Mapped Text-to-Speech:
+ * Driven strictly by `koshPrefs.bindings.tts` (Google Gemini TTS, Sarvam Bulbul v4/v3, or Local Device Voice).
+ * Synthesizes at natural 1.0x cadence so client-side pitch-preserving `audio.playbackRate` gives instant speed control!
  */
 export async function koshSynthesizeSpeech(
   text: string,
   lang: 'source' | 'en' | 'hi',
-  rate: number,
-  session: KoshRuntimeSession
-): Promise<string> {
-  const sarvamKey = session.keys.sarvam;
-  if (!sarvamKey) {
-    throw new Error('Unlock a Sarvam AI key in 🔑 Yantra Kosh for Kosh TTS, or switch back to Device Voice.');
+  koshPrefs: KoshPrefs,
+  session: KoshRuntimeSession,
+  voiceSpeaker?: string
+): Promise<{ audioUri: string; engineLabel: string } | null> {
+  const binding = koshPrefs.bindings.tts || { providerId: 'google', modelId: 'gemini-3.8-flash-lite-tts' };
+  const providerId = canonicalProviderId(binding.providerId || 'google');
+  const modelId = (binding.modelId || '').trim();
+
+  if (providerId === 'local' || modelId === 'device-voice') {
+    return null;
   }
 
   const cleanText = text
@@ -1009,63 +1120,170 @@ export async function koshSynthesizeSpeech(
     .trim()
     .slice(0, 2200);
 
-  const langCode = lang === 'hi' ? 'hi-IN' : 'en-IN';
-  const pace = Math.min(2.0, Math.max(0.5, Number(rate || 1.0)));
+  if (!cleanText) throw new Error('Nothing to narrate in this passage.');
 
-  const callBulbul = async (model: 'bulbul:v4-flash' | 'bulbul:v3', speaker?: string) => {
-    const body: Record<string, unknown> = {
-      inputs: [cleanText],
-      target_language_code: langCode,
-      model,
-      pace,
-      enable_preprocessing: true,
-    };
-    if (speaker) body.speaker = speaker;
-    const res = await fetchWithTimeout(
-      'https://api.sarvam.ai/text-to-speech',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'api-subscription-key': sarvamKey,
-        },
-        body: JSON.stringify(body),
-      },
-      22000
-    );
-    if (!res.ok) {
-      const et = await res.text().catch(() => '');
-      throw new Error(`Sarvam TTS (${res.status}): ${et.slice(0, 120)}`);
+  // 1. Google Gemini TTS (gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts / gemini-3.1-flash-tts-preview)
+  if (providerId === 'google') {
+    const apiKey = session.keys.google;
+    if (!apiKey) {
+      throw new Error('Unlock a Google Gemini key in 🔑 Yantra Kosh (or map Read-Aloud TTS to Sarvam / Device Voice in Process Map).');
     }
-    const data = (await res.json()) as { audios?: string[] };
-    const b64 = data.audios?.[0];
-    if (!b64) throw new Error('Sarvam TTS returned no audio payload.');
-    return b64.startsWith('data:') ? b64 : `data:audio/wav;base64,${b64}`;
-  };
+    const chosenModel = modelId || 'gemini-3.8-flash-lite-tts';
+    const validVoice = GEMINI_TTS_VOICES.some((v) => v.id === voiceSpeaker) ? voiceSpeaker! : 'Kore';
+    const speechConfig: Record<string, unknown> = {
+      voiceConfig: {
+        prebuiltVoiceConfig: { voiceName: validVoice },
+      },
+    };
+    if (lang === 'hi') speechConfig.languageCode = 'hi-IN';
+    else if (lang === 'en') speechConfig.languageCode = 'en-IN';
 
-  try {
-    return await callBulbul('bulbul:v4-flash');
-  } catch {
-    return await callBulbul('bulbul:v3', 'shubh');
+    const callGeminiTts = async (targetModel: string) => {
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: cleanText }] }],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig,
+            },
+          }),
+        },
+        30000
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Gemini TTS (${targetModel} · ${res.status}): ${et.slice(0, 140)}`);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ inlineData?: { mimeType?: string; data?: string } }>;
+          };
+        }>;
+      };
+      const audioPart = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      const b64 = audioPart?.inlineData?.data;
+      if (!b64) throw new Error(`Gemini TTS (${targetModel}) returned no audio payload.`);
+      const mime = audioPart?.inlineData?.mimeType || 'audio/wav';
+      return {
+        audioUri: pcmBase64ToWavDataUrl(b64, mime),
+        engineLabel: `${targetModel} · ${validVoice}`,
+      };
+    };
+
+    try {
+      return await callGeminiTts(chosenModel);
+    } catch (err) {
+      const fallbackModel =
+        chosenModel === 'gemini-3.8-flash-lite-tts'
+          ? 'gemini-3.8-flash-tts'
+          : chosenModel === 'gemini-3.8-flash-tts'
+          ? 'gemini-3.1-flash-tts-preview'
+          : null;
+      if (fallbackModel) {
+        try {
+          return await callGeminiTts(fallbackModel);
+        } catch {
+          throw err;
+        }
+      }
+      throw err;
+    }
   }
+
+  // 2. Sarvam Bulbul TTS (bulbul:v4-flash / bulbul:v3)
+  if (providerId === 'sarvam') {
+    const sarvamKey = session.keys.sarvam;
+    if (!sarvamKey) {
+      throw new Error('Unlock a Sarvam AI key in 🔑 Yantra Kosh (or switch Read-Aloud TTS in Process Map).');
+    }
+    const langCode = lang === 'hi' ? 'hi-IN' : 'en-IN';
+    const requestedModel = modelId === 'bulbul:v3' ? 'bulbul:v3' : 'bulbul:v4-flash';
+
+    const callBulbul = async (model: 'bulbul:v4-flash' | 'bulbul:v3', speaker?: string) => {
+      const body: Record<string, unknown> = {
+        inputs: [cleanText],
+        target_language_code: langCode,
+        model,
+        pace: 1.0,
+        enable_preprocessing: true,
+      };
+      if (speaker) body.speaker = speaker;
+      const res = await fetchWithTimeout(
+        'https://api.sarvam.ai/text-to-speech',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'api-subscription-key': sarvamKey,
+          },
+          body: JSON.stringify(body),
+        },
+        24000
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Sarvam TTS (${model} · ${res.status}): ${et.slice(0, 120)}`);
+      }
+      const data = (await res.json()) as { audios?: string[] };
+      const b64 = data.audios?.[0];
+      if (!b64) throw new Error('Sarvam TTS returned no audio payload.');
+      return {
+        audioUri: b64.startsWith('data:') ? b64 : `data:audio/wav;base64,${b64}`,
+        engineLabel: `${model}${speaker ? ` · ${speaker}` : ''}`,
+      };
+    };
+
+    if (requestedModel === 'bulbul:v3') {
+      const v3Speaker = SARVAM_V3_VOICES.some((v) => v.id === voiceSpeaker) ? voiceSpeaker! : 'anand';
+      return await callBulbul('bulbul:v3', v3Speaker);
+    }
+
+    const v4Speaker = SARVAM_V4_VOICES.some((v) => v.id === voiceSpeaker && v.id) ? voiceSpeaker : undefined;
+    try {
+      return await callBulbul('bulbul:v4-flash', v4Speaker);
+    } catch {
+      return await callBulbul('bulbul:v3', 'anand');
+    }
+  }
+
+  throw new Error(`TTS provider "${providerId}" is not supported yet — switch Read-Aloud Narration (TTS) in 🔑 Yantra Kosh → 3. Process Map.`);
 }
 
 /**
- * Shruti Spoken Reflection Transcription via Yantra Kosh:
- * 1. Sarvam Saaras v4 (mode="codemix" — ideal for English + Hindi!) if Sarvam key is unlocked.
- * 2. Groq Whisper / OpenAI Whisper if Groq or OpenAI key is unlocked.
+ * Yantra Kosh Process-Mapped Shruti Spoken Reflection Transcription:
+ * Driven strictly by `koshPrefs.bindings.stt` (Sarvam Saaras/Dictate, Google Gemini Audio, Groq Whisper, OpenAI Whisper, or Device Mic).
  */
 export async function koshTranscribeShrutiAudio(
   audioBlob: Blob,
+  koshPrefs: KoshPrefs,
   session: KoshRuntimeSession
 ): Promise<{ transcript: string; engine: string }> {
+  const binding = koshPrefs.bindings.stt || { providerId: 'sarvam', modelId: 'saaras:v4' };
+  const providerId = canonicalProviderId(binding.providerId || 'sarvam');
+  const modelId = (binding.modelId || '').trim();
   const ext = audioBlob.type.includes('mp4') ? 'm4a' : audioBlob.type.includes('wav') ? 'wav' : 'webm';
 
-  if (session.keys.sarvam) {
+  if (providerId === 'local' || modelId === 'device-mic') {
+    throw new Error('Shruti STT is mapped to Device Mic ($0 Local).');
+  }
+
+  // 1. Sarvam AI (Saaras v4 / Saaras v3 / Dictate v1)
+  if (providerId === 'sarvam') {
+    if (!session.keys.sarvam) {
+      throw new Error('Sarvam key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+    }
+    const chosenModel = modelId || 'saaras:v4';
     const fd = new FormData();
     fd.append('file', audioBlob, `shruti.${ext}`);
-    fd.append('model', 'saaras:v4');
-    fd.append('mode', 'codemix');
+    fd.append('model', chosenModel);
+    if (chosenModel.startsWith('saaras')) {
+      fd.append('mode', 'codemix');
+    }
     fd.append('language_code', 'unknown');
 
     const res = await fetchWithTimeout(
@@ -1077,18 +1295,86 @@ export async function koshTranscribeShrutiAudio(
       },
       25000
     );
-    if (res.ok) {
-      const data = (await res.json()) as { transcript?: string };
-      if (data.transcript?.trim()) {
-        return { transcript: data.transcript.trim(), engine: 'Sarvam Saaras v4 (Codemix)' };
+    if (!res.ok) {
+      const et = await res.text().catch(() => '');
+      throw new Error(`Sarvam STT (${chosenModel} · ${res.status}): ${et.slice(0, 120)}`);
+    }
+    const data = (await res.json()) as { transcript?: string };
+    if (data.transcript?.trim()) {
+      return { transcript: data.transcript.trim(), engine: `Sarvam ${chosenModel}` };
+    }
+    throw new Error('Sarvam STT returned an empty transcript.');
+  }
+
+  // 2. Google Gemini Audio Transcription (gemini-3.8-flash / gemini-3.5-transcribe / gemini-3.5-flash-lite)
+  if (providerId === 'google') {
+    if (!session.keys.google) {
+      throw new Error('Google Gemini key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+    }
+    const chosenModel = modelId || 'gemini-3.8-flash';
+    const b64Audio = await blobToBase64Raw(audioBlob);
+    const mimeType = (audioBlob.type || 'audio/webm').split(';')[0];
+
+    const callGeminiStt = async (targetModel: string) => {
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(session.keys.google)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: 'Transcribe this spoken reflection accurately and verbatim. If the speaker switches between English and Hindi (Hinglish), write Hindi words in natural Latin script (codemix) unless spoken purely in Hindi. Return ONLY the clean transcript text with punctuation and no commentary.',
+                  },
+                  {
+                    inlineData: { mimeType, data: b64Audio },
+                  },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.1 },
+          }),
+        },
+        28000
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Gemini STT (${targetModel} · ${res.status}): ${et.slice(0, 120)}`);
       }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join(' ').trim();
+      if (!text) throw new Error(`Gemini STT (${targetModel}) returned empty text.`);
+      return { transcript: text, engine: `Google ${targetModel}` };
+    };
+
+    try {
+      return await callGeminiStt(chosenModel);
+    } catch (err) {
+      if (chosenModel !== 'gemini-3.8-flash') {
+        try {
+          return await callGeminiStt('gemini-3.8-flash');
+        } catch {
+          throw err;
+        }
+      }
+      throw err;
     }
   }
 
-  if (session.keys.groq) {
+  // 3. Groq Whisper
+  if (providerId === 'groq') {
+    if (!session.keys.groq) {
+      throw new Error('Groq key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+    }
+    const chosenModel = modelId || 'whisper-large-v3-turbo';
     const fd = new FormData();
     fd.append('file', audioBlob, `shruti.${ext}`);
-    fd.append('model', 'whisper-large-v3-turbo');
+    fd.append('model', chosenModel);
     const res = await fetchWithTimeout(
       'https://api.groq.com/openai/v1/audio/transcriptions',
       {
@@ -1098,18 +1384,26 @@ export async function koshTranscribeShrutiAudio(
       },
       25000
     );
-    if (res.ok) {
-      const data = (await res.json()) as { text?: string };
-      if (data.text?.trim()) {
-        return { transcript: data.text.trim(), engine: 'Groq Whisper' };
-      }
+    if (!res.ok) {
+      const et = await res.text().catch(() => '');
+      throw new Error(`Groq STT (${res.status}): ${et.slice(0, 120)}`);
     }
+    const data = (await res.json()) as { text?: string };
+    if (data.text?.trim()) {
+      return { transcript: data.text.trim(), engine: `Groq ${chosenModel}` };
+    }
+    throw new Error('Groq Whisper returned an empty transcript.');
   }
 
-  if (session.keys.openai) {
+  // 4. OpenAI Whisper
+  if (providerId === 'openai') {
+    if (!session.keys.openai) {
+      throw new Error('OpenAI key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+    }
+    const chosenModel = modelId || 'whisper-1';
     const fd = new FormData();
     fd.append('file', audioBlob, `shruti.${ext}`);
-    fd.append('model', 'whisper-1');
+    fd.append('model', chosenModel);
     const res = await fetchWithTimeout(
       'https://api.openai.com/v1/audio/transcriptions',
       {
@@ -1119,15 +1413,18 @@ export async function koshTranscribeShrutiAudio(
       },
       25000
     );
-    if (res.ok) {
-      const data = (await res.json()) as { text?: string };
-      if (data.text?.trim()) {
-        return { transcript: data.text.trim(), engine: 'OpenAI Whisper' };
-      }
+    if (!res.ok) {
+      const et = await res.text().catch(() => '');
+      throw new Error(`OpenAI STT (${res.status}): ${et.slice(0, 120)}`);
     }
+    const data = (await res.json()) as { text?: string };
+    if (data.text?.trim()) {
+      return { transcript: data.text.trim(), engine: `OpenAI ${chosenModel}` };
+    }
+    throw new Error('OpenAI Whisper returned an empty transcript.');
   }
 
-  throw new Error('No STT key (Sarvam / Groq / OpenAI) unlocked in Yantra Kosh.');
+  throw new Error(`STT provider "${providerId}" is not supported yet — switch Shruti STT in 🔑 Yantra Kosh → 3. Process Map.`);
 }
 
 /**

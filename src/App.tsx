@@ -351,6 +351,42 @@ export const App: React.FC = () => {
     }
   };
 
+  // Soft-keyboard aware viewport tracking (Android Fold APK + iOS/iPadOS Safari PWA)
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const syncViewport = () => {
+      const h = vv ? vv.height : window.innerHeight;
+      document.documentElement.style.setProperty('--vvh', `${Math.round(h)}px`);
+      const kbOpen = vv ? window.innerHeight - vv.height > 120 : false;
+      document.body.classList.toggle('kb-open', kbOpen);
+    };
+    const onFocusIn = (ev: FocusEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      if (target.matches('input, textarea, select') && target.closest('.modal-sheet')) {
+        window.setTimeout(() => {
+          try {
+            target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          } catch {
+            // Ignore
+          }
+        }, 220);
+      }
+    };
+    syncViewport();
+    vv?.addEventListener('resize', syncViewport);
+    vv?.addEventListener('scroll', syncViewport);
+    window.addEventListener('resize', syncViewport);
+    document.addEventListener('focusin', onFocusIn);
+    return () => {
+      vv?.removeEventListener('resize', syncViewport);
+      vv?.removeEventListener('scroll', syncViewport);
+      window.removeEventListener('resize', syncViewport);
+      document.removeEventListener('focusin', onFocusIn);
+      document.body.classList.remove('kb-open');
+    };
+  }, []);
+
   // 1-tap Shared Kosh Invite deep link (#invite=YKINV1:... or ?invite=...) + OS Share Sheet
   useEffect(() => {
     const rawHashOrSearch = `${window.location.hash || ''} ${window.location.search || ''}`;
@@ -1539,7 +1575,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.17"
+          version="1.0.18"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}

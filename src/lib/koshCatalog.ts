@@ -27,14 +27,41 @@ export function getBundledCatalog(): KoshCatalog {
 
 function ensureBuiltInMediaProviders(catalog: KoshCatalog): KoshCatalog {
   const bundled = getBundledCatalog();
-  const hasUnsplash = (catalog.providers || []).some((p) => canonicalProviderId(p.id) === 'unsplash');
-  if (hasUnsplash) return catalog;
-  const bundledUnsplash = (bundled.providers || []).find((p) => canonicalProviderId(p.id) === 'unsplash');
-  if (!bundledUnsplash) return catalog;
-  return {
-    ...catalog,
-    providers: [...(catalog.providers || []), bundledUnsplash],
-  };
+  const providers = (catalog.providers || []).map((p) => {
+    const canon = canonicalProviderId(p.id);
+    const bundledMatch = (bundled.providers || []).find((bp) => canonicalProviderId(bp.id) === canon);
+    if (!bundledMatch) return p;
+    const families = [...(p.families || [])];
+    // Merge critical audio/TTS/STT families if remote catalog predates them
+    for (const bf of bundledMatch.families || []) {
+      const bfCaps = bf.capabilities || [];
+      if (bfCaps.includes('tts') || bfCaps.includes('transcription')) {
+        const existingIdx = families.findIndex((f) => f.id === bf.id);
+        if (existingIdx === -1) {
+          families.push(bf);
+        } else {
+          const ex = families[existingIdx];
+          const exIds = new Set((ex.models || []).map((m) => m.id));
+          const mergedModels = [...(ex.models || [])];
+          for (const bm of bf.models || []) {
+            if (!exIds.has(bm.id)) mergedModels.push(bm);
+          }
+          families[existingIdx] = { ...ex, models: mergedModels };
+        }
+      }
+    }
+    return { ...p, families };
+  });
+
+  // Ensure Unsplash & Local providers exist even if omitted from remote catalog
+  for (const requiredId of ['unsplash', 'local']) {
+    if (!providers.some((p) => canonicalProviderId(p.id) === requiredId)) {
+      const bp = (bundled.providers || []).find((p) => canonicalProviderId(p.id) === requiredId);
+      if (bp) providers.push(bp);
+    }
+  }
+
+  return { ...catalog, providers };
 }
 
 export async function loadKoshCatalog(forceRefresh = false): Promise<{
@@ -135,7 +162,7 @@ export function getModelsForProvider(
   catalog: KoshCatalog,
   providerId: string,
   liveOpenRouterModels: KoshCatalogModel[] = [],
-  capabilityFilter?: 'image_gen' | 'chat' | 'translation',
+  capabilityFilter?: 'image_gen' | 'chat' | 'translation' | 'tts' | 'transcription',
   liveOpenRouterImageModels: KoshCatalogModel[] = []
 ): KoshCatalogModel[] {
   const canon = canonicalProviderId(providerId);
@@ -159,6 +186,61 @@ export function getModelsForProvider(
       }
     }
     return out;
+  }
+
+  if (capabilityFilter === 'tts') {
+    if (canon === 'google') {
+      const gTts: KoshCatalogModel[] = [
+        { id: 'gemini-3.8-flash-lite-tts', name: 'Gemini 3.8 Flash-Lite TTS (Fast Read-Aloud · 103 langs)', capabilities: ['tts'] },
+        { id: 'gemini-3.8-flash-tts', name: 'Gemini 3.8 Flash TTS (Studio Narration · 132 langs)', capabilities: ['tts'] },
+        { id: 'gemini-3.1-flash-tts-preview', name: 'Gemini 3.1 Flash TTS (Preview)', capabilities: ['tts'] },
+      ];
+      for (const m of gTts) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'sarvam') {
+      const sTts: KoshCatalogModel[] = [
+        { id: 'bulbul:v4-flash', name: 'Bulbul v4 Flash (200+ Personas · Indic & Hinglish)', capabilities: ['tts'] },
+        { id: 'bulbul:v3', name: 'Bulbul v3 (37 Classic Speakers · Indic & English)', capabilities: ['tts'] },
+      ];
+      for (const m of sTts) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'local') {
+      const lTts: KoshCatalogModel[] = [
+        { id: 'device-voice', name: 'Device Voice ($0 Local OS/Browser Speech)', capabilities: ['tts'] },
+      ];
+      for (const m of lTts) { seen.add(m.id); out.push(m); }
+    }
+  }
+
+  if (capabilityFilter === 'transcription') {
+    if (canon === 'sarvam') {
+      const sStt: KoshCatalogModel[] = [
+        { id: 'saaras:v4', name: 'Saaras v4 (Codemix EN+HI · Recommended)', capabilities: ['transcription'] },
+        { id: 'saaras:v3', name: 'Saaras v3 (Indic STT)', capabilities: ['transcription'] },
+        { id: 'dictate-v1', name: 'Sarvam Dictate v1 (Clean Dictation)', capabilities: ['transcription'] },
+      ];
+      for (const m of sStt) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'google') {
+      const gStt: KoshCatalogModel[] = [
+        { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Multilingual Audio STT)', capabilities: ['transcription'] },
+        { id: 'gemini-3.5-transcribe', name: 'Gemini 3.5 Transcribe', capabilities: ['transcription'] },
+        { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite (Fast Audio STT)', capabilities: ['transcription'] },
+      ];
+      for (const m of gStt) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'groq') {
+      const qStt: KoshCatalogModel[] = [
+        { id: 'whisper-large-v3-turbo', name: 'Whisper Large v3 Turbo (Groq)', capabilities: ['transcription'] },
+      ];
+      for (const m of qStt) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'openai') {
+      const oStt: KoshCatalogModel[] = [
+        { id: 'whisper-1', name: 'Whisper-1 (OpenAI)', capabilities: ['transcription'] },
+      ];
+      for (const m of oStt) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'local') {
+      const lStt: KoshCatalogModel[] = [
+        { id: 'device-mic', name: 'Device Mic ($0 Local SpeechRecognition)', capabilities: ['transcription'] },
+      ];
+      for (const m of lStt) { seen.add(m.id); out.push(m); }
+    }
   }
 
   if (canon === 'google' && capabilityFilter === 'image_gen') {

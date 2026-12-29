@@ -39,6 +39,11 @@ if (fs.existsSync(manifestPath)) {
     }
   }
 
+  // Ensure MainActivity resizes cleanly above Gboard/soft keyboard on Pixel Fold & Android tablets
+  if (!manifest.includes('android:windowSoftInputMode')) {
+    manifest = manifest.replace('<activity', '<activity\n            android:windowSoftInputMode="adjustResize"');
+  }
+
   let extraFilters = '';
 
   if (!manifest.includes('android.intent.action.SEND')) {
@@ -136,8 +141,10 @@ public class MainActivity extends BridgeActivity {
                         | WindowInsetsCompat.Type.displayCutout()
                         | WindowInsetsCompat.Type.captionBar()
                 );
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
                 int extraTop = bars.top > 0 ? Math.round(6 * getResources().getDisplayMetrics().density) : 0;
-                view.setPadding(bars.left, bars.top + extraTop, bars.right, bars.bottom);
+                int bottomPad = Math.max(bars.bottom, ime.bottom);
+                view.setPadding(bars.left, bars.top + extraTop, bars.right, bottomPad);
                 return WindowInsetsCompat.CONSUMED;
             });
             ViewCompat.requestApplyInsets(contentRoot);

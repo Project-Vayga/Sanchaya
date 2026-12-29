@@ -8,6 +8,7 @@ const KOSH_PREFS_KEY = 'sanchaya_kosh_prefs_v2';
 const LEGACY_KOSH_PREFS_KEY = 'sanchaya_kosh_prefs_v1';
 const LOCAL_VAULT_ENVELOPE_KEY = 'sanchaya_local_yantra_vault_v2';
 const LOCAL_INVITE_CACHE_KEY = 'sanchaya_local_yantra_invite_v1';
+const PERSONAL_KEY_OVERRIDES_KEY = 'sanchaya_personal_key_overrides_v1';
 const SAVED_VAULT_PASSPHRASES_KEY = 'sutra_saved_vault_passphrases_v2';
 const LEGACY_V3_KEY_VAULT = 'sanchaya_keys_v1';
 const GOOGLE_DRIVE_SCOPES =
@@ -258,15 +259,66 @@ export async function redeemSharedInvitation(
     }
   }
 
+  const sharedKeys = extractKeysFromPayload(payload);
+  const personalOverrides = loadPersonalKeyOverrides();
+  const mergedKeys = { ...sharedKeys, ...personalOverrides };
+
   return {
     accessMode: 'shared',
     vaultName: env.label || 'Shared Access',
     vaultSource: 'invite',
     inviteLabel: env.label,
     inviteExpiresAt: env.expiresAt,
-    keys: extractKeysFromPayload(payload),
+    keys: mergedKeys,
+    sharedKeys,
+    personalOverrideIds: Object.keys(personalOverrides),
     rawPayload: null,
   };
+}
+
+
+export function loadPersonalKeyOverrides(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(PERSONAL_KEY_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed || {})) {
+      if (typeof v === 'string' && v.trim()) {
+        out[canonicalProviderId(k)] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function savePersonalKeyOverrides(overrides: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(overrides || {})) {
+    if (typeof v === 'string' && v.trim()) {
+      clean[canonicalProviderId(k)] = v.trim();
+    }
+  }
+  try {
+    if (Object.keys(clean).length === 0) {
+      window.localStorage.removeItem(PERSONAL_KEY_OVERRIDES_KEY);
+    } else {
+      window.localStorage.setItem(PERSONAL_KEY_OVERRIDES_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+  return clean;
+}
+
+export function clearPersonalKeyOverrides(): void {
+  try {
+    window.localStorage.removeItem(PERSONAL_KEY_OVERRIDES_KEY);
+  } catch {
+    // Ignore
+  }
 }
 
 export function clearCachedInvite(): void {
