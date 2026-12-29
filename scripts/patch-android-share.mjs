@@ -343,6 +343,15 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void openExternalUrl(final String url) {
             runOnUiThread(() -> {
+                if (url == null || url.isEmpty()) return;
+                if (url.startsWith("mailto:") || url.startsWith("https://wa.me/") || url.startsWith("whatsapp:")) {
+                    try {
+                        Intent appIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(appIntent);
+                        return;
+                    } catch (Exception ignored) {}
+                }
                 try {
                     CustomTabColorSchemeParams colors = new CustomTabColorSchemeParams.Builder()
                         .setToolbarColor(Color.parseColor("#FAF8F3"))

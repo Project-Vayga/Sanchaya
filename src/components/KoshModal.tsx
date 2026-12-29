@@ -41,6 +41,8 @@ interface KoshModalProps {
   onClose: () => void;
   onRefreshCatalog: () => Promise<void>;
   onUpdatePrefs: (next: KoshPrefs, syncToDrive?: boolean) => void;
+  initialInviteCode?: string | null;
+  onConsumeInitialInvite?: () => void;
   onUpdateSession: (next: KoshRuntimeSession) => void;
   onLockVault: () => void;
 }
@@ -94,11 +96,13 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   onClose,
   onRefreshCatalog,
   onUpdatePrefs,
+  initialInviteCode,
+  onConsumeInitialInvite,
   onUpdateSession,
   onLockVault,
 }) => {
   const [tab, setTab] = useState<'vault' | 'keys' | 'process' | 'invite'>(
-    session.accessMode === 'locked' ? 'vault' : 'process'
+    initialInviteCode ? 'invite' : session.accessMode === 'locked' ? 'vault' : 'process'
   );
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -128,13 +132,25 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const [showApiKey, setShowApiKey] = useState(false);
 
   const [inviteLabel, setInviteLabel] = useState('Family / Friend Sanchaya Access');
+  const [inviteRecipient, setInviteRecipient] = useState('');
   const [inviteProviders, setInviteProviders] = useState<string[]>(() => Object.keys(session.keys));
-  const [inviteDays, setInviteDays] = useState(30);
+  const [inviteDays, setInviteDays] = useState(0);
   const [invitePass, setInvitePass] = useState('');
   const [generatedCode, setGeneratedCode] = useState('');
-  const [redeemCode, setRedeemCode] = useState('');
+  const [redeemCode, setRedeemCode] = useState(() => initialInviteCode || '');
   const [redeemPass, setRedeemPass] = useState('');
   const inviteFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (initialInviteCode) {
+      setTab('invite');
+      setRedeemCode(initialInviteCode);
+      setStatus({
+        ok: true,
+        msg: 'Invitation loaded from link! Enter the share passphrase sent separately and tap Unlock Shared Access.',
+      });
+    }
+  }, [initialInviteCode]);
 
   const localSavedVault = loadLocalEncryptedVault();
   const keyProviders = catalog.providers.filter((p) => p.protocol !== 'local');
@@ -455,6 +471,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
         rememberOnDevice ? 'device' : 'session'
       );
       onUpdateSession(sharedSession);
+      onConsumeInitialInvite?.();
       setRedeemCode('');
       setRedeemPass('');
       setStatus({
@@ -481,6 +498,105 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   ];
 
   const selectedHasSavedPass = selectedVaultChoice ? Boolean(readSharedPassphrase(selectedVaultChoice.name)) : false;
+
+  const SANCHAYA_APP_URL = 'https://project-vayga.github.io/Sanchaya/';
+
+  const buildInviteLink = (code: string) =>
+    `${SANCHAYA_APP_URL}#invite=${encodeURIComponent(code)}`;
+
+  const buildShareMessage = (code: string, compact = false) => {
+    const link = buildInviteLink(code);
+    const expiryLine = inviteDays > 0 ? ` (valid ${inviteDays} days)` : '';
+    if (compact) {
+      return `Sanchaya Invite${expiryLine}\nTap to open & unlock:\n${link}\n\n(I'll send the passphrase separately.)`;
+    }
+    return [
+      `You're invited to Sanchaya${inviteLabel.trim() ? ` (${inviteLabel.trim()})` : ''}${expiryLine}!`,
+      '',
+      `1. Open Sanchaya (1-tap invite link):`,
+      link,
+      '',
+      `Tip for iPhone/iPad: open ${SANCHAYA_APP_URL} in Safari → Share → Add to Home Screen first, then tap 🔑 Kosh → 4. Share and paste this link or code.`,
+      '',
+      `I will send the share passphrase separately.`,
+    ].join('\n');
+  };
+
+  const parseRecipient = (raw: string): { email: string; phoneDigits: string } => {
+    const trimmed = raw.trim();
+    if (!trimmed) return { email: '', phoneDigits: '' };
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      return { email: trimmed, phoneDigits: '' };
+    }
+    let digits = trimmed.replace(/[^\d]/g, '');
+    // Convenience: if 10-digit Indian mobile entered without country code, prefix 91
+    if (digits.length === 10 && /^[6-9]/.test(digits)) {
+      digits = `91${digits}`;
+    } else {
+      digits = digits.replace(/^0+/, '');
+    }
+    return { email: '', phoneDigits: digits.length >= 8 ? digits : '' };
+  };
+
+  const handleShareViaWhatsApp = async () => {
+    if (!generatedCode) return;
+    const { phoneDigits } = parseRecipient(inviteRecipient);
+    const fullMsg = buildShareMessage(generatedCode, false);
+    const compactMsg = buildShareMessage(generatedCode, true);
+    const base = phoneDigits ? `https://wa.me/${phoneDigits}` : 'https://wa.me/';
+    const encodedCompact = encodeURIComponent(compactMsg);
+    const waUrl = `${base}?text=${encodedCompact}`;
+
+    // Always copy full invite message to clipboard too in case WhatsApp truncates very long multi-key URLs
+    try { await navigator.clipboard?.writeText(fullMsg); } catch { /* ignore */ }
+
+    if (waUrl.length > 2000) {
+      const shortNotice = encodeURIComponent(
+        `Sanchaya App: ${SANCHAYA_APP_URL}\n(Paste the copied invite message here — passphrase sent separately.)`
+      );
+      openExternalBrowserUrl(`${base}?text=${shortNotice}`);
+      setStatus({
+        ok: true,
+        msg: 'Full invite link & message copied to clipboard (long multi-key invite) — paste directly into WhatsApp, then send passphrase separately.',
+      });
+      return;
+    }
+
+    openExternalBrowserUrl(waUrl);
+    setStatus({
+      ok: true,
+      msg: phoneDigits
+        ? `Opening WhatsApp for +${phoneDigits} with your Sanchaya invite link. Send the passphrase in a separate message.`
+        : 'Opening WhatsApp contact picker with your Sanchaya invite link. Send the passphrase separately.',
+    });
+  };
+
+  const handleShareViaEmail = async () => {
+    if (!generatedCode) return;
+    const { email } = parseRecipient(inviteRecipient);
+    const subject = `Sanchaya Invite${inviteLabel.trim() ? ` — ${inviteLabel.trim()}` : ''}`;
+    const body = buildShareMessage(generatedCode, false);
+    try { await navigator.clipboard?.writeText(body); } catch { /* ignore */ }
+    const mailtoUrl = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    openExternalBrowserUrl(mailtoUrl);
+    setStatus({
+      ok: true,
+      msg: email
+        ? `Opening Email draft to ${email} (also copied to clipboard). Send the passphrase separately.`
+        : 'Opening Email draft with your Sanchaya invite link (also copied to clipboard). Send the passphrase separately.',
+    });
+  };
+
+  const handleCopyFullMessage = async () => {
+    if (!generatedCode) return;
+    const body = buildShareMessage(generatedCode, false);
+    try {
+      await navigator.clipboard?.writeText(body);
+      setStatus({ ok: true, msg: 'Copied Sanchaya link + 1-tap invite message! Send the passphrase separately.' });
+    } catch {
+      setStatus({ ok: false, msg: 'Clipboard blocked — select and copy from the link box above.' });
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -861,12 +977,24 @@ export const KoshModal: React.FC<KoshModalProps> = ({
             <div className="kosh-box form-stack">
               <div className="section-kicker">REDEEM SHARED INVITATION</div>
               <p className="modal-desc" style={{ margin: 0 }}>
-                Paste an invite code (<code>YKINV1:…</code>) or load a <code>.yantra-invite</code> file from the vault owner.
+                Paste the invite link, WhatsApp message, or <code>YKINV1:…</code> code from the sender, then enter the share passphrase.
               </p>
-              <textarea rows={3} value={redeemCode} onChange={(e) => setRedeemCode(e.target.value)} placeholder="Paste YKINV1:... invite code" />
-              <input type="password" value={redeemPass} onChange={(e) => setRedeemPass(e.target.value)} placeholder="Invitation share passphrase" />
+              <textarea
+                rows={3}
+                value={redeemCode}
+                onChange={(e) => setRedeemCode(e.target.value)}
+                placeholder="Paste Sanchaya invite link, WhatsApp message, or YKINV1:... code"
+              />
+              <input
+                type="password"
+                value={redeemPass}
+                onChange={(e) => setRedeemPass(e.target.value)}
+                placeholder="Invitation share passphrase"
+              />
               <div className="inline-wrap">
-                <button type="button" className="primary-btn" onClick={handleRedeemInvite} disabled={busy}>Unlock Shared Access</button>
+                <button type="button" className="primary-btn" onClick={handleRedeemInvite} disabled={busy}>
+                  Unlock Shared Access
+                </button>
                 <input
                   ref={inviteFileRef}
                   type="file"
@@ -878,7 +1006,9 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                     if (f) setRedeemCode(await f.text());
                   }}
                 />
-                <button type="button" className="pill" onClick={() => inviteFileRef.current?.click()}>Load File</button>
+                <button type="button" className="pill" onClick={() => inviteFileRef.current?.click()}>
+                  Load File
+                </button>
               </div>
             </div>
 
@@ -886,9 +1016,18 @@ export const KoshModal: React.FC<KoshModalProps> = ({
               <div className="kosh-box form-stack">
                 <div className="section-kicker">SHARE KEYS VIA ENCRYPTED INVITE (OWNED)</div>
                 <p className="modal-desc" style={{ margin: 0 }}>
-                  Recipients get working AI features without seeing or exporting your raw API keys.
+                  Generate a 1-tap encrypted Sanchaya link and send it directly via WhatsApp or Email. Recipients never see your raw API keys.
                 </p>
-                <input value={inviteLabel} onChange={(e) => setInviteLabel(e.target.value)} placeholder="Recipient label (e.g. Priti iPad)" />
+                <input
+                  value={inviteLabel}
+                  onChange={(e) => setInviteLabel(e.target.value)}
+                  placeholder="Recipient label (e.g. Family iPad)"
+                />
+                <input
+                  value={inviteRecipient}
+                  onChange={(e) => setInviteRecipient(e.target.value)}
+                  placeholder="Optional: Recipient Email or WhatsApp number (e.g. +91 98… or name@email.com)"
+                />
                 <div className="tag-cloud">
                   {unlockedProviderIds.map((pid) => {
                     const on = inviteProviders.includes(pid);
@@ -907,39 +1046,51 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                   })}
                 </div>
                 <div className="two-inputs">
-                  <input type="password" value={invitePass} onChange={(e) => setInvitePass(e.target.value)} placeholder="Share passphrase" />
-                  <input type="number" min={0} max={365} value={inviteDays} onChange={(e) => setInviteDays(Number(e.target.value))} placeholder="Expiry days (0 = never)" />
+                  <input
+                    type="password"
+                    value={invitePass}
+                    onChange={(e) => setInvitePass(e.target.value)}
+                    placeholder="Share passphrase (min 4 chars)"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={inviteDays}
+                    onChange={(e) => setInviteDays(Number(e.target.value))}
+                    placeholder="Expiry days (0 = never)"
+                  />
                 </div>
-                <button type="button" className="primary-btn" onClick={handleCreateInvite} disabled={busy}>Generate Invite Code</button>
+                <button type="button" className="primary-btn" onClick={handleCreateInvite} disabled={busy}>
+                  Generate Invite Code &amp; Link
+                </button>
                 {generatedCode && (
-                  <div className="form-stack">
-                    <textarea rows={3} readOnly value={generatedCode} />
+                  <div className="form-stack invite-ready-box">
+                    <div className="section-kicker">READY TO SEND (PASSPHRASE NOT INCLUDED)</div>
+                    <textarea rows={3} readOnly value={buildInviteLink(generatedCode)} />
                     <div className="inline-wrap">
+                      <button type="button" className="primary-btn" onClick={handleShareViaWhatsApp}>
+                        💬 Send via WhatsApp
+                      </button>
+                      <button type="button" className="pill active" onClick={handleShareViaEmail}>
+                        ✉ Send via Email
+                      </button>
+                      <button type="button" className="pill" onClick={handleCopyFullMessage}>
+                        📋 Copy Message
+                      </button>
                       <button
                         type="button"
-                        className="pill"
+                        className="text-btn"
                         onClick={() => {
                           navigator.clipboard?.writeText(generatedCode);
-                          setStatus({ ok: true, msg: 'Invite code copied — send passphrase separately.' });
+                          setStatus({ ok: true, msg: 'Raw YKINV1 code copied — send passphrase separately.' });
                         }}
                       >
-                        Copy Code
+                        Copy Code Only
                       </button>
-                      <button
-                        type="button"
-                        className="pill"
-                        onClick={() => {
-                          const blob = new Blob([generatedCode], { type: 'text/plain' });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = `${inviteLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'sanchaya'}.yantra-invite`;
-                          a.click();
-                          window.setTimeout(() => URL.revokeObjectURL(url), 3000);
-                        }}
-                      >
-                        ↓ Save .yantra-invite
-                      </button>
+                    </div>
+                    <div className="row-meta">
+                      Tapping the link opens Sanchaya directly to Unlock Shared Access with the invite pre-filled. Share the passphrase in a separate message.
                     </div>
                   </div>
                 )}

@@ -193,12 +193,45 @@ export async function createSharedInvitation(params: {
   return { envelope, compactCode };
 }
 
+export function extractInviteCodeFromInput(rawInput: string): string {
+  const raw = (rawInput || '').trim();
+  if (!raw) return '';
+
+  // Check for #invite= or ?invite= inside a URL or pasted message
+  const paramMatch = raw.match(/(?:[#?&])invite=([^\s&]+)/i);
+  if (paramMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(paramMatch[1]).trim();
+      if (decoded.startsWith('YKINV1:')) return decoded;
+    } catch {
+      if (paramMatch[1].startsWith('YKINV1:')) return paramMatch[1].trim();
+    }
+  }
+
+  // Check for a raw YKINV1:... token embedded anywhere in pasted text
+  const tokenMatch = raw.match(/YKINV1:[A-Za-z0-9+/=_-]+/);
+  if (tokenMatch?.[0]) return tokenMatch[0];
+
+  // Attempt URL-decoded fallback
+  if (raw.includes('YKINV1%3A') || raw.includes('ykinv1%3a')) {
+    try {
+      const decoded = decodeURIComponent(raw);
+      const decMatch = decoded.match(/YKINV1:[A-Za-z0-9+/=_-]+/);
+      if (decMatch?.[0]) return decMatch[0];
+    } catch {
+      // Ignore
+    }
+  }
+
+  return raw;
+}
+
 export async function redeemSharedInvitation(
   rawCodeOrJson: string,
   sharePassphrase: string,
   remember: 'none' | 'session' | 'device' = 'device'
 ): Promise<KoshRuntimeSession> {
-  const trimmed = rawCodeOrJson.trim();
+  const trimmed = extractInviteCodeFromInput(rawCodeOrJson);
   const env: YantraInviteEnvelope = trimmed.startsWith('YKINV1:')
     ? (JSON.parse(new TextDecoder().decode(b64ToBytes(trimmed.slice('YKINV1:'.length)))) as YantraInviteEnvelope)
     : (JSON.parse(trimmed) as YantraInviteEnvelope);

@@ -14,6 +14,7 @@ import {
   loadLegacyOpenRouterKey,
   requestGoogleDriveToken,
   saveKoshPrefs,
+  extractInviteCodeFromInput,
   tryAutoUnlockSavedSession,
 } from './lib/koshVault';
 import {
@@ -123,6 +124,7 @@ export const App: React.FC = () => {
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [importDefaultMode, setImportDefaultMode] = useState<'file' | 'url' | 'manual'>('file');
   const [prefillShare, setPrefillShare] = useState<{ url?: string; title?: string; text?: string } | null>(null);
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(null);
   const [exportInitialIds, setExportInitialIds] = useState<string[]>([]);
 
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
@@ -349,8 +351,18 @@ export const App: React.FC = () => {
     }
   };
 
-  // OS Share Sheet (Web Share Target + Android Capacitor Share Intent)
+  // 1-tap Shared Kosh Invite deep link (#invite=YKINV1:... or ?invite=...) + OS Share Sheet
   useEffect(() => {
+    const rawHashOrSearch = `${window.location.hash || ''} ${window.location.search || ''}`;
+    if (/(?:[#?&])invite=/i.test(rawHashOrSearch) || rawHashOrSearch.includes('YKINV1')) {
+      const extractedInvite = extractInviteCodeFromInput(rawHashOrSearch);
+      if (extractedInvite && extractedInvite.startsWith('YKINV1:')) {
+        setPendingInviteCode(extractedInvite);
+        pushSnapshot({ modal: 'kosh' });
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+    }
+
     const params = new URLSearchParams(window.location.search);
     const sharedUrl = params.get('url') || undefined;
     const sharedTitle = params.get('title') || undefined;
@@ -1413,7 +1425,12 @@ export const App: React.FC = () => {
           prefs={koshPrefs}
           session={koshSession}
           googleDriveActive={vault.vaultConfig.provider === 'google'}
-          onClose={stepBack}
+          initialInviteCode={pendingInviteCode}
+          onConsumeInitialInvite={() => setPendingInviteCode(null)}
+          onClose={() => {
+            setPendingInviteCode(null);
+            stepBack();
+          }}
           onRefreshCatalog={async () => {
             const res = await loadKoshCatalog(true);
             setKoshCatalog(res.catalog);
@@ -1522,7 +1539,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.16"
+          version="1.0.17"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
