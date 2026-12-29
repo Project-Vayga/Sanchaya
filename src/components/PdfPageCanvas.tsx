@@ -8,6 +8,7 @@ import type {
   PdfFitMode,
   SketchStroke,
 } from '../types/sanchaya';
+import { buildSmoothSvgPath, isPointNearStroke, resolveStrokePixelWidth } from '../lib/inkUtils';
 
 export type PdfDocHandle = Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']>;
 type PdfRenderTask = ReturnType<Awaited<ReturnType<PdfDocHandle['getPage']>>['render']>;
@@ -25,7 +26,8 @@ interface PdfPageCanvasProps {
   sketchMode?: boolean;
   markupTool?: 'pen' | 'highlighter' | 'eraser';
   markupColor?: string;
-  markupSize?: 'fine' | 'med' | 'broad';
+  markupWidthPx?: number;
+  markerStraight?: boolean;
   pageSketches?: SketchStroke[];
   onAddSketchStroke?: (stroke: SketchStroke) => void;
   onEraseSketch?: (strokeId: string) => void;
@@ -130,7 +132,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   sketchMode = false,
   markupTool = 'pen',
   markupColor = '#D8522B',
-  markupSize = 'med',
+  markupWidthPx = 2,
+  markerStraight = false,
   pageSketches = [],
   onAddSketchStroke,
   onEraseSketch,
@@ -179,6 +182,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
               await page.render({ canvasContext: pCtx, viewport: probeVp }).promise;
               if (!cancelled) crop = detectInkCropBox(probeCanvas);
             }
+            probeCanvas.width = 0;
+            probeCanvas.height = 0;
           } catch {
             crop = { left: 0, top: 0, right: 1, bottom: 1 };
           }
@@ -195,7 +200,15 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             ? maxWidth / Math.max(effPdfW, 1)
             : Math.min(maxWidth / Math.max(effPdfW, 1), maxHeight / Math.max(effPdfH, 1));
         const finalCssScale = Math.max(0.25, baseFit * Math.max(1, zoomScale));
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
+        const navMem = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
+        const isOlderIos = /iPad|iPhone|iPod/i.test(navigator.userAgent || '') && /OS 1[2-6]_/i.test(navigator.userAgent || '');
+        const maxDpr = isOlderIos || (typeof navMem === 'number' && navMem <= 3) ? 1.5 : 2.0;
+        const maxCanvasPixels = isOlderIos ? 2400000 : 5500000;
+        let dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+        const estCssArea = Math.max(1, effPdfW * finalCssScale * effPdfH * finalCssScale);
+        if (estCssArea * dpr * dpr > maxCanvasPixels) {
+          dpr = Math.max(1, Math.sqrt(maxCanvasPixels / estCssArea));
+        }
 
         const cssW = Math.floor(effPdfW * finalCssScale);
         const cssH = Math.floor(effPdfH * finalCssScale);
@@ -274,7 +287,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const eraseNear = (px: number, py: number) => {
     if (!onEraseSketch) return;
     for (const st of pageSketches) {
-      if (st.points.some((pt) => Math.hypot(pt.x - px, pt.y - py) < 3.4)) {
+      if (isPointNearStroke(px, py, st, 3.2)) {
         onEraseSketch(st.id);
         return;
       }
@@ -299,22 +312,21 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
     if (markupTool === 'eraser') {
       eraseNear(x, y);
-      activeStrokeRef.current = { id: 'eraser', pageNumber, color: '', width: 0, points: [{ x, y }] };
+      activeStrokeRef.current = { id: 'eraser', pageNumber, color: '', width: 0, widthUnit: 'px', points: [{ x, y }] };
       return;
     }
 
     const isHl = markupTool === 'highlighter';
-    const sw = isHl
-      ? markupSize === 'fine' ? 1.8 : markupSize === 'broad' ? 3.8 : 2.6
-      : markupSize === 'fine' ? 0.28 : markupSize === 'broad' ? 0.82 : 0.48;
+    const swPx = Math.max(1, Math.min(36, markupWidthPx || (isHl ? 14 : 2)));
 
     const stroke: SketchStroke = {
-      id: `sk-${Date.now()}`,
+      id: `sk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       pageNumber,
       tool: markupTool,
       color: markupColor,
-      width: sw,
-      opacity: isHl ? 0.36 : 0.94,
+      width: swPx,
+      widthUnit: 'px',
+      opacity: isHl ? (theme === 'dark' ? 0.38 : 0.34) : 0.96,
       points: [{ x, y }],
     };
     activeStrokeRef.current = stroke;
@@ -331,12 +343,24 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       eraseNear(x, y);
       return;
     }
-    activeStrokeRef.current.points.push({ x, y });
-    setLiveStroke({ ...activeStrokeRef.current, points: [...activeStrokeRef.current.points] });
+    const pts = activeStrokeRef.current.points;
+    if (activeStrokeRef.current.tool === 'highlighter' && markerStraight && pts.length >= 1) {
+      const origin = pts[0];
+      const dx = Math.abs(x - origin.x);
+      const dy = Math.abs(y - origin.y);
+      const snapped = dx >= dy ? { x, y: origin.y } : { x: origin.x, y };
+      activeStrokeRef.current.points = [origin, snapped];
+      setLiveStroke({ ...activeStrokeRef.current, points: [origin, snapped] });
+      return;
+    }
+    const prev = pts[pts.length - 1];
+    if (prev && Math.hypot(x - prev.x, y - prev.y) < 0.12) return;
+    pts.push({ x, y });
+    setLiveStroke({ ...activeStrokeRef.current, points: [...pts] });
   };
 
   const endPageStroke = () => {
-    if (activeStrokeRef.current && activeStrokeRef.current.id !== 'eraser' && activeStrokeRef.current.points.length > 1) {
+    if (activeStrokeRef.current && activeStrokeRef.current.id !== 'eraser' && activeStrokeRef.current.points.length >= 1) {
       onAddSketchStroke?.({ ...activeStrokeRef.current, points: [...activeStrokeRef.current.points] });
     }
     activeStrokeRef.current = null;
@@ -389,6 +413,15 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       }}
       onPointerDown={(e) => {
         if (e.pointerType === 'pen' && !sketchMode) startPageStroke(e);
+      }}
+      onPointerMove={(e) => {
+        if (activeStrokeRef.current) movePageStroke(e);
+      }}
+      onPointerUp={() => {
+        if (activeStrokeRef.current) endPageStroke();
+      }}
+      onPointerCancel={() => {
+        if (activeStrokeRef.current) endPageStroke();
       }}
     >
       <canvas
@@ -450,7 +483,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         </div>
       )}
 
-      {/* Page-Anchored Ink Overlay (underlines, circles, marker sweeps lock to PDF page!) */}
+      {/* Page-Anchored Ink Overlay (Pen marks ?, X, underlines + Translucent Highlighter) */}
       <svg
         ref={inkSvgRef}
         viewBox="0 0 100 100"
@@ -460,21 +493,30 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         onPointerMove={movePageStroke}
         onPointerUp={endPageStroke}
         onPointerCancel={endPageStroke}
+        onTouchStart={(e) => {
+          if (sketchMode) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
       >
         {allStrokes.map((st) => {
           const isHl = st.tool === 'highlighter';
-          const sw = st.width ? (st.width > 4 ? 0.5 : st.width) : 0.48;
+          const swPx = resolveStrokePixelWidth(st);
+          const d = buildSmoothSvgPath(st.points);
+          if (!d) return null;
           return (
-            <polyline
+            <path
               key={st.id}
+              d={d}
               fill="none"
               stroke={st.color}
-              strokeWidth={sw}
-              strokeOpacity={st.opacity ?? (isHl ? 0.36 : 0.94)}
-              strokeLinecap={isHl ? 'butt' : 'round'}
+              strokeWidth={swPx}
+              vectorEffect="non-scaling-stroke"
+              strokeOpacity={st.opacity ?? (isHl ? (theme === 'dark' ? 0.38 : 0.34) : 0.96)}
+              strokeLinecap={isHl ? 'round' : 'round'}
               strokeLinejoin="round"
-              style={isHl ? { mixBlendMode: 'multiply' } : undefined}
-              points={st.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+              style={isHl ? { mixBlendMode: theme === 'dark' ? 'screen' : 'multiply' } : undefined}
             />
           );
         })}

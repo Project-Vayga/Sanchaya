@@ -3818,3 +3818,104 @@ body.kb-open .modal-sheet {
   padding: 6px 8px;
   font-size: 12px;
 }
+
+
+/* === Sanchaya v1.0.19: Full-Width Margin Control, iBooks Smooth Sheet Slide & Crisp iPad Ink === */
+.reader-shell.theme-white { --reader-paper-bg: #ffffff; }
+.reader-shell.theme-ivory { --reader-paper-bg: #faf8f3; }
+.reader-shell.theme-sepia { --reader-paper-bg: #efe4d2; }
+.reader-shell.theme-dark  { --reader-paper-bg: #16171a; }
+
+/* Remove hardcoded narrow column ceilings so Aa Margins -/+ controls real usable width */
+.reader-scroll-inner {
+  max-width: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.reader-flow.one-col {
+  max-width: none;
+  width: 100%;
+}
+
+/* Smooth Apple Books / iBooks-style Sheet Slide (Single unified motion, zero lagging ghost flap!) */
+.ibooks-sheet-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--reader-paper-bg, #faf8f3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+}
+
+.ibooks-sheet-layer.under-sheet {
+  z-index: 1;
+  pointer-events: none;
+}
+
+.ibooks-sheet-layer.idle-sheet {
+  z-index: 2;
+}
+
+.ibooks-sheet-layer.top-sheet {
+  z-index: 4;
+}
+
+.ibooks-sheet-layer.is-sliding {
+  box-shadow: 16px 0 38px rgba(0, 0, 0, 0.22), 3px 0 8px rgba(0, 0, 0, 0.12);
+  border-right: 1px solid rgba(28, 30, 33, 0.08);
+}
+
+.reader-shell.theme-dark .ibooks-sheet-layer.is-sliding {
+  box-shadow: 18px 0 42px rgba(0, 0, 0, 0.55), 3px 0 10px rgba(0, 0, 0, 0.35);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Lock out iPadOS Safari magnifying glass & touch callout while annotating */
+.sketch-overlay.drawing,
+.pdf-page-ink-svg.drawing {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.reader-shell.sketch-active {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Floating Annotation Dock Tip-Width Slider & Live Preview Dot */
+.dock-width-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.dock-tip-preview {
+  display: inline-block;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  flex-shrink: 0;
+}
+
+.dock-width-slider {
+  width: 78px;
+  accent-color: var(--terracotta);
+  cursor: pointer;
+}
+
+.dock-width-val {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: rgba(250, 248, 243, 0.86);
+  min-width: 28px;
+  text-align: right;
+}

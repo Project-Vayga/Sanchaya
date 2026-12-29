@@ -10,6 +10,11 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+// Protect offline IndexedDB vault against browser storage eviction during travel
+if (navigator.storage && typeof navigator.storage.persist === 'function') {
+  navigator.storage.persist().catch(() => {});
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />

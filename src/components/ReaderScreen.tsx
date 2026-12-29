@@ -22,6 +22,7 @@ import type {
 import { loadFileBlob, saveFileBlob } from '../lib/storage';
 import { fetchBinaryBlobOffline } from '../lib/nativeBridge';
 import { canonicalProviderId } from '../lib/koshCatalog';
+import { buildSmoothSvgPath, isPointNearStroke, resolveStrokePixelWidth } from '../lib/inkUtils';
 import { getVoiceOptionsForTtsBinding, koshLookupTerm, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
 import { extractYouTubeVideoId } from '../lib/importer';
 import type { StaleCloudReport } from '../lib/driveSync';
@@ -288,9 +289,33 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   // On-Page Annotation (Pen / Marker Highlight / Eraser)
   const [sketchMode, setSketchMode] = useState(false);
   const [markupTool, setMarkupTool] = useState<'pen' | 'highlighter' | 'eraser'>('pen');
-  const [markupColor, setMarkupColor] = useState<string>('#D8522B');
-  const [markupSize, setMarkupSize] = useState<'fine' | 'med' | 'broad'>('med');
+  const [penColor, setPenColor] = useState<string>('#D8522B');
+  const [markerColor, setMarkerColor] = useState<string>('#E8B84B');
+  const [penWidthPx, setPenWidthPx] = useState<number>(() => {
+    try {
+      const v = Number(window.localStorage.getItem('sanchaya_pen_width_px'));
+      return v >= 1 && v <= 6 ? v : 2;
+    } catch { return 2; }
+  });
+  const [markerWidthPx, setMarkerWidthPx] = useState<number>(() => {
+    try {
+      const v = Number(window.localStorage.getItem('sanchaya_marker_width_px'));
+      return v >= 8 && v <= 28 ? v : 14;
+    } catch { return 14; }
+  });
+  const [markerStraight, setMarkerStraight] = useState<boolean>(false);
   const [liveStroke, setLiveStroke] = useState<SketchStroke | null>(null);
+
+  const activeMarkupColor = markupTool === 'highlighter' ? markerColor : penColor;
+  const activeMarkupWidthPx = markupTool === 'highlighter' ? markerWidthPx : penWidthPx;
+
+  useEffect(() => {
+    try { window.localStorage.setItem('sanchaya_pen_width_px', String(penWidthPx)); } catch {}
+  }, [penWidthPx]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem('sanchaya_marker_width_px', String(markerWidthPx)); } catch {}
+  }, [markerWidthPx]);
 
   // Notes, Dedicated Sketchpad & Highlights Panel
   const [notesTab, setNotesTab] = useState<'notes' | 'sketchpad' | 'shruti' | 'highlights' | 'ink'>('notes');
@@ -520,7 +545,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   }, [item.id, item.hasLocalBlob, item.kind]);
 
   // Reflow horizontal column metrics
-  const padX = Math.max(20, Math.round(38 * prefs.marginScale));
+  const rawMargin = Math.max(0.2, Math.min(2.0, prefs.marginScale ?? 1.0));
+  const stageW = Math.max(320, stageDims.w || 390);
+  const marginRatio = Math.max(0, (rawMargin - 0.2) / 1.8);
+  const maxSidePad = Math.max(44, Math.round(stageW * 0.22));
+  const padX = Math.round(12 + Math.pow(marginRatio, 1.35) * (maxSidePad - 12));
   const reflowColGap = useTwoCol ? 54 : 32;
   const reflowViewportW = Math.max(220, stageDims.w - padX * 2);
   const reflowColW = useTwoCol ? Math.max(140, Math.floor((reflowViewportW - reflowColGap) / 2)) : reflowViewportW;
@@ -710,7 +739,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const animateCurl = (dir: 'next' | 'prev', fromProgress: number, toProgress: number, commitOnDone: boolean) => {
     if (curlRafRef.current) window.cancelAnimationFrame(curlRafRef.current);
     const start = performance.now();
-    const duration = Math.max(150, Math.round(Math.abs(toProgress - fromProgress) * 330));
+    const duration = Math.max(140, Math.round(Math.abs(toProgress - fromProgress) * 280));
 
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / duration);
@@ -1010,65 +1039,84 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
   const eraseNearPoint = (px: number, py: number) => {
     for (const st of pageSketches) {
-      if (st.points.some((pt) => Math.hypot(pt.x - px, pt.y - py) < 3.6)) {
+      if (isPointNearStroke(px, py, st, 3.2)) {
         onEraseSketch(st.id);
         return;
       }
     }
   };
 
-  const handleReflowPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.pointerType === 'pen' && !sketchMode) setSketchMode(true);
-    if (!sketchMode && e.pointerType !== 'pen') return;
+  const handleReflowPointerDown = (e: React.PointerEvent<Element>) => {
+    const isApplePencil = e.pointerType === 'pen';
+    if (!sketchMode && !isApplePencil) return;
+    if (isApplePencil && !sketchMode) {
+      setSketchMode(true);
+      setActivePanel('none');
+      setRailOpen(false);
+      setHudVisible(false);
+    }
+    const svg = svgRef.current;
+    if (!svg) return;
     e.preventDefault();
     e.stopPropagation();
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-    const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch {}
+    const rect = svg.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
 
     if (markupTool === 'eraser') {
       eraseNearPoint(x, y);
-      drawingRef.current = { id: 'eraser', pageNumber: currentLogicalPage, color: '', width: 0, points: [{ x, y }] };
+      drawingRef.current = { id: 'eraser', pageNumber: currentLogicalPage, color: '', width: 0, widthUnit: 'px', points: [{ x, y }] };
       return;
     }
 
     const isHl = markupTool === 'highlighter';
-    const widthVal = isHl
-      ? markupSize === 'fine' ? 1.9 : markupSize === 'broad' ? 3.8 : 2.7
-      : markupSize === 'fine' ? 0.3 : markupSize === 'broad' ? 0.85 : 0.5;
+    const swPx = isHl ? markerWidthPx : penWidthPx;
+    const color = isHl ? markerColor : penColor;
 
     const stroke: SketchStroke = {
-      id: `sk-${Date.now()}`,
+      id: `sk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       pageNumber: currentLogicalPage,
       tool: markupTool,
-      color: markupColor,
-      width: widthVal,
-      opacity: isHl ? 0.36 : 0.94,
+      color,
+      width: swPx,
+      widthUnit: 'px',
+      opacity: isHl ? (prefs.theme === 'dark' ? 0.38 : 0.34) : 0.96,
       points: [{ x, y }],
     };
     drawingRef.current = stroke;
-    setLiveStroke({ ...stroke, points: [...stroke.points] });
+    setLiveStroke({ ...stroke, points: [{ x, y }] });
   };
 
-  const handleReflowPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleReflowPointerMove = (e: React.PointerEvent<Element>) => {
     if (!drawingRef.current || !svgRef.current) return;
     e.preventDefault();
     const rect = svgRef.current.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
     if (drawingRef.current.id === 'eraser') {
       eraseNearPoint(x, y);
       return;
     }
-    drawingRef.current.points.push({ x, y });
-    setLiveStroke({ ...drawingRef.current, points: [...drawingRef.current.points] });
+    const pts = drawingRef.current.points;
+    if (drawingRef.current.tool === 'highlighter' && markerStraight && pts.length >= 1) {
+      const origin = pts[0];
+      const dx = Math.abs(x - origin.x);
+      const dy = Math.abs(y - origin.y);
+      const snapped = dx >= dy ? { x, y: origin.y } : { x: origin.x, y };
+      drawingRef.current.points = [origin, snapped];
+      setLiveStroke({ ...drawingRef.current, points: [origin, snapped] });
+      return;
+    }
+    const prev = pts[pts.length - 1];
+    if (prev && Math.hypot(x - prev.x, y - prev.y) < 0.12) return;
+    pts.push({ x, y });
+    setLiveStroke({ ...drawingRef.current, points: [...pts] });
   };
 
   const handleReflowPointerUp = () => {
-    if (drawingRef.current && drawingRef.current.id !== 'eraser' && drawingRef.current.points.length > 1) {
-      onAddSketchStroke(drawingRef.current);
+    if (drawingRef.current && drawingRef.current.id !== 'eraser' && drawingRef.current.points.length >= 1) {
+      onAddSketchStroke({ ...drawingRef.current, points: [...drawingRef.current.points] });
     }
     drawingRef.current = null;
     setLiveStroke(null);
@@ -1337,9 +1385,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       : Math.max(220, stageDims.w - 20);
 
   const curlP = curl.progress;
-  const peelX = curl.dir === 'next' ? 100 - curlP * 112 : curlP * 112;
-  const peelTipX = curl.dir === 'next' ? Math.max(0, 100 - curlP * 130) : Math.min(100, curlP * 130);
-  const flapW = Math.min(44, Math.max(8, curlP * 48));
 
 
   const handlePlayInlineVideo = async (blkIdx: number, blobKey?: string) => {
@@ -1646,42 +1691,52 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         {showOriginalPdf ? (
           pdfDoc ? (
             <div className="curl-host">
+              {/* Target page layer: sits underneath on 'next', or glides smoothly in from left on 'prev' (iBooks sheet style) */}
               {curl.active && targetCurlPdfPages.length > 0 && (
-                <div className="curl-under-layer">
-                  <div className={`pdf-spread-wrap ${targetCurlPdfPages.length === 2 ? 'duplex' : 'single'}`}>
-                    {targetCurlPdfPages.map((pNum) => (
-                      <PdfPageCanvas
-                        key={`under-${item.id}-p-${pNum}`}
-                        pdfDoc={pdfDoc}
-                        pageNumber={pNum}
-                        maxWidth={pdfMaxW}
-                        maxHeight={pdfMaxH}
-                        fitMode={prefs.pdfFitMode}
-                        autoCrop={prefs.pdfAutoCrop}
-                        zoomScale={1.0}
-                        theme={prefs.theme}
-                        brightness={prefs.brightness}
-                        sketchMode={false}
-                        pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
-                        highlights={item.highlights}
-                        highlightQuery={inDocQuery}
-                      />
-                    ))}
+                <div
+                  className={`ibooks-sheet-layer ${curl.dir === 'prev' ? 'is-sliding top-sheet' : 'under-sheet'}`}
+                  style={
+                    curl.dir === 'prev'
+                      ? { transform: `translate3d(${-(1 - curlP) * 100}%, 0, 0)` }
+                      : { filter: `brightness(${(0.93 + curlP * 0.07).toFixed(3)})` }
+                  }
+                >
+                  <div className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'}`}>
+                    <div className={`pdf-spread-wrap ${targetCurlPdfPages.length === 2 ? 'duplex' : 'single'}`}>
+                      {targetCurlPdfPages.map((pNum) => (
+                        <PdfPageCanvas
+                          key={`curl-${item.id}-p-${pNum}`}
+                          pdfDoc={pdfDoc}
+                          pageNumber={pNum}
+                          maxWidth={pdfMaxW}
+                          maxHeight={pdfMaxH}
+                          fitMode={prefs.pdfFitMode}
+                          autoCrop={prefs.pdfAutoCrop}
+                          zoomScale={1.0}
+                          theme={prefs.theme}
+                          brightness={prefs.brightness}
+                          sketchMode={false}
+                          pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
+                          highlights={item.highlights}
+                          highlightQuery={inDocQuery}
+                        />
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}
 
+              {/* Active PDF sheet: glides smoothly left on 'next', or stays steady underneath on 'prev' */}
               <div
                 ref={pdfScrollRef}
-                className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'}`}
+                className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'} ${
+                  curl.active ? (curl.dir === 'next' ? 'ibooks-sheet-layer is-sliding top-sheet' : 'ibooks-sheet-layer under-sheet') : ''
+                }`}
                 style={
                   curl.active
-                    ? {
-                        clipPath:
-                          curl.dir === 'next'
-                            ? `polygon(0% 0%, ${Math.max(0, peelX + 14)}% 0%, ${Math.max(0, peelTipX)}% 100%, 0% 100%)`
-                            : `polygon(${Math.min(100, peelX - 14)}% 0%, 100% 0%, 100% 100%, ${Math.min(100, peelTipX)}% 100%)`,
-                      }
+                    ? curl.dir === 'next'
+                      ? { transform: `translate3d(${-curlP * 100}%, 0, 0)` }
+                      : { filter: `brightness(${(1.0 - curlP * 0.07).toFixed(3)})` }
                     : undefined
                 }
               >
@@ -1700,8 +1755,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                       brightness={prefs.brightness}
                       sketchMode={sketchMode}
                       markupTool={markupTool}
-                      markupColor={markupColor}
-                      markupSize={markupSize}
+                      markupColor={activeMarkupColor}
+                      markupWidthPx={activeMarkupWidthPx}
+                      markerStraight={markerStraight}
                       pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
                       onAddSketchStroke={onAddSketchStroke}
                       onEraseSketch={onEraseSketch}
@@ -1721,80 +1777,147 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                   ))}
                 </div>
               </div>
-
-              {curl.active && (
-                <div
-                  className={`apple-curl-flap dir-${curl.dir} theme-${prefs.theme}`}
-                  style={{
-                    left: curl.dir === 'next' ? `${Math.max(-20, peelTipX - flapW * 0.45)}%` : `${Math.min(100, peelTipX - flapW * 0.55)}%`,
-                    width: `${flapW}%`,
-                    opacity: Math.min(1, Math.sin(curlP * Math.PI) * 1.25 + 0.15),
-                  }}
-                />
-              )}
             </div>
           ) : (
             <div className="pdf-loading">Rendering original document pages…</div>
           )
         ) : isPaginatedReflow ? (
           <div className="curl-host centered-curl">
+            {/* Under-sheet (only mounted during active slide turn — zero ghost lag!) */}
             {curl.active && (
-              <div className="paginated-clip curl-under-layer" style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}>
+              <div
+                className="ibooks-sheet-layer under-sheet"
+                style={{
+                  filter:
+                    curl.dir === 'next'
+                      ? `brightness(${(0.93 + curlP * 0.07).toFixed(3)})`
+                      : `brightness(${(1.0 - curlP * 0.07).toFixed(3)})`,
+                }}
+              >
                 <div
+                  className="paginated-clip"
+                  style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
+                >
+                  <div
+                    className="paginated-columns"
+                    style={{
+                      ...paperStyle,
+                      height: '100%',
+                      columnWidth: `${reflowColW}px`,
+                      columnGap: `${reflowColGap}px`,
+                      transform: `translate3d(-${(curl.dir === 'next' ? Math.min(reflowTotalPages - 1, reflowPage + 1) : reflowPage) * reflowStride}px, 0, 0)`,
+                    }}
+                  >
+                    {renderBlocksMarkup()}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Top moving sheet (glides left on 'next'; previous page glides in from left on 'prev') */}
+            <div
+              className={`ibooks-sheet-layer ${curl.active ? 'is-sliding top-sheet' : 'idle-sheet'}`}
+              style={
+                curl.active
+                  ? {
+                      transform:
+                        curl.dir === 'next'
+                          ? `translate3d(${-curlP * 100}%, 0, 0)`
+                          : `translate3d(${-(1 - curlP) * 100}%, 0, 0)`,
+                    }
+                  : undefined
+              }
+            >
+              <div
+                className="paginated-clip"
+                style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
+                onPointerDownCapture={(e) => {
+                  if (e.pointerType === 'pen' && !sketchMode) handleReflowPointerDown(e);
+                }}
+                onPointerMove={(e) => {
+                  if (drawingRef.current) handleReflowPointerMove(e);
+                }}
+                onPointerUp={() => {
+                  if (drawingRef.current) handleReflowPointerUp();
+                }}
+                onPointerCancel={() => {
+                  if (drawingRef.current) handleReflowPointerUp();
+                }}
+              >
+                <div
+                  ref={reflowContentRef}
                   className="paginated-columns"
                   style={{
                     ...paperStyle,
                     height: '100%',
                     columnWidth: `${reflowColW}px`,
                     columnGap: `${reflowColGap}px`,
-                    transform: `translate3d(-${(curl.dir === 'next' ? Math.min(reflowTotalPages - 1, reflowPage + 1) : Math.max(0, reflowPage - 1)) * reflowStride}px, 0, 0)`,
+                    transform: `translate3d(-${(curl.active && curl.dir === 'prev' ? Math.max(0, reflowPage - 1) : reflowPage) * reflowStride}px, 0, 0)`,
                   }}
                 >
                   {renderBlocksMarkup()}
                 </div>
-              </div>
-            )}
 
-            <div
-              className="paginated-clip"
-              style={{
-                width: `${reflowViewportW}px`,
-                height: `${Math.max(200, stageDims.h - 24)}px`,
-                clipPath: curl.active
-                  ? curl.dir === 'next'
-                    ? `polygon(0% 0%, ${Math.max(0, peelX + 14)}% 0%, ${Math.max(0, peelTipX)}% 100%, 0% 100%)`
-                    : `polygon(${Math.min(100, peelX - 14)}% 0%, 100% 0%, 100% 100%, ${Math.min(100, peelTipX)}% 100%)`
-                  : undefined,
-              }}
-            >
-              <div
-                ref={reflowContentRef}
-                className="paginated-columns"
-                style={{
-                  ...paperStyle,
-                  height: '100%',
-                  columnWidth: `${reflowColW}px`,
-                  columnGap: `${reflowColGap}px`,
-                  transform: `translate3d(-${reflowPage * reflowStride}px, 0, 0)`,
-                }}
-              >
-                {renderBlocksMarkup()}
+                {/* Page-anchored Ink Overlay for Paginated Reflow */}
+                {!curl.active && (
+                  <svg
+                    ref={svgRef}
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
+                    onPointerDown={handleReflowPointerDown}
+                    onPointerMove={handleReflowPointerMove}
+                    onPointerUp={handleReflowPointerUp}
+                    onPointerCancel={handleReflowPointerUp}
+                    onTouchStart={(e) => {
+                      if (sketchMode) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }
+                    }}
+                  >
+                    {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
+                      const isHl = st.tool === 'highlighter';
+                      const swPx = resolveStrokePixelWidth(st);
+                      const d = buildSmoothSvgPath(st.points);
+                      if (!d) return null;
+                      return (
+                        <path
+                          key={st.id}
+                          d={d}
+                          fill="none"
+                          stroke={st.color}
+                          strokeWidth={swPx}
+                          vectorEffect="non-scaling-stroke"
+                          strokeOpacity={st.opacity ?? (isHl ? (prefs.theme === 'dark' ? 0.38 : 0.34) : 0.96)}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          style={isHl ? { mixBlendMode: prefs.theme === 'dark' ? 'screen' : 'multiply' } : undefined}
+                        />
+                      );
+                    })}
+                  </svg>
+                )}
               </div>
             </div>
-
-            {curl.active && (
-              <div
-                className={`apple-curl-flap dir-${curl.dir} theme-${prefs.theme}`}
-                style={{
-                  left: curl.dir === 'next' ? `${Math.max(-20, peelTipX - flapW * 0.45)}%` : `${Math.min(100, peelTipX - flapW * 0.55)}%`,
-                  width: `${flapW}%`,
-                  opacity: Math.min(1, Math.sin(curlP * Math.PI) * 1.25 + 0.15),
-                }}
-              />
-            )}
           </div>
         ) : (
-          <div className="reader-scroll-inner" style={{ paddingInline: `${padX}px` }}>
+          <div
+            className="reader-scroll-inner"
+            style={{ paddingInline: `${padX}px`, position: 'relative' }}
+            onPointerDownCapture={(e) => {
+              if (e.pointerType === 'pen' && !sketchMode) handleReflowPointerDown(e);
+            }}
+            onPointerMove={(e) => {
+              if (drawingRef.current) handleReflowPointerMove(e);
+            }}
+            onPointerUp={() => {
+              if (drawingRef.current) handleReflowPointerUp();
+            }}
+            onPointerCancel={() => {
+              if (drawingRef.current) handleReflowPointerUp();
+            }}
+          >
             <div className={`reader-flow ${useTwoCol ? 'two-col' : 'one-col'}`} style={paperStyle}>
               {item.kind === 'video' && (
                 <div className="media-stage">
@@ -1848,39 +1971,46 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
               {renderBlocksMarkup()}
             </div>
-          </div>
-        )}
 
-        {/* Stage Ink Overlay ONLY for non-PDF materials (PDF ink is page-anchored inside PdfPageCanvas!) */}
-        {!showOriginalPdf && (
-          <svg
-            ref={svgRef}
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
-            onPointerDown={handleReflowPointerDown}
-            onPointerMove={handleReflowPointerMove}
-            onPointerUp={handleReflowPointerUp}
-            onPointerCancel={handleReflowPointerUp}
-          >
-            {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
-              const isHl = st.tool === 'highlighter';
-              const sw = st.width ? (st.width > 4 ? 0.5 : st.width) : 0.48;
-              return (
-                <polyline
-                  key={st.id}
-                  fill="none"
-                  stroke={st.color}
-                  strokeWidth={sw}
-                  strokeOpacity={st.opacity ?? (isHl ? 0.36 : 0.94)}
-                  strokeLinecap={isHl ? 'butt' : 'round'}
-                  strokeLinejoin="round"
-                  style={isHl ? { mixBlendMode: 'multiply' } : undefined}
-                  points={st.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
-                />
-              );
-            })}
-          </svg>
+            {/* Document-Anchored Ink Overlay for Scroll Mode (scrolls WITH your paragraphs!) */}
+            <svg
+              ref={svgRef}
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
+              onPointerDown={handleReflowPointerDown}
+              onPointerMove={handleReflowPointerMove}
+              onPointerUp={handleReflowPointerUp}
+              onPointerCancel={handleReflowPointerUp}
+              onTouchStart={(e) => {
+                if (sketchMode) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+            >
+              {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
+                const isHl = st.tool === 'highlighter';
+                const swPx = resolveStrokePixelWidth(st);
+                const d = buildSmoothSvgPath(st.points);
+                if (!d) return null;
+                return (
+                  <path
+                    key={st.id}
+                    d={d}
+                    fill="none"
+                    stroke={st.color}
+                    strokeWidth={swPx}
+                    vectorEffect="non-scaling-stroke"
+                    strokeOpacity={st.opacity ?? (isHl ? (prefs.theme === 'dark' ? 0.38 : 0.34) : 0.96)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={isHl ? { mixBlendMode: prefs.theme === 'dark' ? 'screen' : 'multiply' } : undefined}
+                  />
+                );
+              })}
+            </svg>
+          </div>
         )}
       </div>
 
@@ -2289,6 +2419,23 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 <span>Line {prefs.lineHeight.toFixed(1)}</span>
                 <button onClick={() => handleTypoPrefChange({ lineHeight: Math.min(2.2, Number((prefs.lineHeight + 0.1).toFixed(2))) })}>≡+</button>
               </div>
+              {!showOriginalPdf && (
+                <div className="stepper-row">
+                  <button
+                    onClick={() => handleTypoPrefChange({ marginScale: Math.max(0.2, Number(((prefs.marginScale ?? 1.0) - 0.2).toFixed(2))) })}
+                    title="Narrower margins (wider text)"
+                  >
+                    ⇥−
+                  </button>
+                  <span>Margins {Math.round((prefs.marginScale ?? 1.0) * 100)}%</span>
+                  <button
+                    onClick={() => handleTypoPrefChange({ marginScale: Math.min(2.0, Number(((prefs.marginScale ?? 1.0) + 0.2).toFixed(2))) })}
+                    title="Wider margins (narrower column)"
+                  >
+                    ⇤+
+                  </button>
+                </div>
+              )}
               <div className="stepper-row">
                 <button onClick={() => handleTypoPrefChange({ justify: true })} className={prefs.justify ? 'active' : ''}>Justify</button>
                 <button onClick={() => handleTypoPrefChange({ justify: false })} className={!prefs.justify ? 'active' : ''}>Left</button>
@@ -2304,7 +2451,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 <div className="stepper-row">
                   {(['paginated', 'scroll'] as ReadingFlowMode[]).map((fl) => (
                     <button key={fl} className={prefs.readingFlow === fl ? 'active' : ''} onClick={() => onUpdatePrefs({ readingFlow: fl })}>
-                      {fl === 'paginated' ? 'Page Curl' : 'Scroll'}
+                      {fl === 'paginated' ? 'Page Slide' : 'Scroll'}
                     </button>
                   ))}
                 </div>
@@ -2770,57 +2917,106 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
-      {/* Floating On-Page Annotation Dock (Underlining, Circling, Marker Highlighting — Finger + Stylus) */}
+      {/* Floating On-Page Annotation Dock (Distinct Text Pen + Translucent Highlighter + Adjustable Tip Width) */}
       {sketchMode && (
         <div className="markup-dock" onClick={(e) => e.stopPropagation()}>
           <div className="markup-row">
             <button
               type="button"
               className={`dock-btn ${markupTool === 'pen' ? 'active' : ''}`}
-              onClick={() => {
-                setMarkupTool('pen');
-                if (markupColor === '#E8B84B') setMarkupColor('#D8522B');
-              }}
+              onClick={() => setMarkupTool('pen')}
+              title="Fine ink pen for margin marks (?, X, underlines, circling)"
             >
-              ✎ Pen / Underline
+              ✎ Pen
             </button>
             <button
               type="button"
               className={`dock-btn ${markupTool === 'highlighter' ? 'active' : ''}`}
-              onClick={() => {
-                setMarkupTool('highlighter');
-                if (markupColor === '#1C1E21') setMarkupColor('#E8B84B');
-              }}
+              onClick={() => setMarkupTool('highlighter')}
+              title="Translucent marker for highlighting text & diagrams"
             >
-              🖍 Marker
+              🖍 Highlight
             </button>
-            <button type="button" className={`dock-btn ${markupTool === 'eraser' ? 'active' : ''}`} onClick={() => setMarkupTool('eraser')}>
+            <button
+              type="button"
+              className={`dock-btn ${markupTool === 'eraser' ? 'active' : ''}`}
+              onClick={() => setMarkupTool('eraser')}
+              title="Touch any stroke to erase"
+            >
               ⌫ Erase
             </button>
-            <span className="dock-sep" />
-            {(['fine', 'med', 'broad'] as const).map((sz) => (
-              <button key={sz} type="button" className={`dock-mini ${markupSize === sz ? 'active' : ''}`} onClick={() => setMarkupSize(sz)}>
-                {sz === 'fine' ? 'S' : sz === 'med' ? 'M' : 'L'}
+            {markupTool === 'highlighter' && (
+              <button
+                type="button"
+                className={`dock-mini ${markerStraight ? 'active' : ''}`}
+                onClick={() => setMarkerStraight((v) => !v)}
+                title="Snap highlighter strokes to crisp straight lines"
+              >
+                📏 Line
               </button>
-            ))}
+            )}
+            {markupTool !== 'eraser' && (
+              <>
+                <span className="dock-sep" />
+                <div className="dock-width-ctrl" title="Adjust tip width">
+                  <span
+                    className="dock-tip-preview"
+                    style={{
+                      width: `${Math.max(4, Math.min(20, markupTool === 'highlighter' ? markerWidthPx * 0.72 : penWidthPx * 2.4))}px`,
+                      height: `${Math.max(4, Math.min(20, markupTool === 'highlighter' ? markerWidthPx * 0.72 : penWidthPx * 2.4))}px`,
+                      background: activeMarkupColor,
+                      opacity: markupTool === 'highlighter' ? 0.55 : 0.96,
+                    }}
+                  />
+                  <input
+                    type="range"
+                    className="dock-width-slider"
+                    min={markupTool === 'highlighter' ? 8 : 1}
+                    max={markupTool === 'highlighter' ? 28 : 6}
+                    step={markupTool === 'highlighter' ? 2 : 0.5}
+                    value={activeMarkupWidthPx}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (markupTool === 'highlighter') setMarkerWidthPx(val);
+                      else setPenWidthPx(val);
+                    }}
+                    aria-label={markupTool === 'highlighter' ? 'Highlighter tip width' : 'Pen tip width'}
+                  />
+                  <span className="dock-width-val">{activeMarkupWidthPx}px</span>
+                </div>
+              </>
+            )}
           </div>
           <div className="markup-row">
-            {[
-              { hex: '#E8B84B', name: 'Amber' },
-              { hex: '#D8522B', name: 'Terracotta' },
-              { hex: '#6E9B63', name: 'Sage' },
-              { hex: '#5B76B2', name: 'Indigo' },
-              { hex: '#1C1E21', name: 'Ink' },
-            ].map((c) => (
+            {(markupTool === 'highlighter'
+              ? [
+                  { hex: '#E8B84B', name: 'Amber Highlight' },
+                  { hex: '#74B566', name: 'Sage Highlight' },
+                  { hex: '#6BA3D6', name: 'Sky Highlight' },
+                  { hex: '#E67E8A', name: 'Rose Highlight' },
+                  { hex: '#E07A5F', name: 'Terracotta Highlight' },
+                ]
+              : [
+                  { hex: '#D8522B', name: 'Terracotta Pen' },
+                  { hex: '#1C1E21', name: 'Charcoal Ink' },
+                  { hex: '#3B5998', name: 'Indigo Pen' },
+                  { hex: '#2E6B3E', name: 'Sage Pen' },
+                  { hex: '#B83232', name: 'Crimson Pen' },
+                ]
+            ).map((c) => (
               <button
                 key={c.hex}
                 type="button"
-                className={`color-dot ${markupColor === c.hex && markupTool !== 'eraser' ? 'selected-dot' : ''}`}
+                className={`color-dot ${activeMarkupColor === c.hex && markupTool !== 'eraser' ? 'selected-dot' : ''}`}
                 style={{ background: c.hex }}
                 title={c.name}
                 onClick={() => {
-                  setMarkupColor(c.hex);
-                  if (markupTool === 'eraser') setMarkupTool('pen');
+                  if (markupTool === 'highlighter') {
+                    setMarkerColor(c.hex);
+                  } else {
+                    setPenColor(c.hex);
+                    if (markupTool === 'eraser') setMarkupTool('pen');
+                  }
                 }}
               />
             ))}

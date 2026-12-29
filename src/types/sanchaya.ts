@@ -128,6 +128,7 @@ export interface SketchStroke {
   tool?: 'pen' | 'highlighter';
   color: string;
   width: number;
+  widthUnit?: 'px' | 'pct';
   opacity?: number;
   points: Array<{ x: number; y: number }>;
 }
