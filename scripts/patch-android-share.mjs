@@ -297,8 +297,8 @@ public class MainActivity extends BridgeActivity {
                 delivered[0] = true;
                 try {
                     String unwrapped = rawResult;
-                    if (unwrapped != null && unwrapped.startsWith("\"") && unwrapped.endsWith("\"")) {
-                        unwrapped = new JSONObject("{\"v\":" + unwrapped + "}").getString("v");
+                    if (unwrapped != null && unwrapped.length() >= 2 && unwrapped.charAt(0) == '"' && unwrapped.charAt(unwrapped.length() - 1) == '"') {
+                        unwrapped = new org.json.JSONArray("[" + unwrapped + "]").getString(0);
                     }
                     if (unwrapped != null && unwrapped.startsWith("{")) {
                         dispatchCapturedPageToApp(unwrapped);
