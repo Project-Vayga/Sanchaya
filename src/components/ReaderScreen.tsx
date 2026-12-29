@@ -739,7 +739,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const animateCurl = (dir: 'next' | 'prev', fromProgress: number, toProgress: number, commitOnDone: boolean) => {
     if (curlRafRef.current) window.cancelAnimationFrame(curlRafRef.current);
     const start = performance.now();
-    const duration = Math.max(140, Math.round(Math.abs(toProgress - fromProgress) * 280));
+    const duration = Math.max(150, Math.round(Math.abs(toProgress - fromProgress) * 320));
 
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / duration);
@@ -761,7 +761,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setHudVisible(false);
     setSelectionState(null);
     setEditingHighlightId(null);
-    animateCurl(dir, 0.04, 1, true);
+    animateCurl(dir, 0.02, 1, true);
   };
 
   useEffect(() => {
@@ -1384,7 +1384,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       ? Math.max(160, Math.floor((stageDims.w - 48) / 2))
       : Math.max(220, stageDims.w - 20);
 
-  const curlP = curl.progress;
+  const curlP = Math.min(1, Math.max(0, curl.progress));
+  const foldX = curl.dir === 'next' ? (1 - curlP) * 100 : curlP * 100;
+  const shiftPct = foldX - 100;
+  const curlCurve = Math.sin(curlP * Math.PI);
+  const curlBackW = Math.min(foldX, Math.max(0, curlCurve * 17.5));
+  const castShadowW = Math.max(0, curlCurve * 11.5);
+  const curlAlpha = Math.min(1, curlCurve * 2.4);
 
 
   const handlePlayInlineVideo = async (blkIdx: number, blobKey?: string) => {
@@ -1691,109 +1697,115 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         {showOriginalPdf ? (
           pdfDoc ? (
             <div className="curl-host">
-              {/* Target page layer: sits underneath on 'next', or glides smoothly in from left on 'prev' (iBooks sheet style) */}
+              {/* Target PDF page: sits underneath on 'next', or curls back over from left on 'prev' */}
               {curl.active && targetCurlPdfPages.length > 0 && (
                 <div
-                  className={`ibooks-sheet-layer ${curl.dir === 'prev' ? 'is-sliding top-sheet' : 'under-sheet'}`}
-                  style={
-                    curl.dir === 'prev'
-                      ? { transform: `translate3d(${-(1 - curlP) * 100}%, 0, 0)` }
-                      : { filter: `brightness(${(0.93 + curlP * 0.07).toFixed(3)})` }
-                  }
+                  className={curl.dir === 'prev' ? 'curl-mask-box' : 'curl-under-sheet'}
+                  style={curl.dir === 'prev' ? { transform: `translate3d(${shiftPct.toFixed(3)}%, 0, 0)` } : undefined}
                 >
-                  <div className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'}`}>
-                    <div className={`pdf-spread-wrap ${targetCurlPdfPages.length === 2 ? 'duplex' : 'single'}`}>
-                      {targetCurlPdfPages.map((pNum) => (
-                        <PdfPageCanvas
-                          key={`curl-${item.id}-p-${pNum}`}
-                          pdfDoc={pdfDoc}
-                          pageNumber={pNum}
-                          maxWidth={pdfMaxW}
-                          maxHeight={pdfMaxH}
-                          fitMode={prefs.pdfFitMode}
-                          autoCrop={prefs.pdfAutoCrop}
-                          zoomScale={1.0}
-                          theme={prefs.theme}
-                          brightness={prefs.brightness}
-                          sketchMode={false}
-                          pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
-                          highlights={item.highlights}
-                          highlightQuery={inDocQuery}
-                        />
-                      ))}
+                  <div
+                    className={curl.dir === 'prev' ? 'curl-counter-content' : 'curl-sheet-fill'}
+                    style={curl.dir === 'prev' ? { transform: `translate3d(${(-shiftPct).toFixed(3)}%, 0, 0)` } : undefined}
+                  >
+                    <div className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'}`}>
+                      <div className={`pdf-spread-wrap ${targetCurlPdfPages.length === 2 ? 'duplex' : 'single'}`}>
+                        {targetCurlPdfPages.map((pNum) => (
+                          <PdfPageCanvas
+                            key={`curl-${item.id}-p-${pNum}`}
+                            pdfDoc={pdfDoc}
+                            pageNumber={pNum}
+                            maxWidth={pdfMaxW}
+                            maxHeight={pdfMaxH}
+                            fitMode={prefs.pdfFitMode}
+                            autoCrop={prefs.pdfAutoCrop}
+                            zoomScale={1.0}
+                            theme={prefs.theme}
+                            brightness={prefs.brightness}
+                            sketchMode={false}
+                            pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
+                            highlights={item.highlights}
+                            highlightQuery={inDocQuery}
+                          />
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* Active PDF sheet: glides smoothly left on 'next', or stays steady underneath on 'prev' */}
+              {/* Permanent Active PDF layer (never unmounts on turn; peels cleanly on 'next', stays underneath on 'prev') */}
               <div
-                ref={pdfScrollRef}
-                className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'} ${
-                  curl.active ? (curl.dir === 'next' ? 'ibooks-sheet-layer is-sliding top-sheet' : 'ibooks-sheet-layer under-sheet') : ''
-                }`}
-                style={
-                  curl.active
-                    ? curl.dir === 'next'
-                      ? { transform: `translate3d(${-curlP * 100}%, 0, 0)` }
-                      : { filter: `brightness(${(1.0 - curlP * 0.07).toFixed(3)})` }
-                    : undefined
-                }
+                className={curl.active ? (curl.dir === 'next' ? 'curl-mask-box' : 'curl-under-sheet') : 'curl-idle-layer'}
+                style={curl.active && curl.dir === 'next' ? { transform: `translate3d(${shiftPct.toFixed(3)}%, 0, 0)` } : undefined}
               >
-                <div className={`pdf-spread-wrap ${visiblePdfPages.length === 2 ? 'duplex' : 'single'}`}>
-                  {visiblePdfPages.map((pNum) => (
-                    <PdfPageCanvas
-                      key={`${item.id}-p-${pNum}`}
-                      pdfDoc={pdfDoc}
-                      pageNumber={pNum}
-                      maxWidth={pdfMaxW}
-                      maxHeight={pdfMaxH}
-                      fitMode={prefs.pdfFitMode}
-                      autoCrop={prefs.pdfAutoCrop}
-                      zoomScale={pdfZoom}
-                      theme={prefs.theme}
-                      brightness={prefs.brightness}
-                      sketchMode={sketchMode}
-                      markupTool={markupTool}
-                      markupColor={activeMarkupColor}
-                      markupWidthPx={activeMarkupWidthPx}
-                      markerStraight={markerStraight}
-                      pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
-                      onAddSketchStroke={onAddSketchStroke}
-                      onEraseSketch={onEraseSketch}
-                      onAutoActivateSketch={() => {
-                        setSketchMode(true);
-                        setActivePanel('none');
-                        setRailOpen(false);
-                        setHudVisible(false);
-                      }}
-                      highlights={item.highlights}
-                      onTapHighlight={(h) => {
-                        setSelectionState(null);
-                        setEditingHighlightId(h.id);
-                      }}
-                      highlightQuery={inDocQuery}
-                    />
-                  ))}
+                <div
+                  ref={pdfScrollRef}
+                  className={`pdf-scroll-container ${prefs.pdfFitMode === 'fit-width' || pdfZoom > 1.05 ? 'pannable' : 'centered'} ${
+                    curl.active && curl.dir === 'next' ? 'curl-counter-content' : ''
+                  }`}
+                  style={curl.active && curl.dir === 'next' ? { transform: `translate3d(${(-shiftPct).toFixed(3)}%, 0, 0)` } : undefined}
+                >
+                  <div className={`pdf-spread-wrap ${visiblePdfPages.length === 2 ? 'duplex' : 'single'}`}>
+                    {visiblePdfPages.map((pNum) => (
+                      <PdfPageCanvas
+                        key={`${item.id}-p-${pNum}`}
+                        pdfDoc={pdfDoc}
+                        pageNumber={pNum}
+                        maxWidth={pdfMaxW}
+                        maxHeight={pdfMaxH}
+                        fitMode={prefs.pdfFitMode}
+                        autoCrop={prefs.pdfAutoCrop}
+                        zoomScale={pdfZoom}
+                        theme={prefs.theme}
+                        brightness={prefs.brightness}
+                        sketchMode={sketchMode}
+                        markupTool={markupTool}
+                        markupColor={activeMarkupColor}
+                        markupWidthPx={activeMarkupWidthPx}
+                        markerStraight={markerStraight}
+                        pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
+                        onAddSketchStroke={onAddSketchStroke}
+                        onEraseSketch={onEraseSketch}
+                        onAutoActivateSketch={() => {
+                          setSketchMode(true);
+                          setActivePanel('none');
+                          setRailOpen(false);
+                          setHudVisible(false);
+                        }}
+                        highlights={item.highlights}
+                        onTapHighlight={(h) => {
+                          setSelectionState(null);
+                          setEditingHighlightId(h.id);
+                        }}
+                        highlightQuery={inDocQuery}
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
+
+              {/* Single Unified GPU-Locked Paper Curl Cylinder + Cast Shadow */}
+              {curl.active && (
+                <div
+                  className="curl-fold-overlay"
+                  style={{
+                    transform: `translate3d(${shiftPct.toFixed(3)}%, 0, 0)`,
+                    opacity: Number(curlAlpha.toFixed(3)),
+                  }}
+                >
+                  <div className="curl-paper-back" style={{ width: `${curlBackW.toFixed(3)}%` }} />
+                  <div className="curl-cast-shadow" style={{ width: `${castShadowW.toFixed(3)}%` }} />
+                </div>
+              )}
             </div>
           ) : (
             <div className="pdf-loading">Rendering original document pages…</div>
           )
         ) : isPaginatedReflow ? (
           <div className="curl-host centered-curl">
-            {/* Under-sheet (only mounted during active slide turn — zero ghost lag!) */}
+            {/* Under-sheet (only mounted during active curl; rock-steady beneath turning page) */}
             {curl.active && (
-              <div
-                className="ibooks-sheet-layer under-sheet"
-                style={{
-                  filter:
-                    curl.dir === 'next'
-                      ? `brightness(${(0.93 + curlP * 0.07).toFixed(3)})`
-                      : `brightness(${(1.0 - curlP * 0.07).toFixed(3)})`,
-                }}
-              >
+              <div className="curl-under-sheet curl-center-flex">
                 <div
                   className="paginated-clip"
                   style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
@@ -1814,92 +1826,102 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               </div>
             )}
 
-            {/* Top moving sheet (glides left on 'next'; previous page glides in from left on 'prev') */}
+            {/* Turning sheet (stationary text masked cleanly along foldX via GPU counter-shift — zero ghost!) */}
             <div
-              className={`ibooks-sheet-layer ${curl.active ? 'is-sliding top-sheet' : 'idle-sheet'}`}
-              style={
-                curl.active
-                  ? {
-                      transform:
-                        curl.dir === 'next'
-                          ? `translate3d(${-curlP * 100}%, 0, 0)`
-                          : `translate3d(${-(1 - curlP) * 100}%, 0, 0)`,
-                    }
-                  : undefined
-              }
+              className={curl.active ? 'curl-mask-box' : 'curl-idle-layer curl-center-flex'}
+              style={curl.active ? { transform: `translate3d(${shiftPct.toFixed(3)}%, 0, 0)` } : undefined}
             >
               <div
-                className="paginated-clip"
-                style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
-                onPointerDownCapture={(e) => {
-                  if (e.pointerType === 'pen' && !sketchMode) handleReflowPointerDown(e);
-                }}
-                onPointerMove={(e) => {
-                  if (drawingRef.current) handleReflowPointerMove(e);
-                }}
-                onPointerUp={() => {
-                  if (drawingRef.current) handleReflowPointerUp();
-                }}
-                onPointerCancel={() => {
-                  if (drawingRef.current) handleReflowPointerUp();
-                }}
+                className={curl.active ? 'curl-counter-content curl-center-flex' : 'curl-sheet-fill curl-center-flex'}
+                style={curl.active ? { transform: `translate3d(${(-shiftPct).toFixed(3)}%, 0, 0)` } : undefined}
               >
                 <div
-                  ref={reflowContentRef}
-                  className="paginated-columns"
-                  style={{
-                    ...paperStyle,
-                    height: '100%',
-                    columnWidth: `${reflowColW}px`,
-                    columnGap: `${reflowColGap}px`,
-                    transform: `translate3d(-${(curl.active && curl.dir === 'prev' ? Math.max(0, reflowPage - 1) : reflowPage) * reflowStride}px, 0, 0)`,
+                  className="paginated-clip"
+                  style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
+                  onPointerDownCapture={(e) => {
+                    if (e.pointerType === 'pen' && !sketchMode) handleReflowPointerDown(e);
+                  }}
+                  onPointerMove={(e) => {
+                    if (drawingRef.current) handleReflowPointerMove(e);
+                  }}
+                  onPointerUp={() => {
+                    if (drawingRef.current) handleReflowPointerUp();
+                  }}
+                  onPointerCancel={() => {
+                    if (drawingRef.current) handleReflowPointerUp();
                   }}
                 >
-                  {renderBlocksMarkup()}
-                </div>
-
-                {/* Page-anchored Ink Overlay for Paginated Reflow */}
-                {!curl.active && (
-                  <svg
-                    ref={svgRef}
-                    viewBox="0 0 100 100"
-                    preserveAspectRatio="none"
-                    className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
-                    onPointerDown={handleReflowPointerDown}
-                    onPointerMove={handleReflowPointerMove}
-                    onPointerUp={handleReflowPointerUp}
-                    onPointerCancel={handleReflowPointerUp}
-                    onTouchStart={(e) => {
-                      if (sketchMode) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                      }
+                  <div
+                    ref={reflowContentRef}
+                    className="paginated-columns"
+                    style={{
+                      ...paperStyle,
+                      height: '100%',
+                      columnWidth: `${reflowColW}px`,
+                      columnGap: `${reflowColGap}px`,
+                      transform: `translate3d(-${(curl.active && curl.dir === 'prev' ? Math.max(0, reflowPage - 1) : reflowPage) * reflowStride}px, 0, 0)`,
                     }}
                   >
-                    {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
-                      const isHl = st.tool === 'highlighter';
-                      const swPx = resolveStrokePixelWidth(st);
-                      const d = buildSmoothSvgPath(st.points);
-                      if (!d) return null;
-                      return (
-                        <path
-                          key={st.id}
-                          d={d}
-                          fill="none"
-                          stroke={st.color}
-                          strokeWidth={swPx}
-                          vectorEffect="non-scaling-stroke"
-                          strokeOpacity={st.opacity ?? (isHl ? (prefs.theme === 'dark' ? 0.38 : 0.34) : 0.96)}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          style={isHl ? { mixBlendMode: prefs.theme === 'dark' ? 'screen' : 'multiply' } : undefined}
-                        />
-                      );
-                    })}
-                  </svg>
-                )}
+                    {renderBlocksMarkup()}
+                  </div>
+
+                  {/* Page-anchored Ink Overlay for Paginated Reflow */}
+                  {!curl.active && (
+                    <svg
+                      ref={svgRef}
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      className={`sketch-overlay ${sketchMode ? 'drawing' : ''}`}
+                      onPointerDown={handleReflowPointerDown}
+                      onPointerMove={handleReflowPointerMove}
+                      onPointerUp={handleReflowPointerUp}
+                      onPointerCancel={handleReflowPointerUp}
+                      onTouchStart={(e) => {
+                        if (sketchMode) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }
+                      }}
+                    >
+                      {[...pageSketches, ...(liveStroke ? [liveStroke] : [])].map((st) => {
+                        const isHl = st.tool === 'highlighter';
+                        const swPx = resolveStrokePixelWidth(st);
+                        const d = buildSmoothSvgPath(st.points);
+                        if (!d) return null;
+                        return (
+                          <path
+                            key={st.id}
+                            d={d}
+                            fill="none"
+                            stroke={st.color}
+                            strokeWidth={swPx}
+                            vectorEffect="non-scaling-stroke"
+                            strokeOpacity={st.opacity ?? (isHl ? (prefs.theme === 'dark' ? 0.38 : 0.34) : 0.96)}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            style={isHl ? { mixBlendMode: prefs.theme === 'dark' ? 'screen' : 'multiply' } : undefined}
+                          />
+                        );
+                      })}
+                    </svg>
+                  )}
+                </div>
               </div>
             </div>
+
+            {/* Single Unified GPU-Locked Paper Curl Cylinder + Cast Shadow */}
+            {curl.active && (
+              <div
+                className="curl-fold-overlay"
+                style={{
+                  transform: `translate3d(${shiftPct.toFixed(3)}%, 0, 0)`,
+                  opacity: Number(curlAlpha.toFixed(3)),
+                }}
+              >
+                <div className="curl-paper-back" style={{ width: `${curlBackW.toFixed(3)}%` }} />
+                <div className="curl-cast-shadow" style={{ width: `${castShadowW.toFixed(3)}%` }} />
+              </div>
+            )}
           </div>
         ) : (
           <div
@@ -2451,7 +2473,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 <div className="stepper-row">
                   {(['paginated', 'scroll'] as ReadingFlowMode[]).map((fl) => (
                     <button key={fl} className={prefs.readingFlow === fl ? 'active' : ''} onClick={() => onUpdatePrefs({ readingFlow: fl })}>
-                      {fl === 'paginated' ? 'Page Slide' : 'Scroll'}
+                      {fl === 'paginated' ? 'Page Curl' : 'Scroll'}
                     </button>
                   ))}
                 </div>

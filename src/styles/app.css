@@ -3838,40 +3838,141 @@ body.kb-open .modal-sheet {
   width: 100%;
 }
 
-/* Smooth Apple Books / iBooks-style Sheet Slide (Single unified motion, zero lagging ghost flap!) */
-.ibooks-sheet-layer {
+/* Smooth iBooks-style GPU-Locked Page Curl (Single foldX coordinate, zero lagging ghost!) */
+.reader-stage {
+  overscroll-behavior-x: none;
+}
+
+.reader-shell.theme-white {
+  --curl-edge: #e4e4e7;
+  --curl-highlight: #ffffff;
+  --curl-mid: #f1f1f4;
+  --curl-crease: #c9cbd2;
+}
+
+.reader-shell.theme-ivory {
+  --curl-edge: #e5dec9;
+  --curl-highlight: #fffdf8;
+  --curl-mid: #f1ead8;
+  --curl-crease: #c8bfa8;
+}
+
+.reader-shell.theme-sepia {
+  --curl-edge: #d8c6a8;
+  --curl-highlight: #f7efe0;
+  --curl-mid: #e6d5b8;
+  --curl-crease: #bca786;
+}
+
+.reader-shell.theme-dark {
+  --curl-edge: #24262c;
+  --curl-highlight: #3a3e48;
+  --curl-mid: #272a31;
+  --curl-crease: #111216;
+}
+
+.curl-idle-layer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+}
+
+.curl-sheet-fill {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.curl-center-flex {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.curl-under-sheet {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  background: var(--reader-paper-bg, #faf8f3);
+  pointer-events: none;
+}
+
+.curl-mask-box {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  overflow: hidden;
+  will-change: transform;
+}
+
+.curl-counter-content {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   background: var(--reader-paper-bg, #faf8f3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
   will-change: transform;
 }
 
-.ibooks-sheet-layer.under-sheet {
-  z-index: 1;
+.curl-fold-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 5;
   pointer-events: none;
+  overflow: visible;
+  will-change: transform;
 }
 
-.ibooks-sheet-layer.idle-sheet {
-  z-index: 2;
+.curl-paper-back {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -0.5px;
+  background: linear-gradient(
+    90deg,
+    var(--curl-edge, #e5dec9) 0%,
+    var(--curl-highlight, #fffdf8) 28%,
+    var(--curl-highlight, #fffdf8) 54%,
+    var(--curl-mid, #f1ead8) 82%,
+    var(--curl-crease, #c8bfa8) 100%
+  );
+  box-shadow: -14px 0 28px rgba(0, 0, 0, 0.18), -3px 0 7px rgba(0, 0, 0, 0.11);
+  border-left: 1px solid rgba(28, 30, 33, 0.08);
 }
 
-.ibooks-sheet-layer.top-sheet {
-  z-index: 4;
+.reader-shell.theme-dark .curl-paper-back {
+  box-shadow: -16px 0 34px rgba(0, 0, 0, 0.52), -3px 0 8px rgba(0, 0, 0, 0.36);
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.ibooks-sheet-layer.is-sliding {
-  box-shadow: 16px 0 38px rgba(0, 0, 0, 0.22), 3px 0 8px rgba(0, 0, 0, 0.12);
-  border-right: 1px solid rgba(28, 30, 33, 0.08);
+.curl-cast-shadow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  background: linear-gradient(
+    90deg,
+    rgba(20, 22, 26, 0.24) 0%,
+    rgba(20, 22, 26, 0.09) 38%,
+    rgba(20, 22, 26, 0.02) 72%,
+    rgba(20, 22, 26, 0) 100%
+  );
 }
 
-.reader-shell.theme-dark .ibooks-sheet-layer.is-sliding {
-  box-shadow: 18px 0 42px rgba(0, 0, 0, 0.55), 3px 0 10px rgba(0, 0, 0, 0.35);
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+.reader-shell.theme-dark .curl-cast-shadow {
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.55) 0%,
+    rgba(0, 0, 0, 0.22) 40%,
+    rgba(0, 0, 0, 0) 100%
+  );
 }
 
 /* Lock out iPadOS Safari magnifying glass & touch callout while annotating */
