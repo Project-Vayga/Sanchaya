@@ -13,6 +13,8 @@ const SAVED_VAULT_PASSPHRASES_KEY = 'sutra_saved_vault_passphrases_v2';
 const LEGACY_V3_KEY_VAULT = 'sanchaya_keys_v1';
 const GOOGLE_DRIVE_SCOPES =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
+const GOOGLE_TEAM_DRIVE_SCOPES =
+  'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email';
 
 export interface YantraVaultEnvelope {
   format: 'yantra-vault';
@@ -546,6 +548,7 @@ export interface CachedGoogleAuth {
   accessToken: string;
   expiresAt: number;
   email: string;
+  teamScope?: boolean;
 }
 
 export function getCachedGoogleAuth(): CachedGoogleAuth | null {
@@ -596,14 +599,14 @@ export async function fetchGoogleUserEmail(accessToken: string): Promise<string>
   }
 }
 
-export async function requestGoogleDriveToken(clientId: string, prompt: '' | 'consent' | 'select_account' = ''): Promise<string> {
+export async function requestGoogleDriveToken(clientId: string, prompt: '' | 'consent' | 'select_account' = '', includeTeamScope = false): Promise<string> {
   const effectiveClientId = clientId.trim() || DEFAULT_GOOGLE_CLIENT_ID;
 
   // On native Android APK, use the system Chrome OAuth bridge (avoids WebView origin_mismatch & disallowed_useragent!)
   if (isNativeAndroid()) {
     const { accessToken, expiresInSec } = await requestAndroidBrowserGoogleToken(
       effectiveClientId,
-      GOOGLE_DRIVE_SCOPES,
+      includeTeamScope ? GOOGLE_TEAM_DRIVE_SCOPES : GOOGLE_DRIVE_SCOPES,
       prompt
     );
     const email = await fetchGoogleUserEmail(accessToken);
@@ -611,6 +614,7 @@ export async function requestGoogleDriveToken(clientId: string, prompt: '' | 'co
       accessToken,
       expiresAt: Date.now() + expiresInSec * 1000,
       email,
+      teamScope: includeTeamScope,
     });
     return accessToken;
   }
@@ -623,7 +627,7 @@ export async function requestGoogleDriveToken(clientId: string, prompt: '' | 'co
     }
     const client = oauth2.initTokenClient({
       client_id: effectiveClientId,
-      scope: GOOGLE_DRIVE_SCOPES,
+      scope: includeTeamScope ? GOOGLE_TEAM_DRIVE_SCOPES : GOOGLE_DRIVE_SCOPES,
       callback: async (resp) => {
         if (resp.error || !resp.access_token) {
           reject(new Error(resp.error || 'Google sign-in was cancelled.'));

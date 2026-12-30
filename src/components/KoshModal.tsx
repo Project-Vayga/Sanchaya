@@ -6,6 +6,7 @@ import type {
   KoshPrefs,
   KoshProcessId,
   KoshRuntimeSession,
+  TeamVaultConnection,
   VaultConfig,
 } from '../types/sanchaya';
 import { DEFAULT_DRIVE_FOLDER_NAME } from '../lib/vaultSync';
@@ -45,6 +46,11 @@ interface KoshModalProps {
   session: KoshRuntimeSession;
   googleDriveActive: boolean;
   vaultConfig: VaultConfig;
+  teamVaults: TeamVaultConnection[];
+  onJoinTeamVault: (folderLinkOrId: string, label?: string) => Promise<void>;
+  onCreateTeamVault: (name: string) => Promise<string>;
+  onSyncTeamVaults: (teamVaultId?: string) => Promise<void>;
+  onRemoveTeamVault: (teamVaultId: string) => void;
   itemCount: number;
   bookmarkCount: number;
   cloudOnlyCount: number;
@@ -72,7 +78,7 @@ const PROCESS_META: Array<{
   id: KoshProcessId;
   label: string;
   desc: string;
-  cap?: 'chat' | 'image_gen' | 'translation' | 'tts' | 'transcription' | 'ocr';
+  cap?: 'chat' | 'image_gen' | 'translation' | 'tts' | 'transcription' | 'ocr' | 'embedding';
   allowedProviders?: string[];
 }> = [
   {
@@ -93,6 +99,13 @@ const PROCESS_META: Array<{
     desc: 'Converts multi-column ePapers, newspaper clippings & scanned PDFs into clean readable text',
     cap: 'ocr',
     allowedProviders: ['google', 'mistral', 'sarvam', 'openrouter', 'openai', 'anthropic'],
+  },
+  {
+    id: 'embeddings',
+    label: 'Search & Semantic Embeddings (768-dim Local Index)',
+    desc: 'Powers conceptual recall & Ask My Library across documents, highlights & voice notes',
+    cap: 'embedding',
+    allowedProviders: ['google', 'openrouter', 'openai'],
   },
   {
     id: 'cover_gen',
@@ -137,6 +150,11 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   session,
   googleDriveActive,
   vaultConfig,
+  teamVaults,
+  onJoinTeamVault,
+  onCreateTeamVault,
+  onSyncTeamVaults,
+  onRemoveTeamVault,
   itemCount,
   bookmarkCount,
   cloudOnlyCount,
@@ -184,6 +202,10 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const backupFileRef = useRef<HTMLInputElement | null>(null);
   const [folderName, setFolderName] = useState(vaultConfig.driveFolderName || DEFAULT_DRIVE_FOLDER_NAME);
   const [showBackupTools, setShowBackupTools] = useState(false);
+  const [teamJoinInput, setTeamJoinInput] = useState('');
+  const [teamCreateName, setTeamCreateName] = useState('');
+  const [teamModeOpen, setTeamModeOpen] = useState<'none' | 'join' | 'create'>('none');
+  const [createdTeamLink, setCreatedTeamLink] = useState<string | null>(null);
   const [vaultFoundPrompt, setVaultFoundPrompt] = useState<string | null>(null);
   const [vaultSkipped, setVaultSkipped] = useState(false);
 
@@ -1052,6 +1074,193 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                 )}
               </div>
             </div>
+
+            <div className="kosh-step-card">
+              <div className="kosh-step-head">
+                <span className="kosh-step-num">3</span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong>Team Vaults (2-Way Shared Folders)</strong>
+                    <span className={`mono-chip ${teamVaults.length > 0 ? 'chip-ok' : ''}`}>
+                      {teamVaults.length > 0 ? `${teamVaults.length} CONNECTED` : 'OPTIONAL'}
+                    </span>
+                  </div>
+                  <div className="row-meta">
+                    Connect shared Google Drive folders alongside your Private vault. Teammates see attributed highlights &amp; comments; reading progress stays private.
+                  </div>
+                </div>
+              </div>
+
+              {teamVaults.length > 0 && (
+                <div className="feed-sub-list" style={{ marginTop: 10 }}>
+                  {teamVaults.map((tv) => (
+                    <div key={tv.id} className="feed-sub-row">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <strong>👥 {tv.name}</strong>
+                          <span className="mono-chip">
+                            {tv.lastSyncedAt
+                              ? `Synced ${new Date(tv.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                              : 'Not synced yet'}
+                          </span>
+                        </div>
+                        <div className="row-meta" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          Folder ID: {tv.driveFolderId}
+                        </div>
+                      </div>
+                      <div className="inline-wrap" style={{ flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="text-btn"
+                          disabled={busy || syncing}
+                          onClick={async () => {
+                            setBusy(true);
+                            setStatus(null);
+                            try {
+                              await onSyncTeamVaults(tv.id);
+                              setStatus({ ok: true, msg: `Synced Team Vault "${tv.name}".` });
+                            } catch (err) {
+                              setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Team sync failed.' });
+                            }
+                            setBusy(false);
+                          }}
+                        >
+                          ↻ Sync
+                        </button>
+                        <button
+                          type="button"
+                          className="text-btn"
+                          onClick={() => {
+                            const link = `https://drive.google.com/drive/folders/${tv.driveFolderId}`;
+                            navigator.clipboard?.writeText(link).then(
+                              () => setStatus({ ok: true, msg: `Copied Drive link for "${tv.name}". Share folder with your 3–4 teammates in Google Drive.` }),
+                              () => setStatus({ ok: false, msg: 'Clipboard blocked.' })
+                            );
+                          }}
+                        >
+                          Copy Link
+                        </button>
+                        <button
+                          type="button"
+                          className="text-btn"
+                          style={{ color: '#c53030' }}
+                          onClick={() => onRemoveTeamVault(tv.id)}
+                        >
+                          Disconnect
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="inline-wrap" style={{ marginTop: 10 }}>
+                <button
+                  type="button"
+                  className={`pill ${teamModeOpen === 'join' ? 'active' : ''}`}
+                  disabled={busy || syncing}
+                  onClick={() => setTeamModeOpen(teamModeOpen === 'join' ? 'none' : 'join')}
+                >
+                  + Join Shared Folder
+                </button>
+                <button
+                  type="button"
+                  className={`pill ${teamModeOpen === 'create' ? 'active' : ''}`}
+                  disabled={busy || syncing}
+                  onClick={() => setTeamModeOpen(teamModeOpen === 'create' ? 'none' : 'create')}
+                >
+                  + Create Team Vault
+                </button>
+                {teamVaults.length > 0 && (
+                  <button
+                    type="button"
+                    className="text-btn"
+                    disabled={busy || syncing}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await onSyncTeamVaults();
+                        setStatus({ ok: true, msg: 'Synced all Team Vaults.' });
+                      } catch (err) {
+                        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Team sync failed.' });
+                      }
+                      setBusy(false);
+                    }}
+                  >
+                    ↻ Sync All Teams
+                  </button>
+                )}
+              </div>
+
+              {teamModeOpen === 'join' && (
+                <div className="input-inline" style={{ marginTop: 8 }}>
+                  <input
+                    value={teamJoinInput}
+                    onChange={(e) => setTeamJoinInput(e.target.value)}
+                    placeholder="Paste shared Google Drive folder URL or Folder ID…"
+                    disabled={busy || syncing}
+                  />
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    disabled={busy || syncing || !teamJoinInput.trim()}
+                    onClick={async () => {
+                      setBusy(true);
+                      setStatus(null);
+                      try {
+                        await onJoinTeamVault(teamJoinInput.trim());
+                        setTeamJoinInput('');
+                        setTeamModeOpen('none');
+                        setStatus({ ok: true, msg: 'Connected & synced shared Team Vault!' });
+                      } catch (err) {
+                        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Could not join shared folder.' });
+                      }
+                      setBusy(false);
+                    }}
+                  >
+                    {busy ? 'Joining…' : 'Connect'}
+                  </button>
+                </div>
+              )}
+
+              {teamModeOpen === 'create' && (
+                <div className="input-inline" style={{ marginTop: 8 }}>
+                  <input
+                    value={teamCreateName}
+                    onChange={(e) => setTeamCreateName(e.target.value)}
+                    placeholder="Team Vault Name (e.g. Research Team)…"
+                    disabled={busy || syncing}
+                  />
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    disabled={busy || syncing || !teamCreateName.trim()}
+                    onClick={async () => {
+                      setBusy(true);
+                      setStatus(null);
+                      try {
+                        const link = await onCreateTeamVault(teamCreateName.trim());
+                        setCreatedTeamLink(link);
+                        setTeamCreateName('');
+                        setTeamModeOpen('none');
+                        setStatus({ ok: true, msg: 'Created Team Vault folder in Google Drive! Share the folder with your 3–4 teammates (Editor access).' });
+                      } catch (err) {
+                        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Could not create Team Vault.' });
+                      }
+                      setBusy(false);
+                    }}
+                  >
+                    {busy ? 'Creating…' : 'Create'}
+                  </button>
+                </div>
+              )}
+
+              {createdTeamLink && (
+                <div className="row-meta" style={{ marginTop: 8 }}>
+                  Share in Google Drive: <a href={createdTeamLink} target="_blank" rel="noreferrer">{createdTeamLink}</a>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1234,7 +1443,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
             {PROCESS_META.map((proc) => {
               const binding = draftPrefs.bindings[proc.id];
-              const defaultPid = proc.id === 'tts' || proc.id === 'ocr' ? 'google' : proc.id === 'stt' ? 'sarvam' : 'openrouter';
+              const defaultPid = proc.id === 'tts' || proc.id === 'ocr' || proc.id === 'embeddings' ? 'google' : proc.id === 'stt' ? 'sarvam' : 'openrouter';
               const providerId = canonicalProviderId(binding?.providerId || defaultPid);
               const models = getModelsForProvider(catalog, providerId, liveOpenRouterModels, proc.cap, liveOpenRouterImageModels);
               const fallbackModels = models.length > 0 ? models : getModelsForProvider(catalog, providerId, liveOpenRouterModels);

@@ -71,10 +71,10 @@ interface ReaderScreenProps {
   ) => string;
   onUpdateHighlight: (
     highlightId: string,
-    patch: { color?: HighlightColor; style?: HighlightStyle; note?: string }
+    patch: { color?: HighlightColor; style?: HighlightStyle; note?: string; isPrivate?: boolean }
   ) => void;
   onDeleteHighlight: (highlightId: string) => void;
-  onAddNote: (text: string, pageNumber?: number) => void;
+  onAddNote: (text: string, pageNumber?: number, isPrivate?: boolean) => void;
   onDeleteNote: (noteId: string) => void;
   onAddSketchNote: (dataUrl: string, pageNumber?: number, title?: string) => void;
   onDeleteSketchNote: (sketchNoteId: string) => void;
@@ -101,6 +101,11 @@ interface ReaderScreenProps {
   onOpenFormatter: () => void;
   onOpenExport: () => void;
   onOpenKosh: () => void;
+  existingShelves: string[];
+  teamVaultName?: string;
+  currentUserEmail?: string;
+  jumpRequest?: { pageNumber?: number; blockIndex?: number; quote?: string; nonce: number } | null;
+  onOpenGlobalSearch: (initialQuery?: string) => void;
 }
 
 const HL_COLORS: Array<{ key: HighlightColor; hex: string; label: string }> = [
@@ -295,10 +300,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onOpenFormatter,
   onOpenExport,
   onOpenKosh,
+  existingShelves,
+  teamVaultName,
+  currentUserEmail,
+  jumpRequest,
+  onOpenGlobalSearch,
 }) => {
   const [hudVisible, setHudVisible] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [activePanel, setActivePanel] = useState<'none' | 'aa' | 'toc' | 'notes' | 'voice' | 'search' | 'tags'>('none');
+  const [activePanel, setActivePanel] = useState<'none' | 'actions' | 'aa' | 'toc' | 'notes' | 'voice' | 'tags'>('none');
+  const [tagFilter, setTagFilter] = useState('');
+  const [newTagInput, setNewTagInput] = useState('');
+  const [noteIsPrivate, setNoteIsPrivate] = useState(false);
   const [aaTab, setAaTab] = useState<'text' | 'lighting'>('text');
 
   // On-Page Annotation (Pen / Marker Highlight / Eraser)
@@ -381,7 +394,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [inDocQuery, setInDocQuery] = useState('');
   const [infoCard, setInfoCard] = useState<{ title: string; body: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [tagDraft, setTagDraft] = useState(item.tags.join(', '));
   const [aiBusy, setAiBusy] = useState(false);
 
   // Media & PDF state
@@ -451,7 +463,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   };
 
   useEffect(() => {
-    setTagDraft(item.tags.join(', '));
     setPdfZoom(1.0);
     setPdfPage(Math.max(1, item.lastPage || 1));
     setSessionPdfMode(item.readerOverrides?.pdfViewMode || 'original');
@@ -469,10 +480,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setRemoteResumeBanner(null);
     setScrollPct(0);
   }, [item.id]);
-
-  useEffect(() => {
-    setTagDraft(item.tags.join(', '));
-  }, [item.tags]);
 
   useEffect(() => {
     return () => {
@@ -498,6 +505,40 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, [isPdfFullScreen, showOriginalPdf, isPaginatedReflow]);
+
+  useEffect(() => {
+    if (!jumpRequest) return;
+    if (jumpRequest.quote) {
+      const firstWords = jumpRequest.quote.replace(/[…“”"]/g, '').trim().split(/\s+/).slice(0, 4).join(' ');
+      if (firstWords.length >= 3) setInDocQuery(firstWords);
+    }
+    if (jumpRequest.pageNumber && jumpRequest.pageNumber >= 1) {
+      if (showOriginalPdf && pdfDoc) {
+        const clamped = Math.min(jumpRequest.pageNumber, pdfDoc.numPages);
+        userNavigatedRef.current = true;
+        setPdfPage(clamped);
+        if (isPdfScroll) window.requestAnimationFrame(() => scrollPdfVerticalToPage(clamped, true));
+      } else if (isPaginatedReflow) {
+        setReflowPage(Math.max(0, Math.min(jumpRequest.pageNumber - 1, reflowTotalPages - 1)));
+      }
+      return;
+    }
+    if (typeof jumpRequest.blockIndex === 'number' && jumpRequest.blockIndex >= 0 && !showOriginalPdf) {
+      const idx = jumpRequest.blockIndex;
+      window.setTimeout(() => {
+        const targetEl = stageRef.current?.querySelector(`[data-block-idx="${idx}"]`) as HTMLElement | null;
+        if (targetEl) {
+          if (isPaginatedReflow) {
+            const pageW = Math.max(240, stageDims.w);
+            const approxPage = Math.max(0, Math.floor(targetEl.offsetLeft / pageW));
+            setReflowPage(Math.min(approxPage, Math.max(0, reflowTotalPages - 1)));
+          } else {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }
+      }, 120);
+    }
+  }, [jumpRequest?.nonce]);
 
   // Load PDF document
   useEffect(() => {
@@ -1184,7 +1225,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       setEditingHighlightId(null);
       return;
     }
-    if (railOpen) {
+    if (railOpen || activePanel !== 'none') {
       setRailOpen(false);
       setActivePanel('none');
       return;
@@ -1586,11 +1627,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
   };
 
-  const matchCount = useMemo(() => {
-    if (!inDocQuery.trim()) return 0;
-    const re = new RegExp(inDocQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    return item.paragraphs.reduce((acc, p) => acc + (p.match(re)?.length || 0), 0);
-  }, [item.paragraphs, inDocQuery]);
 
   const ytId = item.videoUrl ? extractYouTubeVideoId(item.videoUrl) : null;
   const ytEmbed = ytId ? `https://www.youtube.com/embed/${ytId}` : null;
@@ -1715,8 +1751,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         <div className="doc-author">{item.author}</div>
 
         {/* Quiet Collapsible Summary Strip (expands saved brief or launches SummaryModal) */}
-        <div className="inline-summary-row" onClick={(e) => e.stopPropagation()}>
-          {item.summary ? (
+        {item.summary && (
+          <div className="inline-summary-row" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               className="inline-summary-pill"
@@ -1724,19 +1760,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             >
               {inlineSummaryOpen ? '▾ Hide Summary' : '▸ Summary & Takeaways'}
             </button>
-          ) : (
-            <button
-              type="button"
-              className="inline-summary-pill"
-              onClick={onOpenSummary}
-            >
-              📋 Summary
-            </button>
-          )}
-          <button type="button" className="inline-summary-pill" onClick={onOpenFormatter}>
-            ▤ Format
-          </button>
-        </div>
+          </div>
+        )}
 
         {item.summary && inlineSummaryOpen && (
           <div className="inline-summary-card" onClick={(e) => e.stopPropagation()}>
@@ -2055,63 +2080,69 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
       {/* Top-Tap / Center-Tap Quiet Top HUD */}
       {hudVisible && (
-        <div className="reader-hud-top" onClick={(e) => e.stopPropagation()}>
+        <div className="reader-hud-top single-row-hud" onClick={(e) => e.stopPropagation()}>
           <div className="hud-left">
-            <button className="hud-btn" onClick={onBack}>← Back</button>
-            <span className="type-pill">{item.materialType}</span>
+            <button className="hud-btn" onClick={onBack} title="Back to Library" aria-label="Back">←</button>
+            {teamVaultName && <span className="type-pill" title={`Team Vault: ${teamVaultName}`}>👥</span>}
             <span className="hud-title">{item.title}</span>
           </div>
           <div className="hud-right">
-            {showGoToTop && (
-              <button className="hud-btn" onClick={goToStart} title="Return to beginning">⤒ Top</button>
-            )}
+            <button
+              className="hud-btn"
+              onClick={() => {
+                setHudVisible(false);
+                setActivePanel('none');
+                onOpenGlobalSearch();
+              }}
+              title="Search Document, Folder or Entire Library (Voice & Semantic)"
+              aria-label="Search"
+            >
+              ⌕
+            </button>
+            <button
+              className={`hud-btn ${activePanel === 'toc' ? 'hud-btn-active' : ''}`}
+              onClick={() => {
+                setHudVisible(false);
+                setRailOpen(true);
+                setActivePanel(activePanel === 'toc' ? 'none' : 'toc');
+              }}
+              title="Contents & Bookmarks"
+              aria-label="Table of Contents"
+            >
+              📑
+            </button>
             <button
               className={`hud-btn ${currentSpotBookmark ? 'hud-btn-active' : ''}`}
               onClick={handleToggleIntraBookmark}
               title={currentSpotBookmark ? 'Remove bookmark at this spot' : 'Bookmark this exact spot'}
+              aria-label="Bookmark spot"
             >
-              {currentSpotBookmark ? '🔖 Saved' : '🔖 Mark'}{pageBookmarks.length > 0 ? ` (${pageBookmarks.length})` : ''}
+              {currentSpotBookmark ? '★' : '🔖'}
             </button>
             <button
-              className="hud-btn"
-              onClick={() => { setHudVisible(false); setHighlightsModalOpen(true); }}
-              title="Review all highlights & pull into a plain note"
+              className={`hud-btn ${activePanel === 'aa' ? 'hud-btn-active' : ''}`}
+              onClick={() => {
+                setHudVisible(false);
+                setRailOpen(true);
+                setActivePanel(activePanel === 'aa' ? 'none' : 'aa');
+              }}
+              title="Display, Theme, Scroll/Curl & PDF View"
+              aria-label="Display Settings"
             >
-              🖍 HL{item.highlights.length > 0 ? ` (${item.highlights.length})` : ''}
+              Aa
             </button>
-            {isPdfMaterial && (
-              <div className="hud-seg">
-                <button className={sessionPdfMode === 'original' ? 'active' : ''} onClick={() => { setSessionPdfMode('original'); onUpdatePrefs({ pdfViewMode: 'original' }); }}>Original</button>
-                <button className={sessionPdfMode === 'reflow' ? 'active' : ''} onClick={() => { setSessionPdfMode('reflow'); onUpdatePrefs({ pdfViewMode: 'reflow' }); }}>Reflow</button>
-              </div>
-            )}
-            {showOriginalPdf && (
-              <button
-                className={`hud-btn ${isPdfFullScreen ? 'hud-btn-active' : ''}`}
-                onClick={() => onUpdatePrefs({ pdfFullScreen: !prefs.pdfFullScreen })}
-                title="Toggle edge-to-edge Full-Screen PDF mode"
-              >
-                {isPdfFullScreen ? '⤡ Exit Full' : '⛶ Full'}
-              </button>
-            )}
-            {isLikelyScannedPdf && onCreateOcrArticle && (
-              <button
-                className="hud-btn"
-                disabled={pdfOcrBusy}
-                onClick={handleConvertCurrentPdfViaOcr}
-                title="Convert this scanned / ePaper PDF to clean readable text via OCR"
-              >
-                {pdfOcrBusy ? 'OCR…' : '✦ OCR Text'}
-              </button>
-            )}
-            {!showOriginalPdf && !isMediaOnly && (
-              <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenFormatter(); }}>▤ Format</button>
-            )}
-            <button className="hud-btn" onClick={() => { setRailOpen(true); setActivePanel('toc'); setHudVisible(false); }}>📑 TOC</button>
-            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenSummary(); }}>📋 Brief</button>
-            <button className="hud-btn" onClick={() => { setRailOpen(true); setActivePanel('aa'); setHudVisible(false); }}>Aa</button>
-            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenShare(); }} title="Share via OS (with or without annotations)">↗ Share</button>
-            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenExport(); }} title="Compile & Export">📦 Export</button>
+            <button
+              className={`hud-btn ${activePanel === 'actions' ? 'hud-btn-active' : ''}`}
+              onClick={() => {
+                setHudVisible(false);
+                setRailOpen(true);
+                setActivePanel(activePanel === 'actions' ? 'none' : 'actions');
+              }}
+              title="Document Actions (Notes, Highlights, Format, Tags, Share, Export)"
+              aria-label="More actions"
+            >
+              ⋯
+            </button>
           </div>
         </div>
       )}
@@ -2699,9 +2730,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             <button
               className="sel-btn"
               onClick={() => {
-                setInDocQuery(selectionState.text.slice(0, 32));
-                setRailOpen(true);
-                setActivePanel('search');
+                const q = selectionState.text.slice(0, 48);
+                setInDocQuery(q);
+                onOpenGlobalSearch(q);
                 setSelectionState(null);
                 try { window.getSelection()?.removeAllRanges(); } catch {}
               }}
@@ -2762,6 +2793,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             >
               🗒 {editingHighlight.note ? 'Edit Note' : '+ Note'}
             </button>
+            {teamVaultName && (!editingHighlight.authorEmail || editingHighlight.authorEmail.toLowerCase() === (currentUserEmail || '').toLowerCase()) && (
+              <button
+                type="button"
+                className="sel-btn"
+                onClick={() => {
+                  onUpdateHighlight(editingHighlight.id, { isPrivate: !editingHighlight.isPrivate });
+                  notify(editingHighlight.isPrivate ? 'Shared highlight with team' : 'Marked highlight private');
+                }}
+              >
+                {editingHighlight.isPrivate ? '🔒 Private' : '👥 Team'}
+              </button>
+            )}
             <button
               className="sel-btn danger-sel"
               onClick={() => {
@@ -2792,51 +2835,135 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
-      {/* Hidden Right-Edge Micro-Arrow */}
-      <button
-        className="edge-arrow"
-        onClick={(e) => {
-          e.stopPropagation();
-          setRailOpen((prev) => !prev);
-          if (railOpen) setActivePanel('none');
-        }}
-        aria-label="Toggle reader sidebar"
-        title="Reader tools"
-      >
-        {railOpen ? '›' : '‹'}
-      </button>
+      {/* Labeled `⋯` Document Actions Sheet (Single Home for All Study, Organize & Output Actions!) */}
+      {railOpen && activePanel === 'actions' && (
+        <div className="aa-popover actions-sheet-popover" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-head">
+            <div>
+              <strong>Document Actions</strong>
+              <div className="row-meta" style={{ color: '#c8c2b8' }}>
+                {item.materialType}{teamVaultName ? ` · 👥 ${teamVaultName}` : ''}
+              </div>
+            </div>
+            <button className="text-btn" style={{ color: '#faf8f3' }} onClick={() => { setRailOpen(false); setActivePanel('none'); }}>✕</button>
+          </div>
 
-      {/* Slide-Over Utility Rail */}
-      {railOpen && (
-        <aside className="floating-rail" onClick={(e) => e.stopPropagation()}>
-          <button className="rail-btn" onClick={onBack} title="Back">←</button>
-          <button className={`rail-btn ${activePanel === 'aa' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'aa' ? 'none' : 'aa')} title="Fonts, Zoom & Lighting">Aa</button>
-          <button className={`rail-btn ${activePanel === 'toc' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'toc' ? 'none' : 'toc')} title="Table of Contents / Outline">📑</button>
-          {!showOriginalPdf && !isMediaOnly && (
-            <button className="rail-btn" onClick={() => { setRailOpen(false); onOpenFormatter(); }} title="Sanchaya Formatter & Editor">▤</button>
-          )}
-          <button
-            className={`rail-btn ${sketchMode ? 'active' : ''}`}
-            onClick={() => {
-              setSketchMode((v) => {
-                const next = !v;
-                if (next) { setActivePanel('none'); setRailOpen(false); setHudVisible(false); }
-                return next;
-              });
-            }}
-            title="Annotate Page (Underline / Circle / Highlight)"
-          >
-            ✎
-          </button>
-          <button className="rail-btn" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenSummary(); }} title="Material Summary & Brief">📋</button>
-          <button className={`rail-btn ${activePanel === 'notes' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'notes' ? 'none' : 'notes')} title="Notes, Sketchpad & Highlights">🗒</button>
-          <button className={`rail-btn ${activePanel === 'voice' || speaking ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'voice' ? 'none' : 'voice')} title="Voice Narration">🎧</button>
-          <button className={`rail-btn ${activePanel === 'search' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'search' ? 'none' : 'search')} title="Search in Material">⌕</button>
-          <button className="rail-btn" onClick={() => { setRailOpen(false); setActivePanel('none'); setHighlightsModalOpen(true); }} title="Review All Highlights & Extract Note">🖍</button>
-          <button className={`rail-btn ${activePanel === 'tags' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'tags' ? 'none' : 'tags')} title="Tags, Cover & AI Keys">🏷</button>
-          <button className="rail-btn" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenShare(); }} title="Share Material (With / Without Annotations)">↗</button>
-          <button className="rail-btn" onClick={onOpenExport} title="Export / Send to Mandala">📦</button>
-        </aside>
+          <div className="actions-group">
+            <div className="actions-kicker">STUDY &amp; REVIEW</div>
+            <button
+              type="button"
+              className={`action-sheet-row ${sketchMode ? 'active' : ''}`}
+              onClick={() => {
+                setRailOpen(false);
+                setActivePanel('none');
+                setHudVisible(false);
+                setSketchMode((v) => !v);
+              }}
+            >
+              <span>✎ {sketchMode ? 'Finish On-Page Ink' : 'Annotate Page (Pen & Marker)'}</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>Ink</span>
+            </button>
+            <button type="button" className="action-sheet-row" onClick={() => setActivePanel('notes')}>
+              <span>🗒 Notes, Sketchpad &amp; Voice Notes</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>
+                {(item.notes?.length || 0) + (item.shrutiNotes?.length || 0) + (item.sketchNotes?.length || 0)}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="action-sheet-row"
+              onClick={() => {
+                setRailOpen(false);
+                setActivePanel('none');
+                setHighlightsModalOpen(true);
+              }}
+            >
+              <span>🖍 Highlights Review</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>{item.highlights.length}</span>
+            </button>
+            <button type="button" className="action-sheet-row" onClick={() => setActivePanel('voice')}>
+              <span>🎧 Read Aloud {speaking ? '(Playing)' : ''}</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>Voice</span>
+            </button>
+            <button
+              type="button"
+              className="action-sheet-row"
+              onClick={() => {
+                setRailOpen(false);
+                setActivePanel('none');
+                onOpenSummary();
+              }}
+            >
+              <span>📋 Summary</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>{item.summary ? 'Saved' : 'AI'}</span>
+            </button>
+          </div>
+
+          <div className="actions-group">
+            <div className="actions-kicker">EDIT &amp; ORGANIZE</div>
+            {!showOriginalPdf && !isMediaOnly && (
+              <button
+                type="button"
+                className="action-sheet-row"
+                onClick={() => {
+                  setRailOpen(false);
+                  setActivePanel('none');
+                  onOpenFormatter();
+                }}
+              >
+                <span>▤ Format &amp; Editor</span>
+                <span className="row-meta" style={{ color: '#c8c2b8' }}>Clean</span>
+              </button>
+            )}
+            <button type="button" className="action-sheet-row" onClick={() => setActivePanel('tags')}>
+              <span>🏷 Shelves &amp; Tags</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>{item.tags.length}</span>
+            </button>
+            {isLikelyScannedPdf && onCreateOcrArticle && (
+              <button
+                type="button"
+                className="action-sheet-row"
+                disabled={pdfOcrBusy}
+                onClick={() => {
+                  setRailOpen(false);
+                  setActivePanel('none');
+                  handleConvertCurrentPdfViaOcr();
+                }}
+              >
+                <span>✦ {pdfOcrBusy ? 'Converting via OCR…' : 'Convert Scanned PDF via OCR'}</span>
+                <span className="row-meta" style={{ color: '#c8c2b8' }}>Text</span>
+              </button>
+            )}
+          </div>
+
+          <div className="actions-group">
+            <div className="actions-kicker">OUTPUT</div>
+            <button
+              type="button"
+              className="action-sheet-row"
+              onClick={() => {
+                setRailOpen(false);
+                setActivePanel('none');
+                onOpenShare();
+              }}
+            >
+              <span>↗ Share Material</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>OS Share</span>
+            </button>
+            <button
+              type="button"
+              className="action-sheet-row"
+              onClick={() => {
+                setRailOpen(false);
+                setActivePanel('none');
+                onOpenExport();
+              }}
+            >
+              <span>📦 Export / Send to Mandala</span>
+              <span className="row-meta" style={{ color: '#c8c2b8' }}>PDF / MD</span>
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Aa 10-Font Editorial Reading Suite, PDF Fit/Auto-Crop & Lighting Popover */}
@@ -3158,19 +3285,27 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 placeholder={`Type a note for ${noteAttachPage ? `Page ${currentLogicalPage}` : 'this material'}…`}
               />
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <label className="checkbox-row" style={{ fontSize: 11.5, color: '#d8d2c6' }}>
-                  <input type="checkbox" checked={noteAttachPage} onChange={(e) => setNoteAttachPage(e.target.checked)} />
-                  <span>Page {currentLogicalPage}</span>
-                </label>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <label className="checkbox-row" style={{ fontSize: 11.5, color: '#d8d2c6' }}>
+                    <input type="checkbox" checked={noteAttachPage} onChange={(e) => setNoteAttachPage(e.target.checked)} />
+                    <span>Page {currentLogicalPage}</span>
+                  </label>
+                  {teamVaultName && (
+                    <label className="checkbox-row" style={{ fontSize: 11.5, color: '#d8d2c6' }}>
+                      <input type="checkbox" checked={noteIsPrivate} onChange={(e) => setNoteIsPrivate(e.target.checked)} />
+                      <span>{noteIsPrivate ? '🔒 Private' : '👥 Shared'}</span>
+                    </label>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="primary-btn"
                   style={{ padding: '6px 12px', fontSize: 12 }}
                   disabled={!noteDraft.trim()}
                   onClick={() => {
-                    onAddNote(noteDraft.trim(), noteAttachPage ? currentLogicalPage : undefined);
+                    onAddNote(noteDraft.trim(), noteAttachPage ? currentLogicalPage : undefined, teamVaultName ? noteIsPrivate : false);
                     setNoteDraft('');
-                    notify('Typed note saved');
+                    notify(teamVaultName && noteIsPrivate ? 'Private note saved' : 'Typed note saved');
                   }}
                 >
                   Save Note
@@ -3187,7 +3322,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                           style={{ color: '#e8b84b', padding: 0, fontSize: 11 }}
                           onClick={() => jumpToPage(n.pageNumber)}
                         >
-                          {n.pageNumber ? `Page ${n.pageNumber} ↗` : 'Material Note'}
+                          {n.pageNumber ? `Page ${n.pageNumber} ↗` : 'Material Note'}{n.isPrivate ? ' · 🔒 Private' : n.authorName ? ` · 👤 ${n.authorName}` : ''}
                         </button>
                         <button type="button" className="text-btn" style={{ color: '#c8c2b8' }} onClick={() => onDeleteNote(n.id)}>✕</button>
                       </div>
@@ -3276,7 +3411,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                         onClick={() => jumpToPage(h.pageNumber)}
                       >
                         <span className={`mini-hl-dot dot-${h.color}`} />{' '}
-                        {h.pageNumber ? `Page ${h.pageNumber} ↗` : 'Jump'} · {h.style === 'underline' ? 'Underline' : 'Highlight'}
+                        {h.pageNumber ? `Page ${h.pageNumber} ↗` : 'Jump'} · {h.style === 'underline' ? 'Underline' : 'Highlight'}{h.isPrivate ? ' · 🔒 Private' : h.authorName ? ` · 👤 ${h.authorName}` : ''}
                       </button>
                       <button
                         type="button"
@@ -3480,41 +3615,114 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       )}
 
-      {railOpen && activePanel === 'search' && (
-        <div className="aa-popover" onClick={(e) => e.stopPropagation()}>
-          <div className="modal-head"><strong>Search In Material</strong></div>
-          <input type="search" className="search-input" value={inDocQuery} onChange={(e) => setInDocQuery(e.target.value)} placeholder="Find words in material…" autoFocus />
-          <p className="modal-desc" style={{ color: '#c8c2b8' }}>{inDocQuery.trim() ? `${matchCount} passage match(es) highlighted.` : 'Type to locate passages.'}</p>
-        </div>
-      )}
-
+      {/* Smart In-Document Tag Picker (Existing Library Shelves + Explicit + New Tag to Prevent Typos!) */}
       {railOpen && activePanel === 'tags' && (
-        <div className="aa-popover" onClick={(e) => e.stopPropagation()}>
+        <div className="aa-popover aa-wide-popover" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head">
-            <strong>Tags &amp; Cover</strong>
-            <button className="text-btn" onClick={onOpenKosh}>🔑 AI Keys</button>
+            <div>
+              <strong>Shelves &amp; Tags</strong>
+              <div className="row-meta" style={{ color: '#c8c2b8' }}>
+                Tap existing library shelves below or add a new tag
+              </div>
+            </div>
+            <button className="text-btn" style={{ color: '#faf8f3' }} onClick={() => { setRailOpen(false); setActivePanel('none'); }}>✕</button>
           </div>
           <div className="aa-body">
-            <input className="search-input" value={tagDraft} onChange={(e) => setTagDraft(e.target.value)} placeholder="Comma-separated tags…" />
-            <button
-              className="primary-btn"
-              onClick={() => {
-                const parsed = tagDraft.split(',').map((t) => t.trim()).filter(Boolean);
-                if (parsed.length > 0) { onUpdateTags(parsed); notify('Tags updated'); }
+            {existingShelves.length > 5 && (
+              <input
+                type="search"
+                className="search-input"
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                placeholder="Filter existing library shelves…"
+              />
+            )}
+
+            <div className="tag-picker-chips">
+              {Array.from(new Set([...existingShelves, ...item.tags]))
+                .filter((sh) => !tagFilter.trim() || sh.toLowerCase().includes(tagFilter.trim().toLowerCase()))
+                .sort((a, b) => a.localeCompare(b))
+                .map((shelfName) => {
+                  const isAssigned = item.tags.some((t) => t.toLowerCase() === shelfName.toLowerCase());
+                  return (
+                    <button
+                      key={shelfName}
+                      type="button"
+                      className={`tag-picker-chip ${isAssigned ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = isAssigned
+                          ? item.tags.filter((t) => t.toLowerCase() !== shelfName.toLowerCase())
+                          : [...item.tags, shelfName];
+                        onUpdateTags(next);
+                        notify(isAssigned ? `Removed "${shelfName}"` : `Added to "${shelfName}"`);
+                      }}
+                    >
+                      {isAssigned ? '✓ ' : '+ '}{shelfName}
+                    </button>
+                  );
+                })}
+            </div>
+
+            <form
+              className="input-inline"
+              style={{ marginTop: 4 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = newTagInput.trim();
+                if (!clean) return;
+                const canonical =
+                  existingShelves.find((s) => s.toLowerCase() === clean.toLowerCase()) || clean;
+                if (!item.tags.some((t) => t.toLowerCase() === canonical.toLowerCase())) {
+                  onUpdateTags([...item.tags, canonical]);
+                  notify(canonical !== clean ? `Matched existing shelf "${canonical}"` : `Created & added "${canonical}"`);
+                } else {
+                  notify(`Already in "${canonical}"`);
+                }
+                setNewTagInput('');
               }}
             >
-              Save Tags
-            </button>
-            <button className="pill" onClick={onToggleBookmark}>{item.bookmarked ? '★ Starred Material' : '☆ Star Material'}</button>
-            <button className="pill active" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenEditMaterial(); }}>
-              ✎ Full Edit (Shelves, Blurb &amp; Cover)
-            </button>
-            <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onAutoTag(); setAiBusy(false); }}>
-              {aiBusy ? 'Running AI…' : '✦ AI Auto-Tag & Describe'}
-            </button>
-            <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onGenerateSvgCover(); setAiBusy(false); }}>
-              {aiBusy ? 'Designing SVG…' : '✦ Free AI SVG Cover ($0)'}
-            </button>
+              <input
+                className="search-input"
+                value={newTagInput}
+                onChange={(e) => setNewTagInput(e.target.value)}
+                placeholder="+ Create new shelf / tag…"
+              />
+              <button type="submit" className="primary-btn" disabled={!newTagInput.trim()}>
+                + New Tag
+              </button>
+            </form>
+
+            <div className="tag-picker-actions">
+              <button type="button" className="pill" onClick={onToggleBookmark}>
+                {item.bookmarked ? '★ Starred' : '☆ Star'}
+              </button>
+              <button
+                type="button"
+                className="pill active"
+                onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenEditMaterial(); }}
+              >
+                ✎ Edit Details &amp; Cover
+              </button>
+              <button
+                type="button"
+                className="pill"
+                disabled={aiBusy}
+                onClick={async () => { setAiBusy(true); await onAutoTag(); setAiBusy(false); }}
+              >
+                {aiBusy ? 'Running AI…' : '✦ AI Auto-Tag'}
+              </button>
+              <button
+                type="button"
+                className="pill"
+                disabled={aiBusy}
+                onClick={async () => { setAiBusy(true); await onGenerateSvgCover(); setAiBusy(false); }}
+              >
+                {aiBusy ? 'Designing…' : '✦ AI SVG Cover'}
+              </button>
+              <button type="button" className="pill" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenKosh(); }}>
+                🔑 AI Keys
+              </button>
+            </div>
           </div>
         </div>
       )}

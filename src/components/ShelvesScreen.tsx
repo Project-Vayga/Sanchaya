@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { FolderMeta, SanchayaItem, SortMode, ViewMode } from '../types/sanchaya';
+import type { FolderMeta, SanchayaItem, SortMode, TeamVaultConnection, ViewMode } from '../types/sanchaya';
 import { SMART_SHELF_UNSORTED, SMART_SHELF_VIDEOS } from '../data/seedVault';
 import {
   generateIndependentShelfCoverUri,
@@ -37,6 +37,9 @@ interface ShelvesScreenProps {
   onOpenImport: () => void;
   onOpenFeeds?: () => void;
   feedCount?: number;
+  teamVaults?: TeamVaultConnection[];
+  activeVaultFilter?: string;
+  onSelectVaultFilter?: (vaultFilter: string) => void;
   onOpenKosh: () => void;
   tagDrawerOpen: boolean;
   onCloseTagDrawer: () => void;
@@ -87,6 +90,9 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onOpenImport,
   onOpenFeeds,
   feedCount = 0,
+  teamVaults = [],
+  activeVaultFilter = 'all',
+  onSelectVaultFilter,
   onOpenKosh,
   tagDrawerOpen,
   onCloseTagDrawer,
@@ -218,6 +224,21 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
   return (
     <main className="screen-content">
+      {teamVaults.length > 0 && onSelectVaultFilter && (
+        <div className="shelf-pills vault-switcher-pills" style={{ paddingBottom: 4 }}>
+          <button type="button" className={`pill ${activeVaultFilter === 'all' ? 'active' : ''}`} onClick={() => onSelectVaultFilter('all')}>
+            All Vaults
+          </button>
+          <button type="button" className={`pill ${activeVaultFilter === 'personal' ? 'active' : ''}`} onClick={() => onSelectVaultFilter('personal')}>
+            🔒 Personal
+          </button>
+          {teamVaults.map((tv) => (
+            <button key={tv.id} type="button" className={`pill ${activeVaultFilter === tv.id ? 'active' : ''}`} onClick={() => onSelectVaultFilter(tv.id)}>
+              👥 {tv.name}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="shelf-pills library-nav-pills">
         <button className={`pill ${libraryTab === 'shelves' ? 'active' : ''}`} onClick={() => setLibraryTab('shelves')}>
           Shelves ({visibleShelves.length})

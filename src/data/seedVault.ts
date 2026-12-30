@@ -36,6 +36,8 @@ export const EMPTY_VAULT: VaultState = {
   },
   mandalaNodes: [],
   manthanCards: [],
+  teamVaults: [],
+  activeVaultFilter: 'all',
   vaultConfig: {
     provider: 'local',
     vaultPath: 'On This Device › Sanchaya (Local Vault)',
@@ -50,6 +52,7 @@ export const DEFAULT_KOSH_PREFS: KoshPrefs = {
     tagging: { providerId: 'openrouter', modelId: 'openrouter/free' },
     formatting: { providerId: 'openrouter', modelId: 'openrouter/free' },
     ocr: { providerId: 'google', modelId: 'gemini-3.8-flash' },
+    embeddings: { providerId: 'google', modelId: 'gemini-embedding-2' },
     cover_gen: { providerId: 'openrouter', modelId: 'recraft/recraft-v4.1-flash-v2' },
     lookup_translate: { providerId: 'openrouter', modelId: 'openrouter/free' },
     synthesis: { providerId: 'openrouter', modelId: 'openrouter/free' },
@@ -59,6 +62,7 @@ export const DEFAULT_KOSH_PREFS: KoshPrefs = {
   jinaApiKey: '',
   autoTagOnImport: true,
   autoSvgCoverWhenMissing: true,
+  autoIndexEmbeddings: false,
   googleClientId: DEFAULT_GOOGLE_CLIENT_ID,
 };
 

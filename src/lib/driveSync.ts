@@ -11,9 +11,10 @@ import type {
   ShrutiVoiceNote,
   SketchNoteItem,
   SketchStroke,
+  TeamVaultConnection,
   VaultState,
 } from '../types/sanchaya';
-import { listLocalBlobIds, loadFileBlob, saveFileBlob } from './storage';
+import { listLocalBlobIds, loadFileBlob, loadPrivateProgressMap, saveFileBlob } from './storage';
 import { DEFAULT_DRIVE_FOLDER_NAME } from './vaultSync';
 
 const LIBRARY_FILENAME = 'sanchaya-library.json';
@@ -37,14 +38,14 @@ export async function ensureDriveFolder(
   const escaped = escapeDriveQuery(folderName);
   const q = `trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${escaped}' and '${parentId}' in parents`;
   const searchRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`,
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   if (searchRes.status === 401) throw new Error('AUTH_EXPIRED');
   const searchData = (await searchRes.json().catch(() => ({}))) as { files?: Array<{ id: string }> };
   if (searchRes.ok && searchData.files?.[0]?.id) return searchData.files[0].id;
 
-  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -72,7 +73,7 @@ async function findFileInFolder(
   const escaped = escapeDriveQuery(fileName);
   const q = `trashed = false and name = '${escaped}' and '${folderId}' in parents`;
   const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&pageSize=1`,
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   if (res.status === 401) throw new Error('AUTH_EXPIRED');
@@ -102,7 +103,7 @@ async function createEmptyDriveFile(
   fileName: string,
   mimeType: string
 ): Promise<string> {
-  const res = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+  const res = await fetch('https://www.googleapis.com/drive/v3/files?fields=id&supportsAllDrives=true', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -179,7 +180,7 @@ export async function uploadDriveMedia(params: {
 }
 
 export async function downloadDriveFileText(accessToken: string, fileId: string): Promise<string> {
-  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (res.status === 401) throw new Error('AUTH_EXPIRED');
@@ -188,7 +189,7 @@ export async function downloadDriveFileText(accessToken: string, fileId: string)
 }
 
 export async function downloadDriveFileBlob(accessToken: string, fileId: string): Promise<Blob> {
-  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (res.status === 401) throw new Error('AUTH_EXPIRED');
@@ -563,6 +564,15 @@ export function mergeVaultStates(
     deletedFeedIds: deletedFeeds,
     mandalaNodes: mergedNodes,
     manthanCards: mergedCards,
+    teamVaults: (() => {
+      const map = new Map<string, TeamVaultConnection>();
+      for (const tv of local.teamVaults || []) map.set(tv.id, tv);
+      for (const rtv of remote.teamVaults || []) {
+        if (!map.has(rtv.id)) map.set(rtv.id, rtv);
+      }
+      return Array.from(map.values());
+    })(),
+    activeVaultFilter: local.activeVaultFilter || 'all',
   };
 }
 
@@ -581,7 +591,8 @@ function buildCloudPayload(vault: VaultState, syncedAt: string) {
     koshPrefsUpdatedAt: vault.koshPrefsUpdatedAt,
     shelves: vault.shelves,
     folders: vault.folders,
-    items: vault.items,
+    items: vault.items.filter((it) => !it.vaultId || it.vaultId === 'personal'),
+    teamVaults: vault.teamVaults || [],
     bookmarks: vault.bookmarks,
     feeds: vault.feeds || [],
     deletedItemIds: vault.deletedItemIds || {},
@@ -596,6 +607,7 @@ async function uploadPendingLocalBlobs(params: {
   accessToken: string;
   filesFolderId: string;
   items: SanchayaItem[];
+  targetVaultId?: string;
   onProgress?: (msg: string) => void;
 }): Promise<{ items: SanchayaItem[]; uploadedBlobs: number; uploadedDriveFileIds: Record<string, string>; localBlobIds: Set<string> }> {
   const localBlobIds = await listLocalBlobIds();
@@ -604,7 +616,9 @@ async function uploadPendingLocalBlobs(params: {
   const outItems: SanchayaItem[] = [];
 
   for (const it of params.items) {
-    if (it.hasLocalBlob && !it.driveFileId && localBlobIds.has(it.id)) {
+    const itemVault = it.vaultId || 'personal';
+    const wantVault = params.targetVaultId || 'personal';
+    if (itemVault === wantVault && it.hasLocalBlob && !it.driveFileId && localBlobIds.has(it.id)) {
       const binBlob = await loadFileBlob(it.id);
       if (binBlob) {
         const safeName = (it.sourceFileName || `${it.id}.${it.materialType.toLowerCase()}`).replace(/[^a-zA-Z0-9._-]+/g, '_');
@@ -961,4 +975,301 @@ export function parseLocalBackupJson(rawText: string): Partial<VaultState> {
   if (parsed.format === 'sanchaya-backup' && parsed.vault) return parsed.vault;
   if (Array.isArray(parsed.items)) return parsed;
   throw new Error('File is not a valid Sanchaya backup JSON.');
+}
+
+
+const TEAM_NOTES_PREFIX = 'notes-';
+
+export function parseDriveFolderId(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) throw new Error('Paste a Google Drive folder link or Folder ID.');
+  const m1 = trimmed.match(/\/folders\/([A-Za-z0-9_-]{10,})/);
+  if (m1?.[1]) return m1[1];
+  const m2 = trimmed.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+  if (m2?.[1]) return m2[1];
+  if (/^[A-Za-z0-9_-]{10,}$/.test(trimmed)) return trimmed;
+  throw new Error('Could not find a valid Google Drive folder ID in that link.');
+}
+
+function sanitizeEmailForFile(email: string): string {
+  return (email || 'member').toLowerCase().replace(/[^a-z0-9._-]+/g, '_').slice(0, 64);
+}
+
+export async function getDriveFolderInfo(
+  accessToken: string,
+  folderId: string
+): Promise<{ id: string; name: string; webViewLink?: string }> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=id,name,mimeType,trashed,webViewLink&supportsAllDrives=true`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (res.status === 401) throw new Error('AUTH_EXPIRED');
+  if (!res.ok) {
+    throw new Error('Cannot access that shared folder. Confirm it is shared with your Google account and grant Team Vault access.');
+  }
+  const data = (await res.json()) as { id?: string; name?: string; mimeType?: string; trashed?: boolean; webViewLink?: string };
+  if (!data.id || data.trashed || data.mimeType !== 'application/vnd.google-apps.folder') {
+    throw new Error('That Google Drive link does not point to an active folder.');
+  }
+  return { id: data.id, name: data.name || 'Team Vault', webViewLink: data.webViewLink };
+}
+
+export async function createTeamDriveFolder(
+  accessToken: string,
+  folderName: string
+): Promise<{ id: string; name: string; webViewLink: string }> {
+  const cleanName = folderName.trim() || 'Sanchaya Team Vault';
+  const res = await fetch(
+    'https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink&supportsAllDrives=true',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: cleanName,
+        mimeType: 'application/vnd.google-apps.folder',
+      }),
+    }
+  );
+  if (res.status === 401) throw new Error('AUTH_EXPIRED');
+  const data = (await res.json().catch(() => ({}))) as { id?: string; name?: string; webViewLink?: string; error?: { message?: string } };
+  if (!res.ok || !data.id) {
+    throw new Error(data.error?.message || 'Could not create Team Vault folder on Google Drive.');
+  }
+  return {
+    id: data.id,
+    name: data.name || cleanName,
+    webViewLink: data.webViewLink || `https://drive.google.com/drive/folders/${data.id}`,
+  };
+}
+
+interface MemberAnnotationsBundle {
+  authorEmail: string;
+  authorName: string;
+  updatedAt: string;
+  byItem: Record<string, { highlights: HighlightItem[]; notes: NoteItem[] }>;
+}
+
+async function listTeamNotesFiles(
+  accessToken: string,
+  folderId: string
+): Promise<Array<{ id: string; name: string; modifiedTime?: string }>> {
+  const q = `trashed = false and '${folderId}' in parents and name contains '${TEAM_NOTES_PREFIX}'`;
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&pageSize=40&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (res.status === 401) throw new Error('AUTH_EXPIRED');
+  if (!res.ok) return [];
+  const data = (await res.json().catch(() => ({}))) as { files?: Array<{ id: string; name: string; modifiedTime?: string }> };
+  return (data.files || []).filter((f) => f.name.startsWith(TEAM_NOTES_PREFIX) && f.name.endsWith('.json'));
+}
+
+export async function syncTeamVaultFolder(params: {
+  accessToken: string;
+  teamVault: TeamVaultConnection;
+  allLocalItems: SanchayaItem[];
+  deletedItemIds: Record<string, string>;
+  currentUserEmail: string;
+  onProgress?: (msg: string) => void;
+}): Promise<{
+  updatedVault: TeamVaultConnection;
+  mergedTeamItems: SanchayaItem[];
+  uploadedBlobs: number;
+  memberCount: number;
+}> {
+  const { accessToken, teamVault, allLocalItems, deletedItemIds, currentUserEmail, onProgress } = params;
+  const folderId = teamVault.driveFolderId;
+  const userEmail = (currentUserEmail || 'member').trim().toLowerCase();
+  const userDisplay = userEmail.includes('@') ? userEmail.split('@')[0] : userEmail;
+  const privateProgress = loadPrivateProgressMap();
+
+  onProgress?.(`Syncing team vault "${teamVault.name}"…`);
+  const filesFolderId =
+    teamVault.driveFilesFolderId || (await ensureDriveFolder(accessToken, FILES_SUBFOLDER_NAME, folderId));
+
+  const existingLib = await findFileInFolder(accessToken, folderId, LIBRARY_FILENAME);
+  let remoteItems: SanchayaItem[] = [];
+  let remoteDeleted: Record<string, string> = {};
+  if (existingLib?.id) {
+    try {
+      const txt = await downloadDriveFileText(accessToken, existingLib.id);
+      const parsed = JSON.parse(txt) as { items?: SanchayaItem[]; deletedItemIds?: Record<string, string> };
+      if (Array.isArray(parsed.items)) remoteItems = parsed.items;
+      if (parsed.deletedItemIds && typeof parsed.deletedItemIds === 'object') remoteDeleted = parsed.deletedItemIds;
+    } catch (err) {
+      if (err instanceof Error && err.message === 'AUTH_EXPIRED') throw err;
+    }
+  }
+
+  const combinedDeleted: Record<string, string> = { ...remoteDeleted, ...deletedItemIds };
+  const localTeamItems = allLocalItems.filter((it) => it.vaultId === teamVault.id);
+
+  const blobRes = await uploadPendingLocalBlobs({
+    accessToken,
+    filesFolderId,
+    items: localTeamItems,
+    targetVaultId: teamVault.id,
+    onProgress,
+  });
+  const localBlobIds = blobRes.localBlobIds;
+
+  const itemMap = new Map<string, SanchayaItem>();
+  for (const it of blobRes.items) {
+    if (!combinedDeleted[it.id]) itemMap.set(it.id, { ...it, vaultId: teamVault.id });
+  }
+  for (const rIt of remoteItems) {
+    if (combinedDeleted[rIt.id]) continue;
+    const hasLocal = localBlobIds.has(rIt.id);
+    const ex = itemMap.get(rIt.id);
+    const pp = privateProgress[rIt.id];
+    if (!ex) {
+      itemMap.set(rIt.id, {
+        ...rIt,
+        vaultId: teamVault.id,
+        storage: rIt.driveFileId && !hasLocal ? 'cloud-only' : 'local',
+        hasLocalBlob: hasLocal,
+        progress: pp?.progress ?? 0,
+        lastPage: pp?.lastPage ?? 1,
+        lastBlockIndex: pp?.lastBlockIndex,
+        lastScrollRatio: pp?.lastScrollRatio,
+        lastReadAt: pp?.lastReadAt,
+        lastReadDevice: pp?.lastReadDevice,
+      });
+    } else {
+      const merged = mergeTwoItems(ex, { ...rIt, vaultId: teamVault.id }, hasLocal);
+      itemMap.set(rIt.id, {
+        ...merged,
+        vaultId: teamVault.id,
+        progress: pp?.progress ?? ex.progress,
+        lastPage: pp?.lastPage ?? ex.lastPage,
+        lastBlockIndex: pp?.lastBlockIndex ?? ex.lastBlockIndex,
+        lastScrollRatio: pp?.lastScrollRatio ?? ex.lastScrollRatio,
+        lastReadAt: pp?.lastReadAt ?? ex.lastReadAt,
+        lastReadDevice: pp?.lastReadDevice ?? ex.lastReadDevice,
+      });
+    }
+  }
+
+  const myNotesFileName = `${TEAM_NOTES_PREFIX}${sanitizeEmailForFile(userEmail)}.json`;
+  const myBundle: MemberAnnotationsBundle = {
+    authorEmail: userEmail,
+    authorName: userDisplay,
+    updatedAt: new Date().toISOString(),
+    byItem: {},
+  };
+
+  for (const [id, it] of itemMap.entries()) {
+    const mySharedHls = (it.highlights || [])
+      .filter((h) => !h.isPrivate && (!h.authorEmail || h.authorEmail.toLowerCase() === userEmail))
+      .map((h) => ({ ...h, authorEmail: userEmail, authorName: h.authorName || userDisplay }));
+    const mySharedNotes = (it.notes || [])
+      .filter((n) => !n.isPrivate && (!n.authorEmail || n.authorEmail.toLowerCase() === userEmail))
+      .map((n) => ({ ...n, authorEmail: userEmail, authorName: n.authorName || userDisplay }));
+    if (mySharedHls.length > 0 || mySharedNotes.length > 0) {
+      myBundle.byItem[id] = { highlights: mySharedHls, notes: mySharedNotes };
+    }
+  }
+
+  const existingMyNotes = await findFileInFolder(accessToken, folderId, myNotesFileName);
+  await uploadDriveMedia({
+    accessToken,
+    fileId: existingMyNotes?.id,
+    folderId,
+    fileName: myNotesFileName,
+    body: JSON.stringify(myBundle),
+    mimeType: 'application/json; charset=UTF-8',
+  });
+
+  const allNotesFiles = await listTeamNotesFiles(accessToken, folderId);
+  const memberEmails = new Set<string>([userEmail]);
+
+  for (const nf of allNotesFiles) {
+    if (nf.name === myNotesFileName) continue;
+    try {
+      const txt = await downloadDriveFileText(accessToken, nf.id);
+      const bundle = JSON.parse(txt) as MemberAnnotationsBundle;
+      if (!bundle?.byItem) continue;
+      if (bundle.authorEmail) memberEmails.add(bundle.authorEmail.toLowerCase());
+      const authorEmail = (bundle.authorEmail || 'teammate').toLowerCase();
+      const authorName = bundle.authorName || authorEmail.split('@')[0];
+
+      for (const [itemId, ann] of Object.entries(bundle.byItem)) {
+        const it = itemMap.get(itemId);
+        if (!it) continue;
+
+        const keptHls = (it.highlights || []).filter(
+          (h) => (h.authorEmail || '').toLowerCase() !== authorEmail
+        );
+        const incomingHls = (ann.highlights || []).map((h) => ({
+          ...h,
+          authorEmail,
+          authorName: h.authorName || authorName,
+          isPrivate: false,
+        }));
+
+        const keptNotes = (it.notes || []).filter(
+          (n) => (n.authorEmail || '').toLowerCase() !== authorEmail
+        );
+        const incomingNotes = (ann.notes || []).map((n) => ({
+          ...n,
+          authorEmail,
+          authorName: n.authorName || authorName,
+          isPrivate: false,
+        }));
+
+        itemMap.set(itemId, {
+          ...it,
+          highlights: [...keptHls, ...incomingHls],
+          notes: [...keptNotes, ...incomingNotes],
+        });
+      }
+    } catch {
+      // Ignore unreadable teammate note file
+    }
+  }
+
+  const mergedTeamItems = Array.from(itemMap.values());
+  const syncedAt = new Date().toISOString();
+  const sharedCatalogPayload = {
+    schemaVersion: 11,
+    teamVaultName: teamVault.name,
+    updatedAt: syncedAt,
+    deletedItemIds: combinedDeleted,
+    items: mergedTeamItems.map((it) => ({
+      ...it,
+      progress: 0,
+      lastPage: 1,
+      lastBlockIndex: undefined,
+      lastScrollRatio: undefined,
+      lastReadAt: undefined,
+      lastReadDevice: undefined,
+      highlights: (it.highlights || []).filter((h) => !h.isPrivate),
+      notes: (it.notes || []).filter((n) => !n.isPrivate),
+    })),
+  };
+
+  const libSaved = await uploadDriveMedia({
+    accessToken,
+    fileId: existingLib?.id || teamVault.driveLibraryFileId,
+    folderId,
+    fileName: LIBRARY_FILENAME,
+    body: JSON.stringify(sharedCatalogPayload),
+    mimeType: 'application/json; charset=UTF-8',
+  });
+
+  return {
+    updatedVault: {
+      ...teamVault,
+      driveFilesFolderId: filesFolderId,
+      driveLibraryFileId: libSaved.id,
+      driveModifiedTime: libSaved.modifiedTime || syncedAt,
+      lastSyncedAt: syncedAt,
+    },
+    mergedTeamItems,
+    uploadedBlobs: blobRes.uploadedBlobs,
+    memberCount: memberEmails.size,
+  };
 }

@@ -1850,3 +1850,165 @@ export async function koshOcrImagesToArticle(
     blocks: allBlocks,
   };
 }
+
+
+export const SEMANTIC_EMBED_DIMS = 768;
+
+export async function koshGenerateEmbeddings(
+  texts: string[],
+  catalog: KoshCatalog,
+  prefs: KoshPrefs,
+  session: KoshRuntimeSession,
+  opts?: { taskType?: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY'; signal?: AbortSignal }
+): Promise<{ vectors: number[][]; modelSignature: string }> {
+  if (texts.length === 0) return { vectors: [], modelSignature: '' };
+
+  const configured = prefs.bindings.embeddings || { providerId: 'google', modelId: 'gemini-embedding-2' };
+  let providerId = canonicalProviderId(configured.providerId || 'google');
+  let modelId = configured.modelId || 'gemini-embedding-2';
+  let apiKey = session.keys[providerId] || '';
+
+  if (!apiKey) {
+    const order = ['google', 'openrouter', 'openai'];
+    const fallback = order.find((id) => Boolean(session.keys[id]));
+    if (!fallback) {
+      throw new Error('Unlock AI Keys (Google, OpenRouter, or OpenAI) to use Semantic Search embeddings.');
+    }
+    providerId = fallback;
+    apiKey = session.keys[fallback];
+    modelId =
+      fallback === 'google'
+        ? 'gemini-embedding-2'
+        : fallback === 'openrouter'
+        ? 'openai/text-embedding-3-small'
+        : 'text-embedding-3-small';
+  }
+
+  const route = buildProviderRoute(providerId, modelId, apiKey, catalog);
+  const sig = `${route.providerId}:${route.modelId}:${SEMANTIC_EMBED_DIMS}`;
+  const cleaned = texts.map((t) => t.replace(/\s+/g, ' ').trim().slice(0, 6000) || ' ');
+
+  if (route.protocol === 'google-gemini') {
+    const cleanModel = route.modelId.replace(/^google\//, '');
+    const vectors: number[][] = [];
+    for (const txt of cleaned) {
+      if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const body: Record<string, unknown> = {
+        content: { parts: [{ text: txt }] },
+        outputDimensionality: SEMANTIC_EMBED_DIMS,
+      };
+      if (cleanModel.includes('001') && opts?.taskType) {
+        body.taskType = opts.taskType;
+      }
+      const res = await fetchWithTimeout(
+        `${route.baseUrl.replace(/\/$/, '')}/models/${encodeURIComponent(cleanModel)}:embedContent?key=${encodeURIComponent(route.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+        25000,
+        opts?.signal
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Gemini Embeddings (${cleanModel} · ${res.status}): ${et.slice(0, 140)}`);
+      }
+      const data = (await res.json()) as { embedding?: { values?: number[] } };
+      const vals = data.embedding?.values;
+      if (!Array.isArray(vals) || vals.length === 0) {
+        throw new Error('Embedding response was empty.');
+      }
+      vectors.push(vals.slice(0, SEMANTIC_EMBED_DIMS));
+    }
+    return { vectors, modelSignature: sig };
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${route.apiKey}`,
+  };
+  if (route.providerId === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://project-vayga.github.io/Sanchaya/';
+    headers['X-Title'] = 'Sanchaya';
+  }
+  const payload: Record<string, unknown> = {
+    model: route.modelId,
+    input: cleaned,
+  };
+  if (route.modelId.includes('text-embedding-3') || route.modelId.includes('gemini-embedding')) {
+    payload.dimensions = SEMANTIC_EMBED_DIMS;
+  }
+  const res = await fetchWithTimeout(
+    `${route.baseUrl.replace(/\/$/, '')}/embeddings`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    },
+    30000,
+    opts?.signal
+  );
+  if (!res.ok) {
+    const et = await res.text().catch(() => '');
+    throw new Error(`Embeddings (${route.providerId} · ${res.status}): ${et.slice(0, 140)}`);
+  }
+  const data = (await res.json()) as {
+    data?: Array<{ index?: number; embedding?: number[] }>;
+  };
+  const sorted = [...(data.data || [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  const vectors = sorted
+    .map((d) => (Array.isArray(d.embedding) ? d.embedding.slice(0, SEMANTIC_EMBED_DIMS) : []))
+    .filter((v) => v.length > 0);
+  if (vectors.length !== cleaned.length) {
+    throw new Error('Incomplete embeddings returned by provider.');
+  }
+  return { vectors, modelSignature: sig };
+}
+
+export async function koshAskLibrary(
+  question: string,
+  passages: Array<{
+    refNum: number;
+    itemTitle: string;
+    sourceKind: string;
+    pageNumber?: number;
+    text: string;
+  }>,
+  catalog: KoshCatalog,
+  prefs: KoshPrefs,
+  session: KoshRuntimeSession
+): Promise<{ answer: string; usedModel: string }> {
+  if (passages.length === 0) {
+    return {
+      answer: 'No relevant passages were found in the selected scope to answer that question.',
+      usedModel: 'local',
+    };
+  }
+
+  const contextBlock = passages
+    .map(
+      (p) =>
+        `[${p.refNum}] "${p.itemTitle}" (${p.sourceKind}${p.pageNumber ? `, p.${p.pageNumber}` : ''}):\n${p.text.slice(0, 950)}`
+    )
+    .join('\n\n');
+
+  const sysPrompt =
+    'You are Sanchaya’s Cognitive Library Assistant. Answer the user’s question using ONLY the numbered excerpts from their personal library below. Cite supporting excerpts inline as [1], [2], etc. Be crisp, insightful, and direct. If the library excerpts do not fully answer the question, state clearly what is covered and what is missing.';
+  const userPrompt = `Question: ${question}\n\nLibrary Excerpts:\n${contextBlock}`;
+  const binding = resolveBinding('synthesis', catalog, prefs, session);
+  const text = await runTextProcess(
+    'synthesis',
+    sysPrompt,
+    userPrompt,
+    catalog,
+    prefs,
+    session,
+    900
+  );
+
+  return {
+    answer: text.trim(),
+    usedModel: `${binding.providerId}/${binding.modelId}`,
+  };
+}

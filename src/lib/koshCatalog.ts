@@ -162,7 +162,7 @@ export function getModelsForProvider(
   catalog: KoshCatalog,
   providerId: string,
   liveOpenRouterModels: KoshCatalogModel[] = [],
-  capabilityFilter?: 'image_gen' | 'chat' | 'translation' | 'tts' | 'transcription' | 'ocr',
+  capabilityFilter?: 'image_gen' | 'chat' | 'translation' | 'tts' | 'transcription' | 'ocr' | 'embedding',
   liveOpenRouterImageModels: KoshCatalogModel[] = []
 ): KoshCatalogModel[] {
   const canon = canonicalProviderId(providerId);
@@ -188,6 +188,30 @@ export function getModelsForProvider(
     return out;
   }
 
+
+
+  if (capabilityFilter === 'embedding') {
+    if (canon === 'google') {
+      const gEmb: KoshCatalogModel[] = [
+        { id: 'gemini-embedding-2', name: 'Gemini Embedding 2 (Recommended · 100+ Languages, 768-dim)', capabilities: ['embedding'] },
+        { id: 'gemini-embedding-001', name: 'Gemini Embedding 001 (Text Semantic Search, 768-dim)', capabilities: ['embedding'] },
+      ];
+      for (const m of gEmb) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'openrouter') {
+      const orEmb: KoshCatalogModel[] = [
+        { id: 'google/gemini-embedding-001', name: 'Gemini Embedding 001 via OpenRouter', capabilities: ['embedding'] },
+        { id: 'openai/text-embedding-3-small', name: 'OpenAI Text Embedding 3 Small via OpenRouter', capabilities: ['embedding'] },
+        { id: 'qwen/qwen3-embedding-8b', name: 'Qwen3 Embedding 8B via OpenRouter', capabilities: ['embedding'] },
+      ];
+      for (const m of orEmb) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'openai') {
+      const oaEmb: KoshCatalogModel[] = [
+        { id: 'text-embedding-3-small', name: 'Text Embedding 3 Small (Fast, 768-dim)', capabilities: ['embedding'] },
+        { id: 'text-embedding-3-large', name: 'Text Embedding 3 Large', capabilities: ['embedding'] },
+      ];
+      for (const m of oaEmb) { seen.add(m.id); out.push(m); }
+    }
+  }
 
   if (capabilityFilter === 'ocr') {
     if (canon === 'google') {

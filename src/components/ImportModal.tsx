@@ -8,6 +8,7 @@ import type {
   KoshPrefs,
   KoshRuntimeSession,
   SanchayaItem,
+  TeamVaultConnection,
 } from '../types/sanchaya';
 import {
   createBookmarkFromUrl,
@@ -47,7 +48,9 @@ interface ImportModalProps {
   onOpenAiKeys: () => void;
   prefillShare?: { url?: string; title?: string; text?: string; images?: SharedAndroidImage[] } | null;
   onClose: () => void;
-  onImportedFiles: (results: ParsedImportResult[], autoEnrichTags: boolean) => void;
+  teamVaults?: TeamVaultConnection[];
+  defaultVaultId?: string;
+  onImportedFiles: (results: ParsedImportResult[], autoEnrichTags: boolean, targetVaultId?: string) => void;
   onSavedBookmark: (bookmark: BookmarkItem) => void;
 }
 
@@ -69,6 +72,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   onOpenAiKeys,
   prefillShare,
   onClose,
+  teamVaults = [],
+  defaultVaultId = 'personal',
   onImportedFiles,
   onSavedBookmark,
 }) => {
@@ -95,6 +100,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [readerPreview, setReaderPreview] = useState<ReaderPreviewResult | null>(null);
   const [ocrImagesToText, setOcrImagesToText] = useState(true);
   const [ocrScannedPdf, setOcrScannedPdf] = useState(false);
+  const [targetVaultId, setTargetVaultId] = useState<string>(defaultVaultId || 'personal');
   const [pendingSharedImages, setPendingSharedImages] = useState<SharedAndroidImage[]>(
     () => prefillShare?.images || []
   );
@@ -201,7 +207,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       const item = buildTextOnlyOcrItem(ocrRes, tags);
       setPendingSharedImages([]);
       setBusy(false);
-      onImportedFiles([{ item }], useAiTags && tags.length === 0);
+      onImportedFiles([{ item }], useAiTags && tags.length === 0, targetVaultId === 'personal' ? undefined : targetVaultId);
       onClose();
     } catch (err) {
       setBusy(false);
@@ -281,7 +287,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
     setBusy(false);
     if (results.length > 0) {
-      onImportedFiles(results, useAiTags && tags.length === 0);
+      onImportedFiles(results, useAiTags && tags.length === 0, targetVaultId === 'personal' ? undefined : targetVaultId);
       if (errors.length === 0) {
         onClose();
         return;
@@ -435,7 +441,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       highlights: [],
       sketches: [],
     };
-    onImportedFiles([{ item }], useAiTags && tags.length === 0);
+    onImportedFiles([{ item }], useAiTags && tags.length === 0, targetVaultId === 'personal' ? undefined : targetVaultId);
     onClose();
   };
 
@@ -458,6 +464,17 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
         {mode !== 'feeds' && (
         <div className="form-stack" style={{ marginBottom: 12 }}>
+          {teamVaults.length > 0 && (
+            <label>
+              <span>Save to Library Vault</span>
+              <select value={targetVaultId} onChange={(e) => setTargetVaultId(e.target.value)}>
+                <option value="personal">🔒 Personal Vault</option>
+                {teamVaults.map((tv) => (
+                  <option key={tv.id} value={tv.id}>👥 Team: {tv.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             <span>Assign to Topic Shelf / Tags (leave blank for AI Auto-Tag)</span>
             <input

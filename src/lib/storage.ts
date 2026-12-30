@@ -178,6 +178,8 @@ function migrateVault(raw: VaultState | undefined): VaultState {
     deletedItemIds: raw.deletedItemIds && typeof raw.deletedItemIds === 'object' ? raw.deletedItemIds : {},
     deletedBookmarkIds: raw.deletedBookmarkIds && typeof raw.deletedBookmarkIds === 'object' ? raw.deletedBookmarkIds : {},
     deletedFeedIds: raw.deletedFeedIds && typeof raw.deletedFeedIds === 'object' ? raw.deletedFeedIds : {},
+    teamVaults: Array.isArray(raw.teamVaults) ? raw.teamVaults : [],
+    activeVaultFilter: typeof raw.activeVaultFilter === 'string' ? raw.activeVaultFilter : 'all',
     mandalaNodes: cleanedNodes,
     manthanCards: cleanedCards,
   };
@@ -269,5 +271,39 @@ export async function listLocalBlobIds(): Promise<Set<string>> {
     });
   } catch {
     return new Set();
+  }
+}
+
+
+const PRIVATE_PROGRESS_KEY = 'sanchaya_private_progress_v1';
+
+export interface PrivateReadingProgress {
+  progress: number;
+  lastPage?: number;
+  totalPages?: number;
+  lastBlockIndex?: number;
+  lastScrollRatio?: number;
+  lastReadAt?: string;
+  lastReadDevice?: string;
+}
+
+export function loadPrivateProgressMap(): Record<string, PrivateReadingProgress> {
+  try {
+    const raw = window.localStorage.getItem(PRIVATE_PROGRESS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, PrivateReadingProgress>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function savePrivateProgressEntry(itemId: string, entry: PrivateReadingProgress): void {
+  try {
+    const map = loadPrivateProgressMap();
+    map[itemId] = entry;
+    window.localStorage.setItem(PRIVATE_PROGRESS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
   }
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EMPTY_KOSH_SESSION, EMPTY_VAULT, SMART_SHELF_UNSORTED, SMART_SHELF_VIDEOS } from './data/seedVault';
-import { deleteFileBlob, listLocalBlobIds, loadFileBlob, loadVault, saveFileBlob, saveVault } from './lib/storage';
+import { deleteFileBlob, listLocalBlobIds, loadFileBlob, loadVault, saveFileBlob, savePrivateProgressEntry, saveVault } from './lib/storage';
 import {
   fetchOpenRouterImageModels,
   fetchOpenRouterLiveModels,
@@ -25,6 +25,10 @@ import {
   parseLocalBackupJson,
   pushVaultOnlyToGoogleDrive,
   syncVaultWithGoogleDrive,
+  createTeamDriveFolder,
+  getDriveFolderInfo,
+  parseDriveFolderId,
+  syncTeamVaultFolder,
   type StaleCloudReport,
 } from './lib/driveSync';
 import {
@@ -65,6 +69,7 @@ import type {
   SketchStroke,
   SortMode,
   VaultState,
+  TeamVaultConnection,
   ViewMode,
 } from './types/sanchaya';
 import { TopBar } from './components/TopBar';
@@ -81,9 +86,11 @@ import { EditMaterialModal } from './components/EditMaterialModal';
 import { SummaryModal } from './components/SummaryModal';
 import { AboutModal } from './components/AboutModal';
 import { ShareModal } from './components/ShareModal';
+import { SearchModal, type SearchJumpTarget } from './components/SearchModal';
+import type { SearchScope } from './lib/searchEngine';
 
 type Screen = 'shelves' | 'folder' | 'bookmarks' | 'reader' | 'mandala';
-type ActiveModal = 'none' | 'import' | 'kosh' | 'export' | 'share' | 'tags' | 'formatter' | 'edit' | 'summary' | 'about';
+type ActiveModal = 'none' | 'import' | 'kosh' | 'export' | 'share' | 'search' | 'tags' | 'formatter' | 'edit' | 'summary' | 'about';
 
 interface NavSnapshot {
   app: 'sanchaya';
@@ -131,6 +138,9 @@ export const App: React.FC = () => {
   const [prefillShare, setPrefillShare] = useState<{ url?: string; title?: string; text?: string; images?: SharedAndroidImage[] } | null>(null);
   const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(null);
   const [exportInitialIds, setExportInitialIds] = useState<string[]>([]);
+  const [searchModalScope, setSearchModalScope] = useState<SearchScope>('library');
+  const [searchModalInitialQuery, setSearchModalInitialQuery] = useState<string>('');
+  const [readerJumpRequest, setReaderJumpRequest] = useState<{ pageNumber?: number; blockIndex?: number; quote?: string; nonce: number } | null>(null);
 
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
@@ -767,6 +777,125 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(tId);
   }, [hydrated]);
 
+  const ensureGoogleTokenForTeam = async (): Promise<string> => {
+    const cached = getCachedGoogleAuth();
+    if (cached?.accessToken && cached.expiresAt > Date.now() + 90_000 && cached.teamScope) {
+      return cached.accessToken;
+    }
+    const token = await requestGoogleDriveToken(koshPrefs.googleClientId, 'consent', true);
+    const fresh = getCachedGoogleAuth();
+    if (fresh) setGoogleAuth(fresh);
+    return token;
+  };
+
+  const syncTeamVaultsNow = async (onlyTeamId?: string, quiet = false) => {
+    const targets = (vaultRef.current.teamVaults || []).filter((tv) =>
+      onlyTeamId ? tv.id === onlyTeamId : !tv.paused
+    );
+    if (targets.length === 0) return;
+
+    const token = await ensureGoogleTokenForTeam();
+    const userEmail = getCachedGoogleAuth()?.email || vaultRef.current.vaultConfig.googleEmail || 'member';
+    let syncedCount = 0;
+
+    for (const tv of targets) {
+      const res = await syncTeamVaultFolder({
+        accessToken: token,
+        teamVault: tv,
+        allLocalItems: vaultRef.current.items,
+        deletedItemIds: vaultRef.current.deletedItemIds || {},
+        currentUserEmail: userEmail,
+        onProgress: (m) => setSyncStatusText(m),
+      });
+      setVault((prev) => {
+        const nonThisTeam = prev.items.filter((it) => it.vaultId !== tv.id);
+        const folderMap = new Map(prev.folders.map((f) => [f.tag, f]));
+        const now = new Date().toISOString();
+        for (const it of res.mergedTeamItems) {
+          for (const tag of it.tags) {
+            if (!folderMap.has(tag)) {
+              folderMap.set(tag, { tag, pinned: false, usageCount: 1, lastActiveAt: now });
+            }
+          }
+        }
+        return {
+          ...prev,
+          folders: Array.from(folderMap.values()),
+          teamVaults: (prev.teamVaults || []).map((x) => (x.id === tv.id ? res.updatedVault : x)),
+          items: [...res.mergedTeamItems, ...nonThisTeam],
+        };
+      });
+      syncedCount++;
+    }
+    setSyncStatusText('');
+    if (!quiet && syncedCount > 0) {
+      notify(`Synced ${syncedCount} team vault${syncedCount === 1 ? '' : 's'}`);
+    }
+  };
+
+  const handleJoinTeamVault = async (folderLinkOrId: string, label?: string) => {
+    const folderId = parseDriveFolderId(folderLinkOrId);
+    const token = await ensureGoogleTokenForTeam();
+    const info = await getDriveFolderInfo(token, folderId);
+    const existing = (vaultRef.current.teamVaults || []).find((tv) => tv.driveFolderId === info.id);
+    const tv: TeamVaultConnection = existing || {
+      id: `team-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: (label || info.name || 'Team Vault').trim(),
+      driveFolderId: info.id,
+      driveFolderName: info.name,
+      lastSyncedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    if (!existing) {
+      const nextVault = { ...vaultRef.current, teamVaults: [...(vaultRef.current.teamVaults || []), tv] };
+      vaultRef.current = nextVault;
+      setVault(nextVault);
+    }
+    await syncTeamVaultsNow(tv.id, true);
+    notify(`Connected Team Vault "${tv.name}"`);
+  };
+
+  const handleCreateTeamVault = async (name: string): Promise<string> => {
+    const token = await ensureGoogleTokenForTeam();
+    const created = await createTeamDriveFolder(token, name);
+    const tv: TeamVaultConnection = {
+      id: `team-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: created.name,
+      driveFolderId: created.id,
+      driveFolderName: created.name,
+      lastSyncedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    const nextVault = { ...vaultRef.current, teamVaults: [...(vaultRef.current.teamVaults || []), tv] };
+    vaultRef.current = nextVault;
+    setVault(nextVault);
+    await syncTeamVaultsNow(tv.id, true);
+    notify(`Created Team Vault "${tv.name}"`);
+    return created.webViewLink;
+  };
+
+  const handleRemoveTeamVault = (teamVaultId: string) => {
+    setVault((prev) => ({
+      ...prev,
+      teamVaults: (prev.teamVaults || []).filter((tv) => tv.id !== teamVaultId),
+      items: prev.items.filter((it) => it.vaultId !== teamVaultId),
+      activeVaultFilter: prev.activeVaultFilter === teamVaultId ? 'all' : prev.activeVaultFilter,
+    }));
+    notify('Disconnected Team Vault');
+  };
+
+  const handleJumpToSearchResult = async (target: SearchJumpTarget) => {
+    if (screen !== 'reader' || activeItemId !== target.itemId) {
+      await openItem(target.itemId);
+    }
+    setReaderJumpRequest({
+      pageNumber: target.pageNumber,
+      blockIndex: target.blockIndex,
+      quote: target.quote,
+      nonce: Date.now(),
+    });
+  };
+
   const triggerSync = () => {
     if (vault.vaultConfig.provider !== 'google') {
       pushSnapshot({ modal: 'kosh' });
@@ -1396,14 +1525,18 @@ export const App: React.FC = () => {
     });
   };
 
-  const commitImportedItems = async (results: ParsedImportResult[], autoEnrichTags: boolean) => {
-    for (const r of results) {
+  const commitImportedItems = async (results: ParsedImportResult[], autoEnrichTags: boolean, targetVaultId?: string) => {
+    const userEmail = googleAuth?.email || vaultRef.current.vaultConfig.googleEmail || undefined;
+    const stampedResults = targetVaultId
+      ? results.map((r) => ({ ...r, item: { ...r.item, vaultId: targetVaultId, addedByEmail: userEmail } }))
+      : results;
+    for (const r of stampedResults) {
       if (r.rawBlob) await saveFileBlob(r.item.id, r.rawBlob);
     }
     const now = new Date().toISOString();
     setVault((prev) => {
       const folderMap = new Map(prev.folders.map((f) => [f.tag, f]));
-      for (const r of results) {
+      for (const r of stampedResults) {
         for (const tag of r.item.tags) {
           const existing = folderMap.get(tag);
           if (existing) folderMap.set(tag, { ...existing, usageCount: existing.usageCount + 1, lastActiveAt: now });
@@ -1413,7 +1546,7 @@ export const App: React.FC = () => {
       return {
         ...prev,
         folders: Array.from(folderMap.values()),
-        items: [...results.map((r) => r.item), ...prev.items],
+        items: [...stampedResults.map((r) => r.item), ...prev.items],
       };
     });
 
@@ -1600,6 +1733,8 @@ export const App: React.FC = () => {
             setPrefillShare(null);
             stepBack();
           }}
+          teamVaults={vault.teamVaults || []}
+          defaultVaultId={vault.activeVaultFilter && vault.activeVaultFilter !== 'all' ? vault.activeVaultFilter : 'personal'}
           onImportedFiles={commitImportedItems}
           onSavedBookmark={(bm) => {
             setVault((prev) => ({ ...prev, bookmarks: [bm, ...prev.bookmarks] }));
@@ -1650,6 +1785,11 @@ export const App: React.FC = () => {
           session={koshSession}
           googleDriveActive={vault.vaultConfig.provider === 'google'}
           vaultConfig={vault.vaultConfig}
+          teamVaults={vault.teamVaults || []}
+          onJoinTeamVault={handleJoinTeamVault}
+          onCreateTeamVault={handleCreateTeamVault}
+          onSyncTeamVaults={(id?: string) => syncTeamVaultsNow(id, false)}
+          onRemoveTeamVault={handleRemoveTeamVault}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
           cloudOnlyCount={vault.items.filter((i) => i.storage === 'cloud-only').length}
@@ -1762,9 +1902,26 @@ export const App: React.FC = () => {
         />
       )}
 
+      {activeModal === 'search' && (
+        <SearchModal
+          items={vault.items}
+          teamVaults={vault.teamVaults || []}
+          activeDocument={screen === 'reader' ? activeItem : null}
+          activeFolderTag={screen === 'folder' && activeShelfKey && !activeShelfKey.startsWith('__') ? activeShelfKey : null}
+          initialScope={searchModalScope}
+          initialQuery={searchModalInitialQuery}
+          catalog={koshCatalog}
+          koshPrefs={koshPrefs}
+          koshSession={koshSession}
+          onJumpToResult={handleJumpToSearchResult}
+          onOpenAiKeys={() => pushSnapshot({ modal: 'kosh' })}
+          onClose={stepBack}
+        />
+      )}
+
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.23"
+          version="1.0.24"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1879,6 +2036,18 @@ export const App: React.FC = () => {
                 ) {
                   return it;
                 }
+                const nowIso = new Date().toISOString();
+                if (it.vaultId) {
+                  savePrivateProgressEntry(it.id, {
+                    progress: nextProg,
+                    lastPage: nextPage,
+                    totalPages: nextTotal,
+                    lastBlockIndex: nextBlock,
+                    lastScrollRatio: nextRatio,
+                    lastReadAt: nowIso,
+                    lastReadDevice: cp.deviceLabel || it.lastReadDevice,
+                  });
+                }
                 return {
                   ...it,
                   lastPage: nextPage,
@@ -1886,7 +2055,7 @@ export const App: React.FC = () => {
                   lastBlockIndex: nextBlock,
                   lastScrollRatio: nextRatio,
                   progress: nextProg,
-                  lastReadAt: new Date().toISOString(),
+                  lastReadAt: nowIso,
                   lastReadDevice: cp.deviceLabel || it.lastReadDevice,
                 };
               }),
@@ -1901,6 +2070,8 @@ export const App: React.FC = () => {
           }
           onAddHighlight={(paragraphIndex: number, quote: string, color: HighlightColor, style: HighlightStyle, note?: string, pageNumber?: number, rects?: HighlightRect[]) => {
             const newId = `hl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+            const curEmail = (googleAuth?.email || vault.vaultConfig.googleEmail || '').trim().toLowerCase() || undefined;
+            const curName = curEmail ? curEmail.split('@')[0] : undefined;
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) =>
@@ -1909,7 +2080,20 @@ export const App: React.FC = () => {
                       ...it,
                       highlights: [
                         ...it.highlights,
-                        { id: newId, paragraphIndex, pageNumber, rects, quote, color, style, note, createdAt: new Date().toISOString() },
+                        {
+                          id: newId,
+                          paragraphIndex,
+                          pageNumber,
+                          rects,
+                          quote,
+                          color,
+                          style,
+                          note,
+                          authorEmail: it.vaultId ? curEmail : undefined,
+                          authorName: it.vaultId ? curName : undefined,
+                          isPrivate: false,
+                          createdAt: new Date().toISOString(),
+                        },
                       ],
                     }
                   : it
@@ -1940,7 +2124,9 @@ export const App: React.FC = () => {
               ),
             }))
           }
-          onAddNote={(text: string, pageNumber?: number) =>
+          onAddNote={(text: string, pageNumber?: number, isPrivate?: boolean) => {
+            const curEmail = (googleAuth?.email || vault.vaultConfig.googleEmail || '').trim().toLowerCase() || undefined;
+            const curName = curEmail ? curEmail.split('@')[0] : undefined;
             setVault((prev) => ({
               ...prev,
               items: prev.items.map((it) =>
@@ -1948,14 +2134,22 @@ export const App: React.FC = () => {
                   ? {
                       ...it,
                       notes: [
-                        { id: `nt-${Date.now()}`, pageNumber, text, createdAt: new Date().toISOString() },
+                        {
+                          id: `nt-${Date.now()}`,
+                          pageNumber,
+                          text,
+                          authorEmail: it.vaultId ? curEmail : undefined,
+                          authorName: it.vaultId ? curName : undefined,
+                          isPrivate: Boolean(isPrivate),
+                          createdAt: new Date().toISOString(),
+                        },
                         ...(it.notes || []),
                       ],
                     }
                   : it
               ),
-            }))
-          }
+            }));
+          }}
           onDeleteNote={(noteId: string) =>
             setVault((prev) => ({
               ...prev,
@@ -2161,6 +2355,15 @@ export const App: React.FC = () => {
             pushSnapshot({ modal: 'export' });
           }}
           onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
+          existingShelves={existingShelfNames}
+          teamVaultName={activeItem.vaultId ? (vault.teamVaults || []).find((tv) => tv.id === activeItem.vaultId)?.name : undefined}
+          currentUserEmail={googleAuth?.email || vault.vaultConfig.googleEmail || ''}
+          jumpRequest={readerJumpRequest}
+          onOpenGlobalSearch={(initQ?: string) => {
+            setSearchModalScope('document');
+            setSearchModalInitialQuery(initQ || '');
+            pushSnapshot({ modal: 'search' });
+          }}
         />
         {renderSharedModals()}
       </>
@@ -2202,7 +2405,15 @@ export const App: React.FC = () => {
             ? 'Search Bookmarks (titles, URLs, notes)…'
             : 'Search Mandala nodes & Manthan cards…'
         }
-        onToggleSearch={() => setSearchOpen((v) => !v)}
+        onToggleSearch={() => {
+          if (screen === 'shelves' || screen === 'folder') {
+            setSearchModalScope(screen === 'folder' && activeShelfKey && !activeShelfKey.startsWith('__') ? 'folder' : 'library');
+            setSearchModalInitialQuery('');
+            pushSnapshot({ modal: 'search' });
+          } else {
+            setSearchOpen((v) => !v);
+          }
+        }}
         onSearchChange={setSearchQuery}
         viewMode={screen === 'mandala' ? undefined : viewMode}
         onToggleViewMode={screen === 'mandala' ? undefined : () => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
@@ -2268,7 +2479,16 @@ export const App: React.FC = () => {
       {screen === 'shelves' && (
         <ShelvesScreen
           folders={vault.folders}
-          items={vault.items}
+          items={
+            !vault.activeVaultFilter || vault.activeVaultFilter === 'all'
+              ? vault.items
+              : vault.activeVaultFilter === 'personal'
+              ? vault.items.filter((it) => !it.vaultId || it.vaultId === 'personal')
+              : vault.items.filter((it) => it.vaultId === vault.activeVaultFilter)
+          }
+          teamVaults={vault.teamVaults || []}
+          activeVaultFilter={vault.activeVaultFilter || 'all'}
+          onSelectVaultFilter={(vf) => setVault((prev) => ({ ...prev, activeVaultFilter: vf }))}
           viewMode={viewMode}
           sortMode={sortMode}
           searchQuery={searchQuery}

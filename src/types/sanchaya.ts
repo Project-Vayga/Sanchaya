@@ -94,6 +94,9 @@ export interface HighlightItem {
   color: HighlightColor;
   style?: HighlightStyle;
   note?: string;
+  authorEmail?: string;
+  authorName?: string;
+  isPrivate?: boolean;
   createdAt: string;
 }
 
@@ -111,6 +114,9 @@ export interface NoteItem {
   id: string;
   pageNumber?: number;
   text: string;
+  authorEmail?: string;
+  authorName?: string;
+  isPrivate?: boolean;
   createdAt: string;
 }
 
@@ -185,6 +191,8 @@ export interface SanchayaItem {
   sourceUrl?: string;
   feedId?: string;
   feedGuid?: string;
+  vaultId?: string;
+  addedByEmail?: string;
   mimeType?: string;
   hasLocalBlob?: boolean;
   driveFileId?: string;
@@ -285,6 +293,19 @@ export interface ManthanCard {
   sourceTags: string[];
 }
 
+export interface TeamVaultConnection {
+  id: string;
+  name: string;
+  driveFolderId: string;
+  driveFolderName: string;
+  driveFilesFolderId?: string;
+  driveLibraryFileId?: string;
+  driveModifiedTime?: string;
+  lastSyncedAt: string | null;
+  createdAt: string;
+  paused?: boolean;
+}
+
 export interface VaultConfig {
   provider: CloudProvider;
   vaultPath: string;
@@ -332,7 +353,7 @@ export interface KoshCatalog {
   providers: KoshCatalogProvider[];
 }
 
-export type KoshProcessId = 'tagging' | 'formatting' | 'ocr' | 'cover_gen' | 'lookup_translate' | 'synthesis' | 'tts' | 'stt';
+export type KoshProcessId = 'tagging' | 'formatting' | 'ocr' | 'embeddings' | 'cover_gen' | 'lookup_translate' | 'synthesis' | 'tts' | 'stt';
 
 export interface KoshProcessBinding {
   providerId: string;
@@ -346,6 +367,7 @@ export interface KoshPrefs {
   jinaApiKey: string;
   autoTagOnImport: boolean;
   autoSvgCoverWhenMissing: boolean;
+  autoIndexEmbeddings?: boolean;
   googleClientId: string;
 }
 
@@ -385,4 +407,6 @@ export interface VaultState {
   mandalaNodes: MandalaNode[];
   manthanCards: ManthanCard[];
   vaultConfig: VaultConfig;
+  teamVaults?: TeamVaultConnection[];
+  activeVaultFilter?: string;
 }
