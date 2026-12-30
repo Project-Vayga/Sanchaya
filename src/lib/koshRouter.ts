@@ -156,7 +156,7 @@ async function fetchWithTimeout(
       throw new Error('Formatting cancelled.');
     }
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s). Try ✦ Quick Format ($0) or switch to a faster Flash/Mini model in 🔑 Yantra Kosh.`);
+      throw new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s). Try ✦ Quick Format ($0) or switch to a faster Flash/Mini model in Account & AI Keys → AI Routing.`);
     }
     throw err;
   } finally {
@@ -772,7 +772,7 @@ export async function koshGenerateRasterCoverArt(
 ): Promise<string> {
   const { providerId, modelId, apiKey, protocol, baseUrl } = resolveBinding('cover_gen', catalog, prefs, session);
   if (/:batch$/i.test(modelId)) {
-    throw new Error('Batch image models cannot run live. Pick a standard synchronous model in Yantra Kosh → Process Routing, or use Free AI SVG Cover.');
+    throw new Error('Batch image models cannot run live. Pick a standard synchronous model in Account & AI Keys → AI Routing, or use Free AI SVG Cover.');
   }
 
   const artPrompt = [
@@ -1552,4 +1552,301 @@ export async function koshGenerateManthanSynthesis(
         ? c.sourceTags.map((t) => String(t).trim()).filter(Boolean).slice(0, 3)
         : ['Synthesis'],
     }));
+}
+
+
+function parseDataUrlParts(dataUrl: string): { mimeType: string; base64: string } {
+  const m = dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
+  if (m) return { mimeType: m[1].trim(), base64: m[2].replace(/\s+/g, '') };
+  return { mimeType: 'image/jpeg', base64: dataUrl.replace(/\s+/g, '') };
+}
+
+/**
+ * Vision / OCR ePaper & Article Image Extractor:
+ * Reads 1 or more newspaper/ePaper/article screenshots in exact multi-column reading order,
+ * ignores surrounding ads/headers/page numbers, and returns clean structured Sanchaya blocks!
+ */
+export async function koshOcrImagesToArticle(
+  imageDataUrls: string[],
+  hints: { fallbackTitle?: string; preset?: FormatPreset },
+  catalog: KoshCatalog,
+  prefs: KoshPrefs,
+  session: KoshRuntimeSession,
+  opts?: { signal?: AbortSignal; onProgress?: (msg: string) => void }
+): Promise<{ title: string; author: string; description: string; blocks: ContentBlock[] }> {
+  if (imageDataUrls.length === 0) {
+    throw new Error('Select at least one image to convert via OCR.');
+  }
+
+  const configured = prefs.bindings.ocr || { providerId: 'google', modelId: 'gemini-3.8-flash' };
+  let providerId = canonicalProviderId(configured.providerId || 'google');
+  let modelId = configured.modelId || 'gemini-3.8-flash';
+  let apiKey = session.keys[providerId] || '';
+
+  if (!apiKey) {
+    const preferredOrder = ['google', 'openrouter', 'openai', 'anthropic', 'mistral', 'sarvam'];
+    const found = preferredOrder.find((id) => Boolean(session.keys[id]));
+    if (!found) {
+      throw new Error('Unlock AI Keys (Account & AI Keys) to convert ePaper or article images to readable text.');
+    }
+    providerId = found;
+    apiKey = session.keys[found];
+    modelId =
+      found === 'google'
+        ? 'gemini-3.8-flash'
+        : found === 'openrouter'
+        ? 'google/gemini-2.5-flash'
+        : found === 'openai'
+        ? 'gpt-4o-mini'
+        : found === 'anthropic'
+        ? 'claude-sonnet-4-20250514'
+        : found === 'mistral'
+        ? 'mistral-ocr-4.1'
+        : 'sarvam-vision-2.1';
+  }
+
+  const route = buildProviderRoute(providerId, modelId, apiKey, catalog);
+  const presetClause = hints.preset
+    ? ` Apply layout style "${hints.preset.name}": ${hints.preset.rules.instructions}`
+    : '';
+
+  const sysPrompt = [
+    'You are Sanchaya’s high-accuracy ePaper and article OCR engine.',
+    'Extract ALL article text from the provided image(s) in exact natural reading order (properly following multi-column newspaper/magazine layouts column by column, top to bottom).',
+    'Remove newspaper masthead chrome, ads, page numbers, navigation clutter, and unrelated sidebars, while preserving 100% of the article’s wording, headlines, subheadings, pull-quotes, bullet points, and tables verbatim without summarizing or omitting any paragraph.',
+    'If the article contains Hindi or Indic text alongside English, preserve it accurately.',
+    presetClause,
+    'Return ONLY a strict JSON object with no markdown fences:',
+    '{"title": "Article Headline", "author": "Author or Publication if visible", "description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.',
+  ].join(' ');
+
+  const allBlocks: ContentBlock[] = [];
+  let detectedTitle = '';
+  let detectedAuthor = '';
+  let detectedDesc = '';
+
+  // Batch up to 2 images per vision request so long multi-page clippings stay sharp and under output token limits
+  const BATCH_SIZE = 2;
+  const totalBatches = Math.ceil(imageDataUrls.length / BATCH_SIZE);
+
+  for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+    if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const slice = imageDataUrls.slice(bIdx * BATCH_SIZE, (bIdx + 1) * BATCH_SIZE);
+    opts?.onProgress?.(
+      totalBatches > 1
+        ? `Running OCR on part ${bIdx + 1} of ${totalBatches} via ${route.providerId}…`
+        : `Reading & formatting article via ${route.providerId} (${route.modelId})…`
+    );
+
+    const userText =
+      totalBatches > 1
+        ? `Extract part ${bIdx + 1} of ${totalBatches} (${slice.length} image${slice.length === 1 ? '' : 's'}). Return complete JSON.`
+        : `Extract the full article from ${slice.length === 1 ? 'this image' : `these ${slice.length} sequential images`} into clean structured JSON.`;
+
+    let raw = '';
+
+    if (route.protocol === 'google-gemini') {
+      const cleanModel = route.modelId.replace(/^google\//, '');
+      const parts: Array<Record<string, unknown>> = [{ text: userText }];
+      for (const imgUrl of slice) {
+        const { mimeType, base64 } = parseDataUrlParts(imgUrl);
+        parts.push({ inlineData: { mimeType, data: base64 } });
+      }
+      const res = await fetchWithTimeout(
+        `${route.baseUrl.replace(/\/$/, '')}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(route.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: sysPrompt }] },
+            contents: [{ role: 'user', parts }],
+            generationConfig: { temperature: 0.15, maxOutputTokens: 8192 },
+          }),
+        },
+        45000,
+        opts?.signal
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Gemini OCR (${cleanModel} · ${res.status}): ${et.slice(0, 140)}`);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      raw = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('')?.trim() || '';
+    } else if (route.providerId === 'mistral' && /ocr/i.test(route.modelId)) {
+      // Dedicated Mistral OCR endpoint (returns crisp markdown per image!)
+      const mdPages: string[] = [];
+      for (const imgUrl of slice) {
+        const res = await fetchWithTimeout(
+          `${route.baseUrl.replace(/\/$/, '')}/ocr`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${route.apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: route.modelId,
+              document: { type: 'image_url', image_url: imgUrl },
+            }),
+          },
+          45000,
+          opts?.signal
+        );
+        if (!res.ok) {
+          const et = await res.text().catch(() => '');
+          throw new Error(`Mistral OCR (${res.status}): ${et.slice(0, 140)}`);
+        }
+        const data = (await res.json()) as { pages?: Array<{ markdown?: string }> };
+        for (const pg of data.pages || []) {
+          if (pg.markdown?.trim()) mdPages.push(pg.markdown.trim());
+        }
+      }
+      const combinedMd = mdPages.join('\n\n');
+      const lines = combinedMd.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+      const blocksFromMd: ContentBlock[] = lines.map((line) => {
+        if (/^#\s+/.test(line)) return { type: 'h1' as const, text: line.replace(/^#\s+/, '') };
+        if (/^##\s+/.test(line)) return { type: 'h2' as const, text: line.replace(/^##\s+/, '') };
+        if (/^###+\s+/.test(line)) return { type: 'h3' as const, text: line.replace(/^###+\s+/, '') };
+        if (/^>\s+/.test(line)) return { type: 'blockquote' as const, text: line.replace(/^>\s+/, '') };
+        if (/^[-*•]\s+/.test(line)) return { type: 'li' as const, text: line.replace(/^[-*•]\s+/, '') };
+        return { type: 'p' as const, text: line };
+      });
+      if (!detectedTitle) {
+        const firstH = blocksFromMd.find((b) => b.type === 'h1' || b.type === 'h2')?.text;
+        if (firstH) detectedTitle = firstH;
+      }
+      allBlocks.push(...blocksFromMd);
+      continue;
+    } else if (route.protocol === 'anthropic') {
+      const cleanModel = route.modelId.replace(/^anthropic\//, '');
+      const content: Array<Record<string, unknown>> = [{ type: 'text', text: userText }];
+      for (const imgUrl of slice) {
+        const { mimeType, base64 } = parseDataUrlParts(imgUrl);
+        content.push({
+          type: 'image',
+          source: { type: 'base64', media_type: mimeType, data: base64 },
+        });
+      }
+      const res = await fetchWithTimeout(
+        `${route.baseUrl.replace(/\/$/, '')}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': route.apiKey,
+            'anthropic-version': '2023-06-01',
+            'anthropic-dangerous-direct-browser-access': 'true',
+          },
+          body: JSON.stringify({
+            model: cleanModel,
+            max_tokens: 8192,
+            system: sysPrompt,
+            messages: [{ role: 'user', content }],
+          }),
+        },
+        45000,
+        opts?.signal
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`Anthropic OCR (${res.status}): ${et.slice(0, 140)}`);
+      }
+      const data = (await res.json()) as { content?: Array<{ text?: string }> };
+      raw = data.content?.map((c) => c.text || '').join('')?.trim() || '';
+    } else {
+      // OpenAI / OpenRouter / Sarvam Vision / Mistral Vision (OpenAI-compatible multimodal content array)
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (route.protocol === 'sarvam') {
+        headers['api-subscription-key'] = route.apiKey;
+      } else {
+        headers.Authorization = `Bearer ${route.apiKey}`;
+      }
+      if (route.providerId === 'openrouter') {
+        headers['HTTP-Referer'] = 'https://project-vayga.github.io/Sanchaya/';
+        headers['X-Title'] = 'Sanchaya';
+      }
+      const contentArr: Array<Record<string, unknown>> = [{ type: 'text', text: userText }];
+      for (const imgUrl of slice) {
+        contentArr.push({ type: 'image_url', image_url: { url: imgUrl } });
+      }
+      const endpoint =
+        route.protocol === 'sarvam'
+          ? `${route.baseUrl.replace(/\/$/, '')}/v1/chat/completions`
+          : `${route.baseUrl.replace(/\/$/, '')}/chat/completions`;
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: route.modelId,
+            temperature: 0.15,
+            max_tokens: 8192,
+            messages: [
+              { role: 'system', content: sysPrompt },
+              { role: 'user', content: contentArr },
+            ],
+          }),
+        },
+        45000,
+        opts?.signal
+      );
+      if (!res.ok) {
+        const et = await res.text().catch(() => '');
+        throw new Error(`OCR (${route.providerId} · ${res.status}): ${et.slice(0, 140)}`);
+      }
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      raw = data.choices?.[0]?.message?.content?.trim() || '';
+    }
+
+    const parsed = parseFormattedBlocksJson(raw);
+    const fullMatch = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').match(/\{[\s\S]*\}/);
+    if (fullMatch) {
+      try {
+        const meta = JSON.parse(fullMatch[0]) as { title?: string; author?: string; description?: string };
+        if (!detectedTitle && meta.title?.trim()) detectedTitle = meta.title.trim();
+        if (!detectedAuthor && meta.author?.trim()) detectedAuthor = meta.author.trim();
+        if (!detectedDesc && meta.description?.trim()) detectedDesc = meta.description.trim();
+      } catch {
+        // Ignore meta parse error
+      }
+    }
+
+    if (parsed.blocks.length > 0) {
+      allBlocks.push(...parsed.blocks);
+    } else if (raw.trim().length > 20) {
+      // Fallback: plain paragraphs if model returned plain text instead of JSON
+      raw
+        .split(/\n{2,}/)
+        .map((p) => p.replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .forEach((text) => allBlocks.push({ type: 'p', text }));
+    }
+  }
+
+  if (allBlocks.length === 0) {
+    throw new Error('OCR did not extract readable text. Try another Vision model in Account & AI Keys → AI Routing.');
+  }
+
+  const finalTitle =
+    detectedTitle ||
+    allBlocks.find((b) => (b.type === 'h1' || b.type === 'h2') && b.text)?.text ||
+    hints.fallbackTitle ||
+    'Scanned Article';
+  const finalAuthor = detectedAuthor || 'OCR Scanned Article';
+  const firstProse = allBlocks.find((b) => b.type === 'p' && b.text && b.text.length > 24)?.text || finalTitle;
+  const finalDesc =
+    detectedDesc ||
+    (firstProse.length > 115 ? `${firstProse.slice(0, 112).trim()}…` : firstProse);
+
+  return {
+    title: finalTitle.slice(0, 120),
+    author: finalAuthor.slice(0, 80),
+    description: finalDesc.slice(0, 140),
+    blocks: allBlocks,
+  };
 }

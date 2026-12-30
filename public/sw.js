@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sanchaya-shell-v10-22';
+const CACHE_NAME = 'sanchaya-shell-v10-23';
 const FONT_CACHE = 'sanchaya-fonts-v1';
 const BASE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icons/favicon.svg'];
 const BUILT_ASSETS = /*__PRECACHE_ASSETS__*/[];

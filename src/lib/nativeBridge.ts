@@ -1,9 +1,16 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
+export interface SharedAndroidImage {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
 export interface IncomingAndroidShare {
   url?: string;
   title?: string;
   text?: string;
+  images?: SharedAndroidImage[];
 }
 
 export interface AndroidOAuthResult {
@@ -22,7 +29,7 @@ export interface AndroidCapturedPage {
 
 declare global {
   interface Window {
-    __SANCHAYA_PENDING_SHARE__?: { text?: string; title?: string; url?: string };
+    __SANCHAYA_PENDING_SHARE__?: { text?: string; title?: string; url?: string; images?: SharedAndroidImage[] };
     __SANCHAYA_PENDING_OAUTH__?: AndroidOAuthResult;
     __SANCHAYA_CAPTURED_PAGE__?: AndroidCapturedPage;
     SanchayaAndroid?: {
@@ -136,13 +143,14 @@ export async function fetchImageAsOfflineDataUrl(srcUrl: string, maxWidth = 900)
 }
 
 export function subscribeAndroidShare(onShare: (payload: IncomingAndroidShare) => void): () => void {
-  const parsePayload = (raw: { text?: string; title?: string; url?: string }) => {
+  const parsePayload = (raw: { text?: string; title?: string; url?: string; images?: SharedAndroidImage[] }) => {
     const rawText = (raw.text || '').trim();
     const extractedUrl = raw.url || rawText.match(/https?:\/\/\S+/)?.[0];
     onShare({
       url: extractedUrl,
       title: raw.title,
       text: extractedUrl ? undefined : rawText,
+      images: Array.isArray(raw.images) && raw.images.length > 0 ? raw.images : undefined,
     });
   };
 
@@ -153,7 +161,7 @@ export function subscribeAndroidShare(onShare: (payload: IncomingAndroidShare) =
   }
 
   const handler = (ev: Event) => {
-    const detail = (ev as CustomEvent<{ text?: string; title?: string; url?: string }>).detail;
+    const detail = (ev as CustomEvent<{ text?: string; title?: string; url?: string; images?: SharedAndroidImage[] }>).detail;
     if (detail) parsePayload(detail);
   };
 

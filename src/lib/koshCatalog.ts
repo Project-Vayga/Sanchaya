@@ -162,7 +162,7 @@ export function getModelsForProvider(
   catalog: KoshCatalog,
   providerId: string,
   liveOpenRouterModels: KoshCatalogModel[] = [],
-  capabilityFilter?: 'image_gen' | 'chat' | 'translation' | 'tts' | 'transcription',
+  capabilityFilter?: 'image_gen' | 'chat' | 'translation' | 'tts' | 'transcription' | 'ocr',
   liveOpenRouterImageModels: KoshCatalogModel[] = []
 ): KoshCatalogModel[] {
   const canon = canonicalProviderId(providerId);
@@ -186,6 +186,49 @@ export function getModelsForProvider(
       }
     }
     return out;
+  }
+
+
+  if (capabilityFilter === 'ocr') {
+    if (canon === 'google') {
+      const gOcr: KoshCatalogModel[] = [
+        { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Fast Multi-Column ePaper Vision)', capabilities: ['ocr', 'vision'] },
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Vision OCR)', capabilities: ['ocr', 'vision'] },
+        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (Vision OCR)', capabilities: ['ocr', 'vision'] },
+      ];
+      for (const m of gOcr) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'mistral') {
+      const mOcr: KoshCatalogModel[] = [
+        { id: 'mistral-ocr-4.1', name: 'Mistral OCR 4.1 (Document & ePaper OCR)', capabilities: ['ocr'] },
+        { id: 'mistral-small-4', name: 'Mistral Small 4 (Vision)', capabilities: ['ocr', 'vision'] },
+      ];
+      for (const m of mOcr) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'sarvam') {
+      const sOcr: KoshCatalogModel[] = [
+        { id: 'sarvam-vision-2.1', name: 'Sarvam Vision 2.1 (Indic & English Print OCR)', capabilities: ['ocr', 'vision'] },
+      ];
+      for (const m of sOcr) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'openrouter') {
+      const orOcr: KoshCatalogModel[] = [
+        { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash via OpenRouter (Vision OCR)', capabilities: ['ocr', 'vision'] },
+        { id: 'openai/gpt-4.1-mini', name: 'GPT-4.1 Mini via OpenRouter (Vision OCR)', capabilities: ['ocr', 'vision'] },
+        { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4 via OpenRouter (Vision OCR)', capabilities: ['ocr', 'vision'] },
+        { id: 'openrouter/free', name: 'OpenRouter Free Auto-Router', capabilities: ['ocr', 'vision'] },
+      ];
+      for (const m of orOcr) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'openai') {
+      const oaOcr: KoshCatalogModel[] = [
+        { id: 'gpt-4o-mini', name: 'GPT-4o Mini (Vision OCR)', capabilities: ['ocr', 'vision'] },
+        { id: 'gpt-4.1-mini', name: 'GPT-4.1 Mini (Vision OCR)', capabilities: ['ocr', 'vision'] },
+      ];
+      for (const m of oaOcr) { seen.add(m.id); out.push(m); }
+    } else if (canon === 'anthropic') {
+      const anOcr: KoshCatalogModel[] = [
+        { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4 (Vision OCR)', capabilities: ['ocr', 'vision'] },
+        { id: 'claude-3-5-haiku-latest', name: 'Claude 3.5 Haiku (Vision OCR)', capabilities: ['ocr', 'vision'] },
+      ];
+      for (const m of anOcr) { seen.add(m.id); out.push(m); }
+    }
   }
 
   if (capabilityFilter === 'tts') {
@@ -263,7 +306,7 @@ export function getModelsForProvider(
       for (const m of fam.models || []) {
         if (m.active === false || /:batch$/i.test(m.id)) continue;
         const caps = m.capabilities && m.capabilities.length > 0 ? m.capabilities : famCaps;
-        if (capabilityFilter && !caps.includes(capabilityFilter) && !(capabilityFilter === 'chat' && caps.includes('reasoning'))) {
+        if (capabilityFilter && !caps.includes(capabilityFilter) && !(capabilityFilter === 'chat' && caps.includes('reasoning')) && !(capabilityFilter === 'ocr' && caps.includes('vision'))) {
           continue;
         }
         if (!seen.has(m.id)) {

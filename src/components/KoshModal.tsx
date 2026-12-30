@@ -72,7 +72,7 @@ const PROCESS_META: Array<{
   id: KoshProcessId;
   label: string;
   desc: string;
-  cap?: 'chat' | 'image_gen' | 'translation' | 'tts' | 'transcription';
+  cap?: 'chat' | 'image_gen' | 'translation' | 'tts' | 'transcription' | 'ocr';
   allowedProviders?: string[];
 }> = [
   {
@@ -86,6 +86,13 @@ const PROCESS_META: Array<{
     label: 'Clipped Article Formatter',
     desc: 'Applies Format Presets & cleans web boilerplate while shielding code/media',
     cap: 'chat',
+  },
+  {
+    id: 'ocr',
+    label: 'OCR & ePaper Scan (Image / Scanned PDF → Text)',
+    desc: 'Converts multi-column ePapers, newspaper clippings & scanned PDFs into clean readable text',
+    cap: 'ocr',
+    allowedProviders: ['google', 'mistral', 'sarvam', 'openrouter', 'openai', 'anthropic'],
   },
   {
     id: 'cover_gen',
@@ -1227,7 +1234,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
             {PROCESS_META.map((proc) => {
               const binding = draftPrefs.bindings[proc.id];
-              const defaultPid = proc.id === 'tts' ? 'google' : proc.id === 'stt' ? 'sarvam' : 'openrouter';
+              const defaultPid = proc.id === 'tts' || proc.id === 'ocr' ? 'google' : proc.id === 'stt' ? 'sarvam' : 'openrouter';
               const providerId = canonicalProviderId(binding?.providerId || defaultPid);
               const models = getModelsForProvider(catalog, providerId, liveOpenRouterModels, proc.cap, liveOpenRouterImageModels);
               const fallbackModels = models.length > 0 ? models : getModelsForProvider(catalog, providerId, liveOpenRouterModels);

@@ -230,6 +230,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                     <div className="row-meta">{it.tags.join(' · ')} · {it.sizeLabel} · {it.progress}%</div>
                   </div>
                   <div className="row-right" style={{ display: 'flex', gap: 8 }}>
+                    {onShareItem && <button className="text-btn" onClick={(e) => { e.stopPropagation(); onShareItem(it.id); }}>Share</button>}
                     <button className="text-btn" onClick={(e) => { e.stopPropagation(); onOpenSummary(it.id); }}>Summary</button>
                     <button className="text-btn" onClick={(e) => { e.stopPropagation(); onEditItem(it.id); }}>Edit</button>
                     <button className="text-btn" onClick={(e) => { e.stopPropagation(); requestDelete(it); }}>Delete</button>

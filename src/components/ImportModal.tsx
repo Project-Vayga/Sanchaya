@@ -1,23 +1,51 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { BookmarkItem, KoshAccessMode, KoshPrefs, SanchayaItem } from '../types/sanchaya';
+import type {
+  BlogFeedSubscription,
+  BookmarkItem,
+  FormatPreset,
+  KoshAccessMode,
+  KoshCatalog,
+  KoshPrefs,
+  KoshRuntimeSession,
+  SanchayaItem,
+} from '../types/sanchaya';
 import {
   createBookmarkFromUrl,
+  fileToOcrDataUrl,
+  formatBytes,
   importLocalFile,
   markdownToBlocks,
   parseCapturedHtmlToImportResult,
   previewUrlForReaderMode,
+  renderPdfPagesToOcrDataUrls,
   type ParsedImportResult,
   type ReaderPreviewResult,
 } from '../lib/importer';
-import { capturePageInAndroidWebView, supportsNativeCaptureBrowser } from '../lib/nativeBridge';
+import { koshOcrImagesToArticle } from '../lib/koshRouter';
+import { DEFAULT_UNCLASSIFIED_FOLDER, subscribeToBlogFeed } from '../lib/feedScanner';
+import {
+  capturePageInAndroidWebView,
+  supportsNativeCaptureBrowser,
+  type SharedAndroidImage,
+} from '../lib/nativeBridge';
 
 interface ImportModalProps {
   existingShelves: string[];
   defaultTag?: string;
-  defaultMode?: 'file' | 'url' | 'manual';
+  defaultMode?: 'file' | 'url' | 'manual' | 'feeds';
   koshAccessMode: KoshAccessMode;
   koshPrefs: KoshPrefs;
-  prefillShare?: { url?: string; title?: string; text?: string } | null;
+  koshCatalog: KoshCatalog;
+  koshSession: KoshRuntimeSession;
+  activeFormatPreset?: FormatPreset;
+  feeds: BlogFeedSubscription[];
+  scanningFeeds?: boolean;
+  onAddFeed: (sub: BlogFeedSubscription, initialItems: SanchayaItem[]) => void;
+  onUpdateFeed: (feedId: string, patch: Partial<BlogFeedSubscription>) => void;
+  onDeleteFeed: (feedId: string) => void;
+  onScanFeedsNow: () => Promise<void>;
+  onOpenAiKeys: () => void;
+  prefillShare?: { url?: string; title?: string; text?: string; images?: SharedAndroidImage[] } | null;
   onClose: () => void;
   onImportedFiles: (results: ParsedImportResult[], autoEnrichTags: boolean) => void;
   onSavedBookmark: (bookmark: BookmarkItem) => void;
@@ -29,13 +57,29 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   defaultMode,
   koshAccessMode,
   koshPrefs,
+  koshCatalog,
+  koshSession,
+  activeFormatPreset,
+  feeds,
+  scanningFeeds = false,
+  onAddFeed,
+  onUpdateFeed,
+  onDeleteFeed,
+  onScanFeedsNow,
+  onOpenAiKeys,
   prefillShare,
   onClose,
   onImportedFiles,
   onSavedBookmark,
 }) => {
-  const [mode, setMode] = useState<'file' | 'url' | 'manual'>(
-    prefillShare?.url ? 'url' : prefillShare?.text ? 'manual' : defaultMode || 'file'
+  const [mode, setMode] = useState<'file' | 'url' | 'manual' | 'feeds'>(
+    prefillShare?.images && prefillShare.images.length > 0
+      ? 'file'
+      : prefillShare?.url
+      ? 'url'
+      : prefillShare?.text
+      ? 'manual'
+      : defaultMode || 'file'
   );
   const [tagInput, setTagInput] = useState(defaultTag || '');
   const [tagFilter, setTagFilter] = useState('');
@@ -49,12 +93,27 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [manualTitle, setManualTitle] = useState(prefillShare?.title || '');
   const [manualBody, setManualBody] = useState(prefillShare?.text || '');
   const [readerPreview, setReaderPreview] = useState<ReaderPreviewResult | null>(null);
+  const [ocrImagesToText, setOcrImagesToText] = useState(true);
+  const [ocrScannedPdf, setOcrScannedPdf] = useState(false);
+  const [pendingSharedImages, setPendingSharedImages] = useState<SharedAndroidImage[]>(
+    () => prefillShare?.images || []
+  );
+
+  // Substack & Blog Scanner state
+  const [feedUrlInput, setFeedUrlInput] = useState('');
+  const [feedShelfInput, setFeedShelfInput] = useState(defaultTag || '');
+  const [feedInitialCount, setFeedInitialCount] = useState<0 | 1 | 3>(1);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ocrAbortRef = useRef<AbortController | null>(null);
   const canNativeCapture = supportsNativeCaptureBrowser();
 
   useEffect(() => {
-    if (prefillShare?.url) {
+    if (prefillShare?.images && prefillShare.images.length > 0) {
+      setMode('file');
+      setPendingSharedImages(prefillShare.images);
+      setOcrImagesToText(true);
+    } else if (prefillShare?.url) {
       setMode('url');
       setUrlInput(prefillShare.url);
       setReaderPreview(null);
@@ -65,24 +124,153 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     }
   }, [prefillShare]);
 
+  useEffect(() => () => { ocrAbortRef.current?.abort(); }, []);
+
   const parseTagList = () =>
     tagInput
       .split(',')
       .map((t) => t.trim())
       .filter(Boolean);
 
+  const buildTextOnlyOcrItem = (
+    ocrRes: { title: string; author: string; description: string; blocks: import('../types/sanchaya').ContentBlock[] },
+    tags: string[]
+  ): SanchayaItem => {
+    const now = new Date().toISOString();
+    const paragraphs = ocrRes.blocks
+      .filter((b) => b.type !== 'img' && b.type !== 'hr' && b.type !== 'table' && b.type !== 'video' && b.text)
+      .map((b) => b.text!.trim());
+    const byteLen = new TextEncoder().encode(paragraphs.join('\n')).byteLength;
+    return {
+      id: `mat-ocr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: ocrRes.title,
+      description: ocrRes.description,
+      author: ocrRes.author,
+      kind: 'document',
+      materialType: 'TXT',
+      tags,
+      shelfId: 'all',
+      storage: 'local',
+      sizeLabel: formatBytes(Math.max(1024, byteLen)),
+      progress: 0,
+      lastPage: 1,
+      bookmarked: false,
+      lastOpenedAt: now,
+      contentUpdatedAt: now,
+      updatedAt: now,
+      language: 'en',
+      coverSeed: Math.floor(Math.random() * 900) + 100,
+      activeCoverMode: 'procedural',
+      coverSource: 'procedural',
+      hasLocalBlob: false,
+      paragraphs,
+      blocks: ocrRes.blocks,
+      highlights: [],
+      pageBookmarks: [],
+      notes: [],
+      sketches: [],
+    };
+  };
+
+  const runOcrOnImageDataUrls = async (dataUrls: string[], fallbackTitle: string) => {
+    if (dataUrls.length === 0) return;
+    if (koshAccessMode === 'locked') {
+      setStatusMsg('Unlock AI Keys first to convert ePaper / article images to readable text.');
+      return;
+    }
+    ocrAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    ocrAbortRef.current = ctrl;
+    setBusy(true);
+    setStatusMsg(`Converting ${dataUrls.length} image${dataUrls.length === 1 ? '' : 's'} to readable text via OCR…`);
+    try {
+      const ocrRes = await koshOcrImagesToArticle(
+        dataUrls,
+        { fallbackTitle, preset: activeFormatPreset },
+        koshCatalog,
+        koshPrefs,
+        koshSession,
+        {
+          signal: ctrl.signal,
+          onProgress: (m) => { if (!ctrl.signal.aborted) setStatusMsg(m); },
+        }
+      );
+      if (ctrl.signal.aborted) return;
+      const tags = parseTagList();
+      // Raw image buffers discarded immediately — pure text-only article saved!
+      const item = buildTextOnlyOcrItem(ocrRes, tags);
+      setPendingSharedImages([]);
+      setBusy(false);
+      onImportedFiles([{ item }], useAiTags && tags.length === 0);
+      onClose();
+    } catch (err) {
+      setBusy(false);
+      if (!ctrl.signal.aborted) {
+        setStatusMsg(err instanceof Error ? err.message : 'OCR conversion failed.');
+      }
+    }
+  };
+
   const processFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
+    const tags = parseTagList();
+
+    const imageFiles = files.filter(
+      (f) => f.type.startsWith('image/') || /\.(?:png|jpe?g|webp|gif)$/i.test(f.name)
+    );
+    const nonImageFiles = files.filter((f) => !imageFiles.includes(f));
+
+    // When OCR toggle is ON and images are uploaded, stitch all selected images into ONE clean text article (discard raw images!)
+    if (imageFiles.length > 0 && ocrImagesToText) {
+      if (koshAccessMode === 'locked') {
+        setStatusMsg('Unlock AI Keys to run ePaper/Image OCR, or turn off OCR below to save as an image plate.');
+        return;
+      }
+      setBusy(true);
+      setStatusMsg(`Preparing ${imageFiles.length} image${imageFiles.length === 1 ? '' : 's'} for OCR…`);
+      const dataUrls: string[] = [];
+      for (const imgFile of imageFiles) {
+        dataUrls.push(await fileToOcrDataUrl(imgFile, 1600));
+      }
+      const fallbackTitle = imageFiles[0].name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      await runOcrOnImageDataUrls(dataUrls, fallbackTitle);
+      if (nonImageFiles.length === 0) return;
+    }
+
     setBusy(true);
     setStatusMsg(`Importing ${files.length} material${files.length === 1 ? '' : 's'}…`);
 
     const results: ParsedImportResult[] = [];
     const errors: string[] = [];
-    const tags = parseTagList();
+    const targetList = ocrImagesToText ? nonImageFiles : files;
 
-    for (const file of files) {
+    for (const file of targetList) {
       try {
+        const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+        if (isPdf && ocrScannedPdf) {
+          if (koshAccessMode === 'locked') {
+            throw new Error('Unlock AI Keys first to OCR a scanned PDF.');
+          }
+          ocrAbortRef.current?.abort();
+          const ctrl = new AbortController();
+          ocrAbortRef.current = ctrl;
+          const rendered = await renderPdfPagesToOcrDataUrls(file, {
+            maxPages: 12,
+            signal: ctrl.signal,
+            onProgress: (m) => setStatusMsg(m),
+          });
+          const ocrRes = await koshOcrImagesToArticle(
+            rendered.dataUrls,
+            { fallbackTitle: file.name.replace(/\.pdf$/i, ''), preset: activeFormatPreset },
+            koshCatalog,
+            koshPrefs,
+            koshSession,
+            { signal: ctrl.signal, onProgress: (m) => setStatusMsg(m) }
+          );
+          results.push({ item: buildTextOnlyOcrItem(ocrRes, tags) });
+          continue;
+        }
         setStatusMsg(`Reading ${file.name}…`);
         const parsed = await importLocalFile(file, { tags, shelfId: 'all' });
         results.push(parsed);
@@ -100,6 +288,32 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       }
     }
     if (errors.length > 0) setStatusMsg(`Could not import: ${errors.join('; ')}`);
+  };
+
+  const handleSubscribeFeed = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!feedUrlInput.trim()) return;
+    setBusy(true);
+    setStatusMsg('Detecting Substack / blog RSS feed…');
+    try {
+      const res = await subscribeToBlogFeed({
+        url: feedUrlInput.trim(),
+        targetShelf: feedShelfInput.trim() || undefined,
+        initialImportCount: feedInitialCount,
+      });
+      onAddFeed(res.subscription, res.initialItems);
+      setFeedUrlInput('');
+      setBusy(false);
+      const dest = res.subscription.targetShelf || DEFAULT_UNCLASSIFIED_FOLDER;
+      setStatusMsg(
+        `Subscribed to "${res.subscription.name}" → ${dest}${
+          res.initialItems.length > 0 ? ` (pulled ${res.initialItems.length} latest post${res.initialItems.length === 1 ? '' : 's'})` : ' (watching for new posts)'
+        }.`
+      );
+    } catch (err) {
+      setBusy(false);
+      setStatusMsg(err instanceof Error ? err.message : 'Could not add blog feed.');
+    }
   };
 
   const commitPreviewToLibrary = (preview: ReaderPreviewResult) => {
@@ -235,12 +449,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
         {!readerPreview && (
           <div className="shelf-pills" style={{ paddingBottom: 10 }}>
-            <button className={`pill ${mode === 'file' ? 'active' : ''}`} onClick={() => setMode('file')}>📁 Local Files</button>
+            <button className={`pill ${mode === 'file' ? 'active' : ''}`} onClick={() => setMode('file')}>📁 Files &amp; ePaper OCR</button>
             <button className={`pill ${mode === 'url' ? 'active' : ''}`} onClick={() => setMode('url')}>🌐 X / Web / YouTube</button>
+            <button className={`pill ${mode === 'feeds' ? 'active' : ''}`} onClick={() => setMode('feeds')}>📡 Blogs / Substack ({feeds.length})</button>
             <button className={`pill ${mode === 'manual' ? 'active' : ''}`} onClick={() => setMode('manual')}>✎ Paste Text</button>
           </div>
         )}
 
+        {mode !== 'feeds' && (
         <div className="form-stack" style={{ marginBottom: 12 }}>
           <label>
             <span>Assign to Topic Shelf / Tags (leave blank for AI Auto-Tag)</span>
@@ -297,6 +513,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             </label>
           )}
         </div>
+        )}
 
         {readerPreview ? (
           <div className="form-stack">
@@ -380,7 +597,70 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         ) : (
           <>
             {mode === 'file' && (
-              <div>
+              <div className="form-stack">
+                {pendingSharedImages.length > 0 && (
+                  <div className="kosh-box form-stack vault-prompt-highlight">
+                    <div className="section-kicker">
+                      SHARED EPAPER / ARTICLE IMAGE{pendingSharedImages.length === 1 ? '' : 'S'} ({pendingSharedImages.length})
+                    </div>
+                    <p className="modal-desc" style={{ margin: 0 }}>
+                      Ready to convert into a clean, readable text article via OCR (raw image{pendingSharedImages.length === 1 ? '' : 's'} will be discarded immediately after extraction).
+                    </p>
+                    <div className="inline-wrap">
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          runOcrOnImageDataUrls(
+                            pendingSharedImages.map((img) => img.dataUrl),
+                            prefillShare?.title || 'Shared ePaper Article'
+                          )
+                        }
+                      >
+                        {busy ? 'Converting via OCR…' : `✦ Convert ${pendingSharedImages.length} Image${pendingSharedImages.length === 1 ? '' : 's'} to Readable Text`}
+                      </button>
+                      <button
+                        type="button"
+                        className="text-btn"
+                        disabled={busy}
+                        onClick={() => setPendingSharedImages([])}
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="kosh-box form-stack">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="section-kicker">EPAPER &amp; IMAGE OCR OPTIONS</span>
+                    {koshAccessMode === 'locked' && (
+                      <button type="button" className="text-btn" onClick={() => { onClose(); onOpenAiKeys(); }}>
+                        🔑 Unlock AI Keys
+                      </button>
+                    )}
+                  </div>
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={ocrImagesToText}
+                      onChange={(e) => setOcrImagesToText(e.target.checked)}
+                      disabled={busy}
+                    />
+                    <span><strong>Convert Images to Readable Text (OCR + Format)</strong> — stitches multi-image clippings &amp; deletes raw image after extraction</span>
+                  </label>
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={ocrScannedPdf}
+                      onChange={(e) => setOcrScannedPdf(e.target.checked)}
+                      disabled={busy}
+                    />
+                    <span>Convert scanned / ePaper PDFs via OCR (text-only output, up to 12 pages)</span>
+                  </label>
+                </div>
+
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -403,9 +683,138 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     if (e.dataTransfer.files.length > 0) processFiles(e.dataTransfer.files);
                   }}
                 >
-                  <div className="dropzone-icon">📄</div>
-                  <div className="dropzone-title">{busy ? statusMsg : 'Tap to Choose Files or Drop Here'}</div>
-                  <div className="dropzone-sub">PDF (original fidelity), EPUB, DOCX, MD, HTML, MP4 videos, Images &amp; ZIP bundles</div>
+                  <div className="dropzone-icon">{ocrImagesToText ? '🗞' : '📄'}</div>
+                  <div className="dropzone-title">{busy ? statusMsg : 'Tap to Choose Files or ePaper Images'}</div>
+                  <div className="dropzone-sub">
+                    ePaper / Article Images (select 1 or more in order for OCR), PDF, EPUB, DOCX, MD, HTML, MP4 &amp; ZIP
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {mode === 'feeds' && (
+              <div className="form-stack">
+                <form onSubmit={handleSubscribeFeed} className="kosh-box form-stack">
+                  <div className="section-kicker">FOLLOW A SUBSTACK OR BLOG</div>
+                  <p className="modal-desc" style={{ margin: 0 }}>
+                    Sanchaya checks followed blogs automatically when you open the app and pulls new articles offline. Unclassified blogs file into <strong>{DEFAULT_UNCLASSIFIED_FOLDER}</strong>.
+                  </p>
+                  <input
+                    type="url"
+                    value={feedUrlInput}
+                    onChange={(e) => setFeedUrlInput(e.target.value)}
+                    placeholder="https://friend.substack.com or blog URL…"
+                    disabled={busy || scanningFeeds}
+                    required
+                  />
+                  <div className="two-inputs">
+                    <label>
+                      <span>Destination Folder (optional)</span>
+                      <input
+                        value={feedShelfInput}
+                        onChange={(e) => setFeedShelfInput(e.target.value)}
+                        placeholder={`${DEFAULT_UNCLASSIFIED_FOLDER} (default)`}
+                        list="sanchaya-feed-shelves"
+                        disabled={busy || scanningFeeds}
+                      />
+                      <datalist id="sanchaya-feed-shelves">
+                        <option value={DEFAULT_UNCLASSIFIED_FOLDER} />
+                        {existingShelves.map((s) => <option key={s} value={s} />)}
+                      </datalist>
+                    </label>
+                    <label>
+                      <span>On First Subscribe</span>
+                      <select
+                        value={feedInitialCount}
+                        onChange={(e) => setFeedInitialCount(Number(e.target.value) as 0 | 1 | 3)}
+                        disabled={busy || scanningFeeds}
+                      >
+                        <option value={1}>Pull latest 1 article</option>
+                        <option value={3}>Pull latest 3 articles</option>
+                        <option value={0}>New articles going forward only</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="inline-wrap" style={{ justifyContent: 'space-between' }}>
+                    <button type="submit" className="primary-btn" disabled={busy || scanningFeeds || !feedUrlInput.trim()}>
+                      {busy ? 'Checking Feed…' : '+ Follow Blog'}
+                    </button>
+                    {feeds.length > 0 && (
+                      <button
+                        type="button"
+                        className="pill"
+                        disabled={busy || scanningFeeds}
+                        onClick={() => onScanFeedsNow()}
+                      >
+                        {scanningFeeds ? 'Scanning…' : '↻ Check All Now'}
+                      </button>
+                    )}
+                  </div>
+                </form>
+
+                <div className="kosh-box form-stack">
+                  <div className="section-kicker">FOLLOWED BLOGS ({feeds.length})</div>
+                  {feeds.length === 0 ? (
+                    <p className="modal-desc" style={{ margin: 0 }}>
+                      No Substacks or blogs followed yet. Paste any friend’s Substack link above to start auto-pulling new posts.
+                    </p>
+                  ) : (
+                    <div className="feed-sub-list">
+                      {feeds.map((fd) => (
+                        <div key={fd.id} className="feed-sub-row">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <strong>{fd.name}</strong>
+                              <span className="mono-chip">
+                                📁 {fd.targetShelf || DEFAULT_UNCLASSIFIED_FOLDER}
+                              </span>
+                              {fd.paused && <span className="mono-chip">PAUSED</span>}
+                            </div>
+                            <div className="row-meta" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {fd.lastPostTitle ? `Latest: ${fd.lastPostTitle}` : fd.siteUrl}
+                            </div>
+                            {fd.lastCheckedAt && (
+                              <div className="row-meta">
+                                Checked {new Date(fd.lastCheckedAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                              </div>
+                            )}
+                          </div>
+                          <div className="inline-wrap" style={{ flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() => {
+                                const nextFolder = window.prompt(
+                                  `Destination folder for "${fd.name}" (leave blank for ${DEFAULT_UNCLASSIFIED_FOLDER}):`,
+                                  fd.targetShelf || ''
+                                );
+                                if (nextFolder !== null) {
+                                  onUpdateFeed(fd.id, { targetShelf: nextFolder.trim() || undefined });
+                                }
+                              }}
+                            >
+                              Folder
+                            </button>
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() => onUpdateFeed(fd.id, { paused: !fd.paused })}
+                            >
+                              {fd.paused ? 'Resume' : 'Pause'}
+                            </button>
+                            <button
+                              type="button"
+                              className="text-btn"
+                              style={{ color: '#c53030' }}
+                              onClick={() => onDeleteFeed(fd.id)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -466,7 +875,24 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           </>
         )}
 
-        {busy && statusMsg && <p className="modal-desc" style={{ marginTop: 10 }}>↻ {statusMsg}</p>}
+        {busy && statusMsg && (
+          <div className="formatter-status-banner kind-info" style={{ marginTop: 10 }}>
+            <span>↻ {statusMsg}</span>
+            {ocrAbortRef.current && (
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => {
+                  ocrAbortRef.current?.abort();
+                  setBusy(false);
+                  setStatusMsg('OCR cancelled.');
+                }}
+              >
+                ✕ Cancel
+              </button>
+            )}
+          </div>
+        )}
         {statusMsg && !busy && (
           <div className="formatter-status-banner kind-err" style={{ marginTop: 10 }}>
             <span>{statusMsg}</span>

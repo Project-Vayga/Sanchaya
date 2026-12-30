@@ -183,6 +183,8 @@ export interface SanchayaItem {
   coverSource?: 'native' | 'ai' | 'procedural';
   sourceFileName?: string;
   sourceUrl?: string;
+  feedId?: string;
+  feedGuid?: string;
   mimeType?: string;
   hasLocalBlob?: boolean;
   driveFileId?: string;
@@ -212,6 +214,19 @@ export interface BookmarkItem {
   coverDataUrl?: string;
   coverSeed: number;
   note?: string;
+  createdAt: string;
+}
+
+export interface BlogFeedSubscription {
+  id: string;
+  name: string;
+  siteUrl: string;
+  feedUrl: string;
+  targetShelf?: string;
+  seenGuids: string[];
+  lastCheckedAt?: string;
+  lastPostTitle?: string;
+  paused?: boolean;
   createdAt: string;
 }
 
@@ -317,7 +332,7 @@ export interface KoshCatalog {
   providers: KoshCatalogProvider[];
 }
 
-export type KoshProcessId = 'tagging' | 'formatting' | 'cover_gen' | 'lookup_translate' | 'synthesis' | 'tts' | 'stt';
+export type KoshProcessId = 'tagging' | 'formatting' | 'ocr' | 'cover_gen' | 'lookup_translate' | 'synthesis' | 'tts' | 'stt';
 
 export interface KoshProcessBinding {
   providerId: string;
@@ -354,8 +369,10 @@ export interface VaultState {
   folders: FolderMeta[];
   items: SanchayaItem[];
   bookmarks: BookmarkItem[];
+  feeds?: BlogFeedSubscription[];
   deletedItemIds?: Record<string, string>;
   deletedBookmarkIds?: Record<string, string>;
+  deletedFeedIds?: Record<string, string>;
   readerPrefs: ReaderPrefs;
   readerPrefsUpdatedAt?: string;
   formatPresets?: FormatPreset[];

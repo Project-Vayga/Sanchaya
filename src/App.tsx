@@ -39,8 +39,11 @@ import { reExtractPdfCoverFromBlob } from './lib/coverGenerator';
 import { useDevicePosture } from './lib/posture';
 import { createRelocatedConfig } from './lib/vaultSync';
 import { clipWebOrYouTubeUrl, extractYouTubeVideoId, importLocalFile, type ParsedImportResult } from './lib/importer';
-import { subscribeAndroidShare } from './lib/nativeBridge';
+import { subscribeAndroidShare, type SharedAndroidImage } from './lib/nativeBridge';
+import { scanSingleFeed } from './lib/feedScanner';
+import { resolveFormatPresets } from './lib/formatPresets';
 import type {
+  BlogFeedSubscription,
   BookmarkItem,
   CloudProvider,
   ContentBlock,
@@ -124,8 +127,8 @@ export const App: React.FC = () => {
   const [summaryItemId, setSummaryItemId] = useState<string>('');
   const [shareItemId, setShareItemId] = useState<string>('');
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
-  const [importDefaultMode, setImportDefaultMode] = useState<'file' | 'url' | 'manual'>('file');
-  const [prefillShare, setPrefillShare] = useState<{ url?: string; title?: string; text?: string } | null>(null);
+  const [importDefaultMode, setImportDefaultMode] = useState<'file' | 'url' | 'manual' | 'feeds'>('file');
+  const [prefillShare, setPrefillShare] = useState<{ url?: string; title?: string; text?: string; images?: SharedAndroidImage[] } | null>(null);
   const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(null);
   const [exportInitialIds, setExportInitialIds] = useState<string[]>([]);
 
@@ -134,6 +137,9 @@ export const App: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [scanningFeeds, setScanningFeeds] = useState(false);
+  const scanningFeedsRef = useRef(false);
+  const lastFeedScanAtRef = useRef(0);
   const [syncStatusText, setSyncStatusText] = useState<string | null>(null);
   const [staleCloudAlert, setStaleCloudAlert] = useState<StaleCloudReport | null>(null);
   const [googleAuth, setGoogleAuth] = useState(() => getCachedGoogleAuth());
@@ -233,6 +239,7 @@ export const App: React.FC = () => {
     hydrated,
     vault.items,
     vault.bookmarks,
+    vault.feeds,
     vault.folders,
     vault.readerPrefs,
     vault.readerPrefsUpdatedAt,
@@ -279,6 +286,13 @@ export const App: React.FC = () => {
         if (sessionPulledRef.current && !syncingRef.current && now - lastStaleCheckAtRef.current > 20_000) {
           lastStaleCheckAtRef.current = now;
           probeDriveStaleness().catch(() => {});
+        }
+        if (
+          navigator.onLine !== false &&
+          (vaultRef.current.feeds || []).some((f) => !f.paused) &&
+          Date.now() - lastFeedScanAtRef.current > 30 * 60_000
+        ) {
+          scanAllFollowedFeeds(true).catch(() => {});
         }
       }
     };
@@ -414,9 +428,9 @@ export const App: React.FC = () => {
     }
 
     return subscribeAndroidShare((incoming) => {
-      if (incoming.url || incoming.text) {
+      if ((incoming.images && incoming.images.length > 0) || incoming.url || incoming.text) {
         setPrefillShare(incoming);
-        setImportDefaultMode(incoming.url ? 'url' : 'manual');
+        setImportDefaultMode(incoming.images && incoming.images.length > 0 ? 'file' : incoming.url ? 'url' : 'manual');
         pushSnapshot({ modal: 'import' });
       }
     });
@@ -670,6 +684,88 @@ export const App: React.FC = () => {
       }
     }
   };
+
+  const commitFeedPulledItems = (newItems: SanchayaItem[], updatedFeedMap: Map<string, BlogFeedSubscription>) => {
+    const now = new Date().toISOString();
+    setVault((prev) => {
+      const folderMap = new Map(prev.folders.map((f) => [f.tag, f]));
+      for (const it of newItems) {
+        for (const tag of it.tags) {
+          const ex = folderMap.get(tag);
+          if (ex) folderMap.set(tag, { ...ex, usageCount: ex.usageCount + 1, lastActiveAt: now });
+          else folderMap.set(tag, { tag, pinned: false, usageCount: 1, lastActiveAt: now });
+        }
+      }
+      const nextFeeds = (prev.feeds || []).map((f) => updatedFeedMap.get(f.id) || f);
+      return {
+        ...prev,
+        folders: Array.from(folderMap.values()),
+        items: newItems.length > 0 ? [...newItems, ...prev.items] : prev.items,
+        feeds: nextFeeds,
+      };
+    });
+  };
+
+  const scanAllFollowedFeeds = async (quiet = false) => {
+    if (scanningFeedsRef.current) return;
+    const activeFeeds = (vaultRef.current.feeds || []).filter((f) => !f.paused);
+    if (activeFeeds.length === 0) {
+      if (!quiet) notify('No active followed blogs to scan.');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (!quiet) notify('Offline — connect to the internet to check blogs.');
+      return;
+    }
+    scanningFeedsRef.current = true;
+    setScanningFeeds(true);
+    lastFeedScanAtRef.current = Date.now();
+    try {
+      const existingUrls = new Set(
+        vaultRef.current.items.map((it) => it.sourceUrl).filter((u): u is string => Boolean(u))
+      );
+      const allNew: SanchayaItem[] = [];
+      const updatedMap = new Map<string, BlogFeedSubscription>();
+
+      for (const feed of activeFeeds) {
+        try {
+          const res = await scanSingleFeed(feed, existingUrls);
+          updatedMap.set(feed.id, res.updatedFeed);
+          for (const it of res.newItems) {
+            if (it.sourceUrl) existingUrls.add(it.sourceUrl);
+            allNew.push(it);
+          }
+        } catch {
+          // Skip a failing feed without blocking other blogs
+        }
+      }
+
+      if (updatedMap.size > 0) {
+        commitFeedPulledItems(allNew, updatedMap);
+      }
+
+      if (allNew.length > 0) {
+        notify(`Pulled ${allNew.length} new article${allNew.length === 1 ? '' : 's'} from followed blogs`);
+      } else if (!quiet) {
+        notify('All followed blogs are up to date.');
+      }
+    } finally {
+      scanningFeedsRef.current = false;
+      setScanningFeeds(false);
+    }
+  };
+
+  // Run one quiet background blog scan 4 seconds after launch if user has followed blogs
+  useEffect(() => {
+    if (!hydrated) return;
+    const hasActive = (vaultRef.current.feeds || []).some((f) => !f.paused);
+    if (!hasActive || navigator.onLine === false) return;
+    if (Date.now() - lastFeedScanAtRef.current < 30 * 60_000) return;
+    const tId = window.setTimeout(() => {
+      scanAllFollowedFeeds(true).catch(() => {});
+    }, 4000);
+    return () => window.clearTimeout(tId);
+  }, [hydrated]);
 
   const triggerSync = () => {
     if (vault.vaultConfig.provider !== 'google') {
@@ -1460,6 +1556,45 @@ export const App: React.FC = () => {
           defaultMode={importDefaultMode}
           koshAccessMode={koshSession.accessMode}
           koshPrefs={koshPrefs}
+          koshCatalog={koshCatalog}
+          koshSession={koshSession}
+          activeFormatPreset={resolveFormatPresets(vault.formatPresets).find((p) => p.id === vault.activeFormatPresetId)}
+          feeds={vault.feeds || []}
+          scanningFeeds={scanningFeeds}
+          onAddFeed={(sub: BlogFeedSubscription, initialItems: SanchayaItem[]) => {
+            const now = new Date().toISOString();
+            setVault((prev) => {
+              const folderMap = new Map(prev.folders.map((f) => [f.tag, f]));
+              for (const it of initialItems) {
+                for (const tag of it.tags) {
+                  const ex = folderMap.get(tag);
+                  if (ex) folderMap.set(tag, { ...ex, usageCount: ex.usageCount + 1, lastActiveAt: now });
+                  else folderMap.set(tag, { tag, pinned: false, usageCount: 1, lastActiveAt: now });
+                }
+              }
+              return {
+                ...prev,
+                folders: Array.from(folderMap.values()),
+                feeds: [sub, ...(prev.feeds || []).filter((f) => f.feedUrl !== sub.feedUrl)],
+                items: initialItems.length > 0 ? [...initialItems, ...prev.items] : prev.items,
+              };
+            });
+          }}
+          onUpdateFeed={(feedId: string, patch: Partial<BlogFeedSubscription>) =>
+            setVault((prev) => ({
+              ...prev,
+              feeds: (prev.feeds || []).map((f) => (f.id === feedId ? { ...f, ...patch } : f)),
+            }))
+          }
+          onDeleteFeed={(feedId: string) =>
+            setVault((prev) => ({
+              ...prev,
+              feeds: (prev.feeds || []).filter((f) => f.id !== feedId),
+              deletedFeedIds: { ...(prev.deletedFeedIds || {}), [feedId]: new Date().toISOString() },
+            }))
+          }
+          onScanFeedsNow={() => scanAllFollowedFeeds(false)}
+          onOpenAiKeys={() => pushSnapshot({ modal: 'kosh' })}
           prefillShare={prefillShare}
           onClose={() => {
             setPrefillShare(null);
@@ -1629,7 +1764,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.22"
+          version="1.0.23"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1979,6 +2114,44 @@ export const App: React.FC = () => {
             }))
           }
           onCreatePlainNoteFromHighlights={handleCreatePlainNoteFromHighlights}
+          onCreateOcrArticle={(data) => {
+            const id = `mat-ocr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+            const now = new Date().toISOString();
+            const paragraphs = data.blocks
+              .filter((b) => b.type !== 'img' && b.type !== 'hr' && b.type !== 'table' && b.type !== 'video' && b.text)
+              .map((b) => b.text!.trim());
+            const created: SanchayaItem = {
+              id,
+              title: data.title,
+              description: data.description,
+              author: data.author,
+              kind: 'document',
+              materialType: 'TXT',
+              tags: data.tags,
+              shelfId: 'all',
+              storage: 'local',
+              sizeLabel: `${Math.max(1, Math.round(paragraphs.join('\n').length / 1024))} KB`,
+              progress: 0,
+              lastPage: 1,
+              bookmarked: false,
+              lastOpenedAt: now,
+              contentUpdatedAt: now,
+              updatedAt: now,
+              language: 'en',
+              coverSeed: Math.floor(Math.random() * 900) + 100,
+              activeCoverMode: 'procedural',
+              coverSource: 'procedural',
+              hasLocalBlob: false,
+              paragraphs,
+              blocks: data.blocks,
+              highlights: [],
+              pageBookmarks: [],
+              notes: [],
+              sketches: [],
+            };
+            setVault((prev) => ({ ...prev, items: [created, ...prev.items] }));
+            openItem(id);
+          }}
           onOpenShare={() => openShareModal(activeItem.id)}
           onOpenSummary={() => openSummaryModal(activeItem.id)}
           onOpenEditMaterial={() => openEditModal(activeItem.id)}
@@ -2144,6 +2317,11 @@ export const App: React.FC = () => {
             setImportDefaultMode('file');
             pushSnapshot({ modal: 'import' });
           }}
+          onOpenFeeds={() => {
+            setImportDefaultMode('feeds');
+            pushSnapshot({ modal: 'import' });
+          }}
+          feedCount={(vault.feeds || []).length}
           onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
           tagDrawerOpen={activeModal === 'tags'}
           onCloseTagDrawer={stepBack}

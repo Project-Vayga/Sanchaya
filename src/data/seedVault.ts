@@ -12,8 +12,10 @@ export const EMPTY_VAULT: VaultState = {
   folders: [],
   items: [],
   bookmarks: [],
+  feeds: [],
   deletedItemIds: {},
   deletedBookmarkIds: {},
+  deletedFeedIds: {},
   readerPrefs: {
     fontFamily: 'EB Garamond',
     fontSizePct: 115,
@@ -47,6 +49,7 @@ export const DEFAULT_KOSH_PREFS: KoshPrefs = {
   bindings: {
     tagging: { providerId: 'openrouter', modelId: 'openrouter/free' },
     formatting: { providerId: 'openrouter', modelId: 'openrouter/free' },
+    ocr: { providerId: 'google', modelId: 'gemini-3.8-flash' },
     cover_gen: { providerId: 'openrouter', modelId: 'recraft/recraft-v4.1-flash-v2' },
     lookup_translate: { providerId: 'openrouter', modelId: 'openrouter/free' },
     synthesis: { providerId: 'openrouter', modelId: 'openrouter/free' },

@@ -174,8 +174,10 @@ function migrateVault(raw: VaultState | undefined): VaultState {
     folders: Array.from(folderMap.values()),
     items: cleanedItems,
     bookmarks: Array.isArray(raw.bookmarks) ? raw.bookmarks : [],
+    feeds: Array.isArray(raw.feeds) ? raw.feeds : [],
     deletedItemIds: raw.deletedItemIds && typeof raw.deletedItemIds === 'object' ? raw.deletedItemIds : {},
     deletedBookmarkIds: raw.deletedBookmarkIds && typeof raw.deletedBookmarkIds === 'object' ? raw.deletedBookmarkIds : {},
+    deletedFeedIds: raw.deletedFeedIds && typeof raw.deletedFeedIds === 'object' ? raw.deletedFeedIds : {},
     mandalaNodes: cleanedNodes,
     manthanCards: cleanedCards,
   };

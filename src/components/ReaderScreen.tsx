@@ -24,8 +24,8 @@ import { loadFileBlob, saveFileBlob } from '../lib/storage';
 import { fetchBinaryBlobOffline } from '../lib/nativeBridge';
 import { canonicalProviderId } from '../lib/koshCatalog';
 import { buildSmoothSvgPath, isPointNearStroke, resolveStrokePixelWidth } from '../lib/inkUtils';
-import { getVoiceOptionsForTtsBinding, koshLookupTerm, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
-import { extractYouTubeVideoId } from '../lib/importer';
+import { getVoiceOptionsForTtsBinding, koshLookupTerm, koshOcrImagesToArticle, koshSynthesizeSpeech, koshTranslatePassage } from '../lib/koshRouter';
+import { extractYouTubeVideoId, renderPdfPagesToOcrDataUrls } from '../lib/importer';
 import type { StaleCloudReport } from '../lib/driveSync';
 import { PdfPageCanvas, type PdfDocHandle } from './PdfPageCanvas';
 import { SketchpadCanvas } from './SketchpadCanvas';
@@ -94,6 +94,7 @@ interface ReaderScreenProps {
   onAddPageBookmark: (bm: Omit<PageBookmark, 'id' | 'createdAt'>) => void;
   onDeletePageBookmark: (bookmarkId: string) => void;
   onCreatePlainNoteFromHighlights: (title: string, body: string) => void;
+  onCreateOcrArticle?: (data: { title: string; author: string; description: string; blocks: import('../types/sanchaya').ContentBlock[]; tags: string[] }) => void;
   onOpenShare: () => void;
   onOpenSummary: () => void;
   onOpenEditMaterial: () => void;
@@ -287,6 +288,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onAddPageBookmark,
   onDeletePageBookmark,
   onCreatePlainNoteFromHighlights,
+  onCreateOcrArticle,
   onOpenShare,
   onOpenSummary,
   onOpenEditMaterial,
@@ -388,6 +390,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [pdfPage, setPdfPage] = useState<number>(Math.max(1, item.lastPage || 1));
   const [pdfZoom, setPdfZoom] = useState<number>(1.0);
+  const [pdfPageAspect, setPdfPageAspect] = useState<number>(1.33);
+  const [pdfOcrBusy, setPdfOcrBusy] = useState<boolean>(false);
 
   // Reflow pagination state
   const [reflowPage, setReflowPage] = useState<number>(0);
@@ -397,6 +401,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const pdfScrollRef = useRef<HTMLDivElement | null>(null);
+  const pdfVScrollRef = useRef<HTMLDivElement | null>(null);
+  const pdfVScrollRestoredRef = useRef<string>('');
   const reflowContentRef = useRef<HTMLDivElement | null>(null);
   const drawingRef = useRef<SketchStroke | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -427,8 +433,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const isMediaOnly = item.kind === 'video' || item.kind === 'image';
   const useTwoCol = !isMediaOnly && (prefs.layout === '2-page' || (prefs.layout === 'auto' && isLandscapeTablet));
   const isPaginatedReflow = !showOriginalPdf && !isMediaOnly && prefs.readingFlow === 'paginated';
-  const curlEnabled = showOriginalPdf || isPaginatedReflow;
+  const isPdfScroll = showOriginalPdf && prefs.readingFlow === 'scroll';
+  const curlEnabled = (showOriginalPdf && !isPdfScroll) || isPaginatedReflow;
   const isPdfFullScreen = showOriginalPdf && Boolean(prefs.pdfFullScreen);
+  const isLikelyScannedPdf =
+    showOriginalPdf &&
+    item.paragraphs.join(' ').trim().length < 180;
 
   const editingHighlight = useMemo(
     () => (editingHighlightId ? item.highlights.find((h) => h.id === editingHighlightId) || null : null),
@@ -452,6 +462,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setEditingHighlightId(null);
     setSelectionState(null);
     restoredModeKeyRef.current = '';
+    pdfVScrollRestoredRef.current = '';
     lastScrollSnapshotRef.current = null;
     userNavigatedRef.current = false;
     initialLastReadAtRef.current = item.lastReadAt || '';
@@ -512,6 +523,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           loadedDoc = doc;
           setPdfDoc(doc);
           setPdfPage(Math.min(Math.max(1, item.lastPage || 1), doc.numPages));
+          doc.getPage(1).then((p1) => {
+            if (!active) return;
+            const vp = p1.getViewport({ scale: 1 });
+            if (vp.width > 10 && vp.height > 10) {
+              setPdfPageAspect(Math.min(2.2, Math.max(0.6, vp.height / vp.width)));
+            }
+          }).catch(() => {});
           // Resolve native PDF Table of Contents / Outline asynchronously
           doc
             .getOutline()
@@ -858,6 +876,81 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }, 280);
   };
 
+  const scrollPdfVerticalToPage = (targetPage: number, smooth = false) => {
+    const container = pdfVScrollRef.current;
+    if (!container) return;
+    const slot = container.querySelector(`[data-pdf-slot="${targetPage}"]`) as HTMLElement | null;
+    if (slot) {
+      container.scrollTo({ top: Math.max(0, slot.offsetTop - 6), behavior: smooth ? 'smooth' : 'auto' });
+    }
+  };
+
+  useEffect(() => {
+    if (!isPdfScroll || !pdfDoc) return;
+    const key = `${item.id}:pdf-scroll`;
+    if (pdfVScrollRestoredRef.current === key) return;
+    pdfVScrollRestoredRef.current = key;
+    window.requestAnimationFrame(() => scrollPdfVerticalToPage(pdfPage, false));
+  }, [isPdfScroll, pdfDoc, item.id]);
+
+  const handlePdfVerticalScroll = () => {
+    if (!isPdfScroll || !pdfDoc || !pdfVScrollRef.current) return;
+    const container = pdfVScrollRef.current;
+    const midY = container.scrollTop + container.clientHeight * 0.35;
+    const slots = container.querySelectorAll('[data-pdf-slot]');
+    let detected = pdfPage;
+    for (let i = 0; i < slots.length; i++) {
+      const el = slots[i] as HTMLElement;
+      if (el.offsetTop + el.offsetHeight >= midY) {
+        detected = Number(el.getAttribute('data-pdf-slot') || 1);
+        break;
+      }
+    }
+    if (detected !== pdfPage && detected >= 1 && detected <= pdfDoc.numPages) {
+      userNavigatedRef.current = true;
+      setPdfPage(detected);
+    }
+  };
+
+  const handleConvertCurrentPdfViaOcr = async () => {
+    if (!onCreateOcrArticle || pdfOcrBusy) return;
+    if (koshSession.accessMode === 'locked') {
+      notify('Unlock AI Keys first to run PDF OCR.');
+      onOpenKosh();
+      return;
+    }
+    setPdfOcrBusy(true);
+    setHudVisible(false);
+    notify('Rendering scanned PDF pages for OCR…');
+    try {
+      const blob = await loadFileBlob(item.id);
+      if (!blob) throw new Error('Local PDF file not found.');
+      const rendered = await renderPdfPagesToOcrDataUrls(blob, {
+        maxPages: 12,
+        onProgress: (m) => notify(m),
+      });
+      const ocrRes = await koshOcrImagesToArticle(
+        rendered.dataUrls,
+        { fallbackTitle: item.title },
+        catalog,
+        koshPrefs,
+        koshSession,
+        { onProgress: (m) => notify(m) }
+      );
+      onCreateOcrArticle({
+        title: ocrRes.title || item.title,
+        author: ocrRes.author || item.author,
+        description: ocrRes.description || item.description,
+        blocks: ocrRes.blocks,
+        tags: item.tags,
+      });
+      notify('Created clean readable text article via OCR!');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'PDF OCR failed.');
+    }
+    setPdfOcrBusy(false);
+  };
+
   const computeNextPdfPage = (cur: number): number => {
     if (!pdfDoc) return cur;
     if (!useTwoCol) return Math.min(pdfDoc.numPages, cur + 1);
@@ -1105,8 +1198,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     const relFromBottom = rect.bottom - e.clientY;
     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
 
-    // Full-width top 72px strip ALWAYS toggles HUD and NEVER curls a page accidentally!
-    if (relY <= 72) {
+    // Full-width top 120px (or 15% viewport) strip ALWAYS toggles HUD and NEVER curls a page accidentally!
+    const topHudBand = Math.max(120, Math.round(rect.height * 0.15));
+    if (relY <= topHudBand) {
       setHudVisible((v) => !v);
       return;
     }
@@ -1166,7 +1260,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
     if (g.mode === 'idle') {
       const stageTop = stageRef.current?.getBoundingClientRect().top ?? 0;
-      if (g.startY - stageTop <= 56) {
+      const topGuard = Math.max(104, Math.round(stageDims.h * 0.12));
+      if (g.startY - stageTop <= topGuard) {
         return;
       }
       if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx)) {
@@ -1838,7 +1933,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     if (!targetPage) return;
     userNavigatedRef.current = true;
     if (showOriginalPdf && pdfDoc) {
-      setPdfPage(Math.min(Math.max(1, targetPage), pdfDoc.numPages));
+      const clamped = Math.min(Math.max(1, targetPage), pdfDoc.numPages);
+      setPdfPage(clamped);
+      if (isPdfScroll) window.requestAnimationFrame(() => scrollPdfVerticalToPage(clamped, true));
     } else if (isPaginatedReflow) {
       setReflowPage(Math.min(Math.max(0, targetPage - 1), reflowTotalPages - 1));
     }
@@ -1851,6 +1948,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     if (showOriginalPdf && pdfDoc) {
       setPdfPage(1);
       if (pdfScrollRef.current) pdfScrollRef.current.scrollTop = 0;
+      if (pdfVScrollRef.current) pdfVScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (isPaginatedReflow) {
       setReflowPage(0);
     } else if (stageRef.current) {
@@ -1864,7 +1962,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const jumpToPageBookmark = (bm: PageBookmark) => {
     userNavigatedRef.current = true;
     if (showOriginalPdf && pdfDoc && bm.pageNumber) {
-      setPdfPage(Math.min(Math.max(1, bm.pageNumber), pdfDoc.numPages));
+      const clamped = Math.min(Math.max(1, bm.pageNumber), pdfDoc.numPages);
+      setPdfPage(clamped);
+      if (isPdfScroll) window.requestAnimationFrame(() => scrollPdfVerticalToPage(clamped, true));
     } else if (isPaginatedReflow) {
       if (typeof bm.blockIndex === 'number' && reflowContentRef.current && reflowStride > 0) {
         const el = reflowContentRef.current.querySelector(`[data-block-idx="${bm.blockIndex}"]`) as HTMLElement | null;
@@ -1994,6 +2094,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 {isPdfFullScreen ? '⤡ Exit Full' : '⛶ Full'}
               </button>
             )}
+            {isLikelyScannedPdf && onCreateOcrArticle && (
+              <button
+                className="hud-btn"
+                disabled={pdfOcrBusy}
+                onClick={handleConvertCurrentPdfViaOcr}
+                title="Convert this scanned / ePaper PDF to clean readable text via OCR"
+              >
+                {pdfOcrBusy ? 'OCR…' : '✦ OCR Text'}
+              </button>
+            )}
             {!showOriginalPdf && !isMediaOnly && (
               <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenFormatter(); }}>▤ Format</button>
             )}
@@ -2018,6 +2128,63 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       >
         {showOriginalPdf ? (
           pdfDoc ? (
+            isPdfScroll ? (
+              <div
+                ref={pdfVScrollRef}
+                className="pdf-vertical-scroll-stack"
+                onScroll={handlePdfVerticalScroll}
+              >
+                {Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1).map((pNum) => {
+                  const shouldRender = Math.abs(pNum - pdfPage) <= 1;
+                  const slotW = Math.max(220, isPdfFullScreen ? stageDims.w : stageDims.w - 20);
+                  const estSlotH = Math.max(260, Math.round(slotW * pdfPageAspect * Math.max(1, pdfZoom)));
+                  return (
+                    <div
+                      key={`vscroll-${item.id}-p-${pNum}`}
+                      data-pdf-slot={pNum}
+                      className="pdf-scroll-slot"
+                      style={{ minHeight: shouldRender ? undefined : `${estSlotH}px` }}
+                    >
+                      {shouldRender ? (
+                        <PdfPageCanvas
+                          pdfDoc={pdfDoc}
+                          pageNumber={pNum}
+                          maxWidth={slotW}
+                          maxHeight={pdfMaxH}
+                          fitMode={prefs.pdfFitMode}
+                          autoCrop={prefs.pdfAutoCrop}
+                          zoomScale={pdfZoom}
+                          theme={prefs.theme}
+                          brightness={prefs.brightness}
+                          sketchMode={sketchMode}
+                          markupTool={markupTool}
+                          markupColor={activeMarkupColor}
+                          markupWidthPx={activeMarkupWidthPx}
+                          markerStraight={markerStraight}
+                          pageSketches={item.sketches.filter((s) => (s.pageNumber || 1) === pNum)}
+                          onAddSketchStroke={onAddSketchStroke}
+                          onEraseSketch={onEraseSketch}
+                          onAutoActivateSketch={() => {
+                            setSketchMode(true);
+                            setActivePanel('none');
+                            setRailOpen(false);
+                            setHudVisible(false);
+                          }}
+                          highlights={item.highlights}
+                          onTapHighlight={(h) => {
+                            setSelectionState(null);
+                            setEditingHighlightId(h.id);
+                          }}
+                          highlightQuery={inDocQuery}
+                        />
+                      ) : (
+                        <div className="pdf-scroll-placeholder">Page {pNum}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <div className="curl-host">
               {/* Target PDF page: sits underneath on 'next', or curls back over from left on 'prev' */}
               {curl.active && targetCurlPdfPages.length > 0 && (
@@ -2120,6 +2287,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 </div>
               )}
             </div>
+            )
           ) : (
             <div className="pdf-loading">Rendering original document pages…</div>
           )
@@ -2368,7 +2536,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       {/* Bottom Safe-Area Telemetry / Scrubber (overlay-only in Full-Screen PDF!) */}
       {(!isPdfFullScreen || hudVisible) && (
         <footer className={`reader-telemetry-bar ${hudVisible ? 'hud-scrubber' : ''} ${isPdfFullScreen ? 'fullscreen-overlay-footer' : ''}`}>
-          {hudVisible && curlEnabled && totalPagesDisplay > 1 ? (
+          {hudVisible && (curlEnabled || isPdfScroll) && totalPagesDisplay > 1 ? (
             <div className="scrubber-wrap" onClick={(e) => e.stopPropagation()}>
               {showGoToTop && (
                 <button className="hud-btn" onClick={goToStart} title="Return to Page 1">⤒</button>
@@ -2382,8 +2550,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 onChange={(e) => {
                   userNavigatedRef.current = true;
                   const v = Number(e.target.value);
-                  if (showOriginalPdf) setPdfPage(v);
-                  else setReflowPage(Math.max(0, v - 1));
+                  if (showOriginalPdf) {
+                    setPdfPage(v);
+                    if (isPdfScroll) window.requestAnimationFrame(() => scrollPdfVerticalToPage(v, false));
+                  } else setReflowPage(Math.max(0, v - 1));
                 }}
                 className="page-scrubber"
               />
@@ -2394,7 +2564,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             <>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
                 <span>
-                  {curlEnabled ? pageLabel : `${item.paragraphs.length} passages`}
+                  {(curlEnabled || isPdfScroll) ? pageLabel : `${item.paragraphs.length} passages`}
                   {showOriginalPdf && pdfZoom > 1.05 ? ` · ${Math.round(pdfZoom * 100)}%` : ''}
                 </span>
                 {showGoToTop && (
@@ -2408,7 +2578,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                   </button>
                 )}
               </span>
-              <span>{sketchMode ? '✎ ANNOTATING · ' : ''}{curlEnabled ? pctDisplay : scrollPct}%</span>
+              <span>{sketchMode ? '✎ ANNOTATING · ' : ''}{(curlEnabled || isPdfScroll) ? pctDisplay : scrollPct}%</span>
             </>
           )}
         </footer>
@@ -2732,6 +2902,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                       </button>
                     ))}
                   </div>
+                  <div className="stepper-row" style={{ marginBottom: 8 }}>
+                    {(['paginated', 'scroll'] as ReadingFlowMode[]).map((fl) => (
+                      <button key={fl} className={prefs.readingFlow === fl ? 'active' : ''} onClick={() => onUpdatePrefs({ readingFlow: fl })}>
+                        {fl === 'paginated' ? 'Page Curl' : 'Vertical Scroll'}
+                      </button>
+                    ))}
+                  </div>
                   <div className="stepper-row" style={{ marginBottom: 10 }}>
                     <button className={prefs.pdfAutoCrop ? 'active' : ''} onClick={() => onUpdatePrefs({ pdfAutoCrop: !prefs.pdfAutoCrop })}>
                       {prefs.pdfAutoCrop ? '✓ Auto-Crop' : 'Auto-Crop'}
@@ -2821,15 +2998,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                   </button>
                 ))}
               </div>
-              {!showOriginalPdf && (
-                <div className="stepper-row">
-                  {(['paginated', 'scroll'] as ReadingFlowMode[]).map((fl) => (
-                    <button key={fl} className={prefs.readingFlow === fl ? 'active' : ''} onClick={() => onUpdatePrefs({ readingFlow: fl })}>
-                      {fl === 'paginated' ? 'Page Curl' : 'Scroll'}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="stepper-row">
+                {(['paginated', 'scroll'] as ReadingFlowMode[]).map((fl) => (
+                  <button key={fl} className={prefs.readingFlow === fl ? 'active' : ''} onClick={() => onUpdatePrefs({ readingFlow: fl })}>
+                    {fl === 'paginated' ? 'Page Curl' : 'Scroll'}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="aa-body">

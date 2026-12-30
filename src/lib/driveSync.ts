@@ -1,4 +1,5 @@
 import type {
+  BlogFeedSubscription,
   BookmarkItem,
   FolderMeta,
   HighlightItem,
@@ -414,6 +415,10 @@ export function mergeVaultStates(
     ...(remote.deletedBookmarkIds || {}),
     ...(local.deletedBookmarkIds || {}),
   };
+  const deletedFeeds: Record<string, string> = {
+    ...(remote.deletedFeedIds || {}),
+    ...(local.deletedFeedIds || {}),
+  };
 
   // Merge items by ID — strictly preserving local when local timestamp >= remote timestamp
   const itemMap = new Map<string, SanchayaItem>();
@@ -452,6 +457,30 @@ export function mergeVaultStates(
     }
   }
   const mergedBookmarks = Array.from(bmMap.values()).sort((a, b) =>
+    (b.createdAt || '').localeCompare(a.createdAt || '')
+  );
+
+  const feedMap = new Map<string, BlogFeedSubscription>();
+  for (const fd of local.feeds || []) {
+    if (!deletedFeeds[fd.id]) feedMap.set(fd.id, fd);
+  }
+  for (const rFd of remote.feeds || []) {
+    if (deletedFeeds[rFd.id]) continue;
+    const ex = feedMap.get(rFd.id);
+    if (!ex) {
+      feedMap.set(rFd.id, rFd);
+    } else {
+      const mergedSeen = Array.from(new Set([...(ex.seenGuids || []), ...(rFd.seenGuids || [])])).slice(-200);
+      const useRemote = parseIsoMs(rFd.lastCheckedAt) > parseIsoMs(ex.lastCheckedAt);
+      feedMap.set(rFd.id, {
+        ...(useRemote ? rFd : ex),
+        targetShelf: ex.targetShelf || rFd.targetShelf,
+        seenGuids: mergedSeen,
+        lastCheckedAt: newestIso(ex.lastCheckedAt, rFd.lastCheckedAt) || undefined,
+      });
+    }
+  }
+  const mergedFeeds = Array.from(feedMap.values()).sort((a, b) =>
     (b.createdAt || '').localeCompare(a.createdAt || '')
   );
 
@@ -528,8 +557,10 @@ export function mergeVaultStates(
     folders: Array.from(folderMap.values()),
     items: mergedItems,
     bookmarks: mergedBookmarks,
+    feeds: mergedFeeds,
     deletedItemIds: deletedItems,
     deletedBookmarkIds: deletedBookmarks,
+    deletedFeedIds: deletedFeeds,
     mandalaNodes: mergedNodes,
     manthanCards: mergedCards,
   };
@@ -552,8 +583,10 @@ function buildCloudPayload(vault: VaultState, syncedAt: string) {
     folders: vault.folders,
     items: vault.items,
     bookmarks: vault.bookmarks,
+    feeds: vault.feeds || [],
     deletedItemIds: vault.deletedItemIds || {},
     deletedBookmarkIds: vault.deletedBookmarkIds || {},
+    deletedFeedIds: vault.deletedFeedIds || {},
     mandalaNodes: vault.mandalaNodes,
     manthanCards: vault.manthanCards,
   };
@@ -904,8 +937,10 @@ export function exportLocalBackupJson(vault: VaultState): void {
       folders: vault.folders,
       items: vault.items,
       bookmarks: vault.bookmarks,
+      feeds: vault.feeds || [],
       deletedItemIds: vault.deletedItemIds || {},
       deletedBookmarkIds: vault.deletedBookmarkIds || {},
+      deletedFeedIds: vault.deletedFeedIds || {},
       mandalaNodes: vault.mandalaNodes,
       manthanCards: vault.manthanCards,
     },

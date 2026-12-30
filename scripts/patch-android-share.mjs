@@ -52,6 +52,16 @@ if (fs.existsSync(manifestPath)) {
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
             </intent-filter>`;
   }
 
@@ -83,6 +93,8 @@ if (fs.existsSync(javaDir)) {
 
 import android.app.Dialog;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -92,7 +104,10 @@ import android.util.Base64;
 import android.util.TypedValue;
 import androidx.core.content.FileProvider;
 import java.io.File;
+import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -114,6 +129,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -432,10 +448,76 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private JSONObject encodeSharedImageUri(Uri uri, int index) {
+        if (uri == null) return null;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return null;
+            Bitmap rawBmp = BitmapFactory.decodeStream(in);
+            if (rawBmp == null) return null;
+            int w = rawBmp.getWidth();
+            int h = rawBmp.getHeight();
+            int maxDim = 1600;
+            Bitmap scaled = rawBmp;
+            if (w > maxDim || h > maxDim) {
+                float ratio = Math.min((float) maxDim / Math.max(1, w), (float) maxDim / Math.max(1, h));
+                scaled = Bitmap.createScaledBitmap(rawBmp, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+                if (scaled != rawBmp) rawBmp.recycle();
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos);
+            scaled.recycle();
+            String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+            JSONObject obj = new JSONObject();
+            obj.put("name", "shared-page-" + (index + 1) + ".jpg");
+            obj.put("mimeType", "image/jpeg");
+            obj.put("dataUrl", "data:image/jpeg;base64," + b64);
+            return obj;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private void captureIncomingIntent(Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
         String type = intent.getType();
+
+        if (Intent.ACTION_SEND.equals(action) && type != null && type.startsWith("image/")) {
+            Uri imgUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            JSONObject enc = encodeSharedImageUri(imgUri, 0);
+            if (enc != null) {
+                try {
+                    JSONArray arr = new JSONArray();
+                    arr.put(enc);
+                    JSONObject obj = new JSONObject();
+                    obj.put("images", arr);
+                    String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+                    if (subject != null) obj.put("title", subject.trim());
+                    pendingShareJson = obj.toString();
+                } catch (Exception ignored) {}
+            }
+            return;
+        }
+
+        if (Intent.ACTION_SEND_MULTIPLE.equals(action) && type != null && type.startsWith("image/")) {
+            ArrayList<Uri> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (uris != null && !uris.isEmpty()) {
+                try {
+                    JSONArray arr = new JSONArray();
+                    int limit = Math.min(uris.size(), 8);
+                    for (int i = 0; i < limit; i++) {
+                        JSONObject enc = encodeSharedImageUri(uris.get(i), i);
+                        if (enc != null) arr.put(enc);
+                    }
+                    if (arr.length() > 0) {
+                        JSONObject obj = new JSONObject();
+                        obj.put("images", arr);
+                        pendingShareJson = obj.toString();
+                    }
+                } catch (Exception ignored) {}
+            }
+            return;
+        }
 
         if (Intent.ACTION_SEND.equals(action) && type != null && type.startsWith("text/")) {
             String text = intent.getStringExtra(Intent.EXTRA_TEXT);

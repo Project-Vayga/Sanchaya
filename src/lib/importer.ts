@@ -2494,3 +2494,55 @@ export async function reclipArticleBlocks(
     blocks: res.item.blocks || res.item.paragraphs.map((text) => ({ type: 'p', text })),
   };
 }
+
+
+/**
+ * Converts a local image File to a crisp OCR-ready JPEG data URL (max 1600px) in memory.
+ * Never persisted to IndexedDB when user chooses OCR-to-text (raw image discarded after extraction).
+ */
+export async function fileToOcrDataUrl(file: File, maxDim = 1600): Promise<string> {
+  const raw = await blobToDataUrl(file);
+  return await compressImageDataUrl(raw, maxDim);
+}
+
+/**
+ * Renders pages of a scanned / ePaper PDF to temporary in-memory JPEG data URLs for OCR.
+ * Frees each canvas immediately after capture so iPad 5th Gen stays well under its 2GB RAM ceiling.
+ */
+export async function renderPdfPagesToOcrDataUrls(
+  pdfBlob: Blob,
+  opts?: { maxPages?: number; onProgress?: (msg: string) => void; signal?: AbortSignal }
+): Promise<{ dataUrls: string[]; totalPages: number; processedPages: number }> {
+  const data = new Uint8Array(await pdfBlob.arrayBuffer());
+  const doc = await pdfjsLib.getDocument({ data }).promise;
+  const totalPages = doc.numPages;
+  const limit = Math.min(totalPages, opts?.maxPages ?? 12);
+  const dataUrls: string[] = [];
+
+  try {
+    for (let p = 1; p <= limit; p++) {
+      if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      opts?.onProgress?.(`Rendering scanned PDF page ${p} of ${limit} for OCR…`);
+      const page = await doc.getPage(p);
+      const vp0 = page.getViewport({ scale: 1 });
+      const scale = Math.min(2.0, 1400 / Math.max(vp0.width, 1));
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        dataUrls.push(canvas.toDataURL('image/jpeg', 0.86));
+      }
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  } finally {
+    doc.destroy();
+  }
+
+  return { dataUrls, totalPages, processedPages: dataUrls.length };
+}

@@ -35,6 +35,8 @@ interface ShelvesScreenProps {
   onRestoreOriginalCover: (itemId: string) => void;
   onTogglePinShelf: (tag: string) => void;
   onOpenImport: () => void;
+  onOpenFeeds?: () => void;
+  feedCount?: number;
   onOpenKosh: () => void;
   tagDrawerOpen: boolean;
   onCloseTagDrawer: () => void;
@@ -83,6 +85,8 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onRestoreOriginalCover,
   onTogglePinShelf,
   onOpenImport,
+  onOpenFeeds,
+  feedCount = 0,
   onOpenKosh,
   tagDrawerOpen,
   onCloseTagDrawer,
@@ -224,6 +228,11 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
         <button className="pill dashed" onClick={promptCreateShelf}>
           + New Shelf
         </button>
+        {onOpenFeeds && (
+          <button className="pill" onClick={onOpenFeeds} title="Follow Substacks & Blogs for automatic article pulling">
+            📡 Blogs{feedCount > 0 ? ` (${feedCount})` : ''}
+          </button>
+        )}
       </div>
 
       {searchQuery.trim() && libraryTab === 'shelves' && filteredAllItems.length > 0 && (
@@ -438,6 +447,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
                     <div className="row-meta">{it.tags.length > 0 ? it.tags.join(' · ') : it.kind === 'video' ? 'Videos' : 'Unsorted'} · {it.sizeLabel} · {it.progress}%</div>
                   </div>
                   <div className="row-right" style={{ display: 'flex', gap: 8 }}>
+                    {onShareItem && <button className="text-btn" onClick={(e) => { e.stopPropagation(); onShareItem(it.id); }}>Share</button>}
                     <button className="text-btn" onClick={(e) => { e.stopPropagation(); onEditItem(it.id); }}>Edit</button>
                     <button className="text-btn" onClick={(e) => { e.stopPropagation(); setDeleteTarget(it); }}>Delete</button>
                   </div>
