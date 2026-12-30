@@ -82,7 +82,7 @@ function slugify(name: string): string {
   );
 }
 
-async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
+async function buildCompiledPdfBlob(opts: CompileExportOptions): Promise<Blob> {
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle(opts.coverTitle);
   pdfDoc.setAuthor(opts.coverAuthor || 'Sanchaya Studio');
@@ -417,7 +417,51 @@ async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
   }
 
   const outBytes = await pdfDoc.save();
-  triggerBlobDownload(new Blob([outBytes.slice().buffer], { type: 'application/pdf' }), `${slugify(opts.coverTitle)}.pdf`);
+  return new Blob([outBytes.slice().buffer], { type: 'application/pdf' });
+}
+
+async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
+  const blob = await buildCompiledPdfBlob(opts);
+  triggerBlobDownload(blob, `${slugify(opts.coverTitle)}.pdf`);
+}
+
+/**
+ * Builds a single-material shareable PDF (either clean original without annotations,
+ * or compiled with highlights, margin notes, sketches, and voice transcripts).
+ */
+export async function buildMaterialSharePdf(
+  item: SanchayaItem,
+  includeAnnotations: boolean
+): Promise<{ blob: Blob; fileName: string; mimeType: string }> {
+  const baseName = slugify(item.title || 'sanchaya-material');
+  const suffix = includeAnnotations ? '-annotated' : '';
+  const fileName = `${baseName}${suffix}.pdf`;
+
+  // Clean original PDF straight from local storage when sharing without annotations
+  if (!includeAnnotations && item.materialType === 'PDF' && item.hasLocalBlob) {
+    const localBlob = await loadFileBlob(item.id);
+    if (localBlob && localBlob.size > 0) {
+      return {
+        blob: new Blob([await localBlob.arrayBuffer()], { type: 'application/pdf' }),
+        fileName,
+        mimeType: 'application/pdf',
+      };
+    }
+  }
+
+  const blob = await buildCompiledPdfBlob({
+    items: [item],
+    format: 'pdf',
+    coverTitle: item.title,
+    coverSubtitle: item.author || (includeAnnotations ? 'Shared with Annotations' : 'Shared from Sanchaya'),
+    coverAuthor: item.author || '',
+    coverDate: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+    coverImageDataUrl: item.coverDataUrl,
+    includeHighlights: includeAnnotations,
+    includeSummaries: includeAnnotations,
+  });
+
+  return { blob, fileName, mimeType: 'application/pdf' };
 }
 
 async function exportAsEpub(opts: CompileExportOptions): Promise<void> {

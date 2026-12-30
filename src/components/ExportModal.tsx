@@ -75,7 +75,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleGenerateCover = async () => {
     setBusy(true);
-    setStatus('Generating custom cover via Yantra Kosh…');
+    setStatus('Generating custom AI cover…');
     try {
       const img = await koshGenerateRasterCoverArt(coverTitle, coverSubtitle, 'Compendium', catalog, koshPrefs, koshSession);
       setCoverImage(img);
@@ -189,7 +189,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       <input ref={coverFileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleUploadCover} />
                       <button type="button" className="pill" onClick={() => coverFileRef.current?.click()}>Upload Image</button>
                       {koshSession.accessMode !== 'locked' && (
-                        <button type="button" className="pill" onClick={handleGenerateCover} disabled={busy}>✦ Kosh Cover</button>
+                        <button type="button" className="pill" onClick={handleGenerateCover} disabled={busy}>✦ AI Cover</button>
                       )}
                       {coverImage && <button type="button" className="text-btn" onClick={() => setCoverImage(undefined)}>Clear</button>}
                     </div>

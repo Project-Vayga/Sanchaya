@@ -48,6 +48,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   );
   const [dirty, setDirty] = useState(false);
   const [formattedReady, setFormattedReady] = useState(false);
+  const [preFormatSnapshot, setPreFormatSnapshot] = useState<ContentBlock[] | null>(null);
   const [busy, setBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -150,6 +151,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
   };
 
   const handleQuickLocalFormat = () => {
+    if (!preFormatSnapshot) setPreFormatSnapshot(blocks.map((b) => ({ ...b })));
     const cleaned = quickCleanBlocks(blocks, title, activePreset);
     setBlocks(cleaned);
     setDirty(true);
@@ -163,7 +165,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
     abortRef.current = controller;
 
     const activeBinding = koshPrefs.bindings.formatting;
-    const routeLabel = activeBinding ? `${activeBinding.providerId} / ${activeBinding.modelId}` : 'Yantra Kosh';
+    const routeLabel = activeBinding ? `${activeBinding.providerId} / ${activeBinding.modelId}` : 'AI';
     setBusy(true);
     setFormattedReady(false);
     setStatus({ kind: 'info', text: `Formatting with "${activePreset.name}" via ${routeLabel}…` });
@@ -177,6 +179,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
         },
       });
       if (controller.signal.aborted) return;
+      if (!preFormatSnapshot) setPreFormatSnapshot(blocks.map((b) => ({ ...b })));
       setBlocks(res.blocks);
       if (res.description) setDescription(res.description);
       setDirty(true);
@@ -186,8 +189,8 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
       if (controller.signal.aborted) {
         setStatus({ kind: 'info', text: 'Formatting stopped. You can run ✦ Quick Format ($0) or close.' });
       } else {
-        const msg = err instanceof Error ? err.message : 'Kosh formatter failed.';
-        setStatus({ kind: 'err', text: `Kosh format failed: ${msg}` });
+        const msg = err instanceof Error ? err.message : 'AI formatter failed.';
+        setStatus({ kind: 'err', text: `AI format failed: ${msg}` });
       }
     } finally {
       if (abortRef.current === controller) {
@@ -224,9 +227,9 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
                     className="pill"
                     onClick={handleKoshCleanFormat}
                     disabled={busy}
-                    title="Re-run Kosh Clean Format"
+                    title="Re-run AI Format"
                   >
-                    ↻ Re-run Kosh
+                    ↻ Re-run AI
                   </button>
                 </>
               ) : (
@@ -236,7 +239,7 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
                   onClick={handleKoshCleanFormat}
                   disabled={busy}
                 >
-                  {busy ? 'Formatting…' : '✦ Kosh Clean Format'}
+                  {busy ? 'Formatting…' : '✦ AI Format'}
                 </button>
               )
             )}
@@ -254,6 +257,23 @@ export const FormatterModal: React.FC<FormatterModalProps> = ({
             {item.sourceUrl && (
               <button type="button" className="pill" onClick={handleReclipStructure} disabled={busy}>
                 ↻ Re-clip
+              </button>
+            )}
+
+            {preFormatSnapshot && (
+              <button
+                type="button"
+                className="pill"
+                disabled={busy}
+                onClick={() => {
+                  setBlocks(preFormatSnapshot.map((b) => ({ ...b })));
+                  setPreFormatSnapshot(null);
+                  setFormattedReady(false);
+                  setStatus({ kind: 'info', text: 'Restored pre-format copy.' });
+                }}
+                title="Undo formatting and restore pre-format text"
+              >
+                ↺ Undo Format
               </button>
             )}
 

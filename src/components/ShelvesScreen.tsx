@@ -29,6 +29,7 @@ interface ShelvesScreenProps {
   onEditItem: (itemId: string) => void;
   onOpenSummary: (itemId: string) => void;
   onExportItem: (itemId: string) => void;
+  onShareItem?: (itemId: string) => void;
   onDeleteItem: (itemId: string) => void;
   onGenerateSvgCover: (itemId: string) => void;
   onRestoreOriginalCover: (itemId: string) => void;
@@ -76,6 +77,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   onEditItem,
   onOpenSummary,
   onExportItem,
+  onShareItem,
   onDeleteItem,
   onGenerateSvgCover,
   onRestoreOriginalCover,
@@ -206,7 +208,7 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
   );
 
   const promptCreateShelf = () => {
-    const name = window.prompt('Create new Shelf (e.g., AI Strategy, Yantra OS, Weekend Books):');
+    const name = window.prompt('Create new Shelf (e.g., AI Strategy, Weekend Books):');
     if (name && name.trim()) onCreateShelf(name.trim());
   };
 
@@ -533,12 +535,13 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
               <button type="button" onClick={() => { onOpenSummary(activeMenuItem.id); setItemMenuId(null); }}>📋 Summary &amp; Brief</button>
               <button type="button" onClick={() => { onEditItem(activeMenuItem.id); setItemMenuId(null); }}>✎ Edit Material, Tags &amp; Cover</button>
               <button type="button" onClick={() => { onGenerateSvgCover(activeMenuItem.id); setItemMenuId(null); }}>
-                {koshUnlocked ? '✦ Free AI SVG Cover' : '🔑 Unlock Kosh for AI SVG Cover'}
+                {koshUnlocked ? '✦ Free AI SVG Cover' : '🔑 Unlock AI Keys for AI SVG Cover'}
               </button>
               {(activeMenuItem.nativeCoverDataUrl || activeMenuItem.materialType === 'PDF' || activeMenuItem.materialType === 'YT') && (
                 <button type="button" onClick={() => { onRestoreOriginalCover(activeMenuItem.id); setItemMenuId(null); }}>↺ Restore Original Cover</button>
               )}
-              <button type="button" onClick={() => { onExportItem(activeMenuItem.id); setItemMenuId(null); }}>↗ Export / Mandala</button>
+              {onShareItem && <button type="button" onClick={() => { onShareItem(activeMenuItem.id); setItemMenuId(null); }}>↗ Share Material…</button>}
+              <button type="button" onClick={() => { onExportItem(activeMenuItem.id); setItemMenuId(null); }}>📦 Export / Mandala</button>
               <button
                 type="button"
                 className="danger"

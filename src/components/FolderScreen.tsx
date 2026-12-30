@@ -16,6 +16,7 @@ interface FolderScreenProps {
   onOpenSummary: (itemId: string) => void;
   onOpenImport: () => void;
   onExportItem: (itemId: string) => void;
+  onShareItem?: (itemId: string) => void;
   onDownloadItem: (itemId: string) => void;
   onOffloadItem: (itemId: string) => void;
   onRemoveFromShelf: (itemId: string, shelfTag: string) => void;
@@ -40,6 +41,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
   onOpenSummary,
   onOpenImport,
   onExportItem,
+  onShareItem,
   onDownloadItem,
   onOffloadItem,
   onRemoveFromShelf,
@@ -119,7 +121,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
         )}
         {(shelfKey === SMART_SHELF_UNSORTED || items.length > 0) && (
           <button className="pill dashed" onClick={onAutoOrganizeShelf}>
-            ✦ Auto-Tag Shelf via Kosh
+            ✦ AI Auto-Tag Shelf
           </button>
         )}
       </div>
@@ -254,7 +256,7 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
             <div className="action-sheet-list">
               <button type="button" onClick={() => { onOpenSummary(activeMenuItem.id); setMenuItemId(null); }}>📋 Summary &amp; Brief</button>
               <button type="button" onClick={() => { onEditItem(activeMenuItem.id); setMenuItemId(null); }}>✎ Edit Material, Tags &amp; Cover</button>
-              <button type="button" onClick={() => { onAutoTagItem(activeMenuItem.id); setMenuItemId(null); }}>✦ Kosh Auto-Tag &amp; Summary</button>
+              <button type="button" onClick={() => { onAutoTagItem(activeMenuItem.id); setMenuItemId(null); }}>✦ AI Auto-Tag &amp; Summary</button>
               <button type="button" onClick={() => { onGenerateSvgCover(activeMenuItem.id); setMenuItemId(null); }}>✦ Free AI SVG Cover ($0)</button>
               <button type="button" onClick={() => { onGenerateRasterCover(activeMenuItem.id); setMenuItemId(null); }}>🖼 AI Raster Cover (Paid)</button>
               {(Boolean(activeMenuItem.nativeCoverDataUrl) ||
@@ -262,7 +264,8 @@ export const FolderScreen: React.FC<FolderScreenProps> = ({
                 activeMenuItem.materialType === 'YT') && (
                 <button type="button" onClick={() => { onRestoreOriginalCover(activeMenuItem.id); setMenuItemId(null); }}>↺ Restore Original Cover</button>
               )}
-              <button type="button" onClick={() => { onExportItem(activeMenuItem.id); setMenuItemId(null); }}>↗ Export / Combine</button>
+              {onShareItem && <button type="button" onClick={() => { onShareItem(activeMenuItem.id); setMenuItemId(null); }}>↗ Share Material…</button>}
+              <button type="button" onClick={() => { onExportItem(activeMenuItem.id); setMenuItemId(null); }}>📦 Export / Combine</button>
               {activeMenuItem.storage === 'cloud-only' ? (
                 <button type="button" onClick={() => { onDownloadItem(activeMenuItem.id); setMenuItemId(null); }}>↓ Download to Device</button>
               ) : (

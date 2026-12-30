@@ -26,7 +26,7 @@ export const DEFAULT_FORMAT_PRESETS: FormatPreset[] = [
       keepDividers: false,
       leadQuote: false,
       instructions:
-        'Format like a structured technical brief: crisp H2 and H3 subheadings, convert enumerated points into clean li bullet lists, keep paragraphs concise, and keep all [CODE_n], [TABLE_n], [IMG_n], and [VIDEO_n] untouched.',
+        'Restructure layout ONLY like a clean technical document: add clear H2 and H3 subheadings, convert existing enumerated points into clean li bullet lists, split overly long walls of text into readable paragraphs WITHOUT summarizing, condensing, shortening, or dropping any sentence or detail, and keep all [CODE_n], [TABLE_n], [IMG_n], and [VIDEO_n] untouched.',
     },
   },
   {

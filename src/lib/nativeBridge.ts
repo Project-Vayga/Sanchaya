@@ -28,6 +28,8 @@ declare global {
     SanchayaAndroid?: {
       openExternalUrl: (url: string) => void;
       openCaptureBrowser?: (url: string) => void;
+      shareFile?: (base64Data: string, fileName: string, mimeType: string, title: string) => void;
+      shareText?: (title: string, text: string) => void;
     };
   }
 }
@@ -296,4 +298,92 @@ export async function fetchBinaryBlobOffline(srcUrl: string, fallbackMime = 'vid
   const res = await fetch(srcUrl);
   if (!res.ok) throw new Error(`Could not download media clip (HTTP ${res.status}).`);
   return await res.blob();
+}
+
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const s = String(reader.result || '');
+      const comma = s.indexOf(',');
+      resolve(comma >= 0 ? s.slice(comma + 1) : s);
+    };
+    reader.onerror = () => reject(new Error('Could not read file for sharing.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Outward OS share for a file (Android native FileProvider Intent.ACTION_SEND -> Web Share API -> download fallback).
+ */
+export async function shareFileOutward(
+  blob: Blob,
+  fileName: string,
+  mimeType: string,
+  title: string
+): Promise<'native' | 'webshare' | 'download'> {
+  if (isNativeAndroid() && window.SanchayaAndroid?.shareFile) {
+    const b64 = await blobToBase64(blob);
+    window.SanchayaAndroid.shareFile(b64, fileName, mimeType, title);
+    return 'native';
+  }
+
+  const file = new File([blob], fileName, { type: mimeType });
+  const nav = navigator as Navigator & {
+    canShare?: (data: { files?: File[]; title?: string; text?: string; url?: string }) => boolean;
+  };
+  if (typeof nav.share === 'function') {
+    try {
+      if (!nav.canShare || nav.canShare({ files: [file] })) {
+        await nav.share({ files: [file], title });
+        return 'webshare';
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'webshare';
+      }
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return 'download';
+}
+
+/**
+ * Outward OS share for a plain link/text snippet.
+ */
+export async function shareTextOutward(
+  title: string,
+  text: string,
+  url?: string
+): Promise<'native' | 'webshare' | 'clipboard'> {
+  const combined = url ? `${title}\n${url}` : text;
+  if (isNativeAndroid() && window.SanchayaAndroid?.shareText) {
+    window.SanchayaAndroid.shareText(title, combined);
+    return 'native';
+  }
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share(url ? { title, text, url } : { title, text });
+      return 'webshare';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'webshare';
+      }
+    }
+  }
+  try {
+    await navigator.clipboard?.writeText(combined);
+  } catch {
+    // Ignore clipboard rejection
+  }
+  return 'clipboard';
 }

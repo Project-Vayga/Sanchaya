@@ -238,7 +238,7 @@ export async function redeemSharedInvitation(
     : (JSON.parse(trimmed) as YantraInviteEnvelope);
 
   if (env.format !== 'yantra-invite') {
-    throw new Error('Not a valid Yantra Kosh invitation code or .yantra-invite file.');
+    throw new Error('Not a valid Sanchaya invitation code or invite file.');
   }
   if (env.expiresAt && Date.now() > new Date(env.expiresAt).getTime()) {
     throw new Error(`This shared invitation expired on ${new Date(env.expiresAt).toLocaleDateString()}.`);

@@ -55,6 +55,7 @@ import type {
   KoshPrefs,
   KoshRuntimeSession,
   MaterialSummary,
+  PageBookmark,
   ReaderPrefs,
   SanchayaItem,
   ShrutiVoiceNote,
@@ -69,7 +70,6 @@ import { FolderScreen } from './components/FolderScreen';
 import { BookmarksScreen } from './components/BookmarksScreen';
 import { ReaderScreen, type ReadingCheckpoint } from './components/ReaderScreen';
 import { MandalaScreen } from './components/MandalaScreen';
-import { VaultModal } from './components/VaultModal';
 import { ImportModal } from './components/ImportModal';
 import { KoshModal } from './components/KoshModal';
 import { ExportModal } from './components/ExportModal';
@@ -77,9 +77,10 @@ import { FormatterModal } from './components/FormatterModal';
 import { EditMaterialModal } from './components/EditMaterialModal';
 import { SummaryModal } from './components/SummaryModal';
 import { AboutModal } from './components/AboutModal';
+import { ShareModal } from './components/ShareModal';
 
 type Screen = 'shelves' | 'folder' | 'bookmarks' | 'reader' | 'mandala';
-type ActiveModal = 'none' | 'import' | 'kosh' | 'vault' | 'export' | 'tags' | 'formatter' | 'edit' | 'summary' | 'about';
+type ActiveModal = 'none' | 'import' | 'kosh' | 'export' | 'share' | 'tags' | 'formatter' | 'edit' | 'summary' | 'about';
 
 interface NavSnapshot {
   app: 'sanchaya';
@@ -121,6 +122,7 @@ export const App: React.FC = () => {
   const [activeItemId, setActiveItemId] = useState<string>('');
   const [editingItemId, setEditingItemId] = useState<string>('');
   const [summaryItemId, setSummaryItemId] = useState<string>('');
+  const [shareItemId, setShareItemId] = useState<string>('');
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [importDefaultMode, setImportDefaultMode] = useState<'file' | 'url' | 'manual'>('file');
   const [prefillShare, setPrefillShare] = useState<{ url?: string; title?: string; text?: string } | null>(null);
@@ -423,6 +425,7 @@ export const App: React.FC = () => {
   const activeItem = vault.items.find((i) => i.id === activeItemId);
   const editingItem = vault.items.find((i) => i.id === editingItemId);
   const summaryItem = vault.items.find((i) => i.id === summaryItemId);
+  const shareItem = vault.items.find((i) => i.id === shareItemId);
   const koshKeyCount = Object.keys(koshSession.keys).filter((k) => Boolean(koshSession.keys[k])).length;
   const koshUnlocked = koshSession.accessMode !== 'locked' && koshKeyCount > 0;
   const existingShelfNames = [...vault.folders]
@@ -670,7 +673,7 @@ export const App: React.FC = () => {
 
   const triggerSync = () => {
     if (vault.vaultConfig.provider !== 'google') {
-      pushSnapshot({ modal: 'vault' });
+      pushSnapshot({ modal: 'kosh' });
       return;
     }
     runGoogleDriveSync({ interactive: true, quiet: false }).catch(() => {});
@@ -793,7 +796,7 @@ export const App: React.FC = () => {
 
   const handleGenerateShelfCover = async (shelfName: string) => {
     if (!koshUnlocked) {
-      notify('Unlock Yantra Kosh (🔑) to generate $0 AI Shelf Cover.');
+      notify('Unlock AI Keys to generate $0 AI Shelf Cover.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
@@ -1059,7 +1062,7 @@ export const App: React.FC = () => {
     const target = vault.items.find((i) => i.id === itemId);
     if (!target) return;
     if (!koshUnlocked) {
-      notify('Unlock Yantra Kosh (🔑) to generate $0 AI SVG covers.');
+      notify('Unlock AI Keys to generate $0 AI SVG covers.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
@@ -1101,7 +1104,7 @@ export const App: React.FC = () => {
     const target = vault.items.find((i) => i.id === itemId);
     if (!target) return;
     if (!koshUnlocked) {
-      notify('Unlock Yantra Kosh (🔑) first.');
+      notify('Unlock AI Keys first.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
@@ -1141,7 +1144,7 @@ export const App: React.FC = () => {
 
   const runKoshAutoTag = async (item: SanchayaItem) => {
     if (!koshUnlocked) {
-      notify('Unlock Yantra Kosh (🔑) to run AI auto-tagging.');
+      notify('Unlock AI Keys to run AI auto-tagging.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
@@ -1171,14 +1174,14 @@ export const App: React.FC = () => {
       });
       notify(res.tags.length > 0 ? `Tagged: ${res.tags.join(', ')}` : 'Updated summary');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Kosh auto-tagging failed.');
+      notify(err instanceof Error ? err.message : 'AI auto-tagging failed.');
     }
     setBusyItemId(null);
   };
 
   const handleAutoOrganizeShelf = async () => {
     if (!koshUnlocked) {
-      notify('Unlock Yantra Kosh (🔑) to auto-organize this Shelf.');
+      notify('Unlock AI Keys to auto-organize this Shelf.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
@@ -1221,7 +1224,7 @@ export const App: React.FC = () => {
     const target = vault.items.find((i) => i.id === itemId);
     if (!target) return;
     if (!koshUnlocked) {
-      notify('Unlock Yantra Kosh (🔑) to generate a reading brief.');
+      notify('Unlock AI Keys to generate a reading brief.');
       pushSnapshot({ modal: 'kosh' });
       return;
     }
@@ -1245,6 +1248,56 @@ export const App: React.FC = () => {
   const openEditModal = (itemId: string) => {
     setEditingItemId(itemId);
     pushSnapshot({ modal: 'edit' });
+  };
+
+  const openShareModal = (itemId: string) => {
+    setShareItemId(itemId);
+    pushSnapshot({ modal: 'share' });
+  };
+
+  const handleCreatePlainNoteFromHighlights = (title: string, body: string) => {
+    const id = `note-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const now = new Date().toISOString();
+    const paragraphs = body.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+    const noteTag = 'Highlights';
+    const created: SanchayaItem = {
+      id,
+      title: title.trim() || 'Highlights Note',
+      description: paragraphs[0]?.slice(0, 112) || 'Extracted highlights note',
+      author: 'Personal Note',
+      kind: 'document',
+      materialType: 'TXT',
+      tags: [noteTag],
+      shelfId: 'all',
+      storage: 'local',
+      sizeLabel: `${Math.max(1, Math.round(body.length / 1024))} KB`,
+      progress: 0,
+      lastPage: 1,
+      bookmarked: false,
+      lastOpenedAt: now,
+      contentUpdatedAt: now,
+      updatedAt: now,
+      language: 'en',
+      coverSeed: Math.floor(Math.random() * 900) + 100,
+      activeCoverMode: 'procedural',
+      coverSource: 'procedural',
+      paragraphs,
+      blocks: paragraphs.map((text) => ({ type: 'p', text })),
+      highlights: [],
+      pageBookmarks: [],
+      notes: [],
+      sketches: [],
+    };
+    setVault((prev) => {
+      const hasTag = prev.folders.some((f) => f.tag === noteTag);
+      return {
+        ...prev,
+        folders: hasTag
+          ? prev.folders.map((f) => (f.tag === noteTag ? { ...f, usageCount: f.usageCount + 1, lastActiveAt: now } : f))
+          : [{ tag: noteTag, pinned: false, usageCount: 1, lastActiveAt: now }, ...prev.folders],
+        items: [created, ...prev.items],
+      };
+    });
   };
 
   const commitImportedItems = async (results: ParsedImportResult[], autoEnrichTags: boolean) => {
@@ -1461,6 +1514,37 @@ export const App: React.FC = () => {
           prefs={koshPrefs}
           session={koshSession}
           googleDriveActive={vault.vaultConfig.provider === 'google'}
+          vaultConfig={vault.vaultConfig}
+          itemCount={vault.items.length}
+          bookmarkCount={vault.bookmarks.length}
+          cloudOnlyCount={vault.items.filter((i) => i.storage === 'cloud-only').length}
+          googleConnected={Boolean(googleAuth?.accessToken && googleAuth.expiresAt > Date.now())}
+          googleEmail={googleAuth?.email || vault.vaultConfig.googleEmail || ''}
+          syncing={syncing}
+          syncStatusText={syncStatusText}
+          onConnectAndSyncGoogle={async (folderName: string) => {
+            await runGoogleDriveSync({ interactive: true, quiet: false, overrideFolderName: folderName });
+          }}
+          onSyncNow={async () => {
+            await runGoogleDriveSync({ interactive: true, quiet: false });
+          }}
+          onDownloadAllCloudFiles={handleDownloadAllCloudFiles}
+          onDisconnectGoogle={() => {
+            clearCachedGoogleAuth();
+            setGoogleAuth(null);
+            setVault((prev) => ({
+              ...prev,
+              vaultConfig: createRelocatedConfig('local', prev.vaultConfig.driveFolderName, prev.vaultConfig),
+            }));
+          }}
+          onSaveVaultConfig={(provider: CloudProvider, folderName?: string) =>
+            setVault((prev) => ({
+              ...prev,
+              vaultConfig: createRelocatedConfig(provider, folderName, prev.vaultConfig),
+            }))
+          }
+          onExportBackup={() => exportLocalBackupJson(vault)}
+          onImportBackup={handleImportBackupFile}
           initialInviteCode={pendingInviteCode}
           onConsumeInitialInvite={() => setPendingInviteCode(null)}
           onClose={() => {
@@ -1506,40 +1590,10 @@ export const App: React.FC = () => {
         />
       )}
 
-      {activeModal === 'vault' && (
-        <VaultModal
-          config={vault.vaultConfig}
-          itemCount={vault.items.length}
-          bookmarkCount={vault.bookmarks.length}
-          cloudOnlyCount={vault.items.filter((i) => i.storage === 'cloud-only').length}
-          googleConnected={Boolean(googleAuth?.accessToken && googleAuth.expiresAt > Date.now())}
-          googleEmail={googleAuth?.email || vault.vaultConfig.googleEmail || ''}
-          syncing={syncing}
-          syncStatusText={syncStatusText}
+      {activeModal === 'share' && shareItem && (
+        <ShareModal
+          item={shareItem}
           onClose={stepBack}
-          onConnectAndSyncGoogle={async (folderName: string) => {
-            await runGoogleDriveSync({ interactive: true, quiet: false, overrideFolderName: folderName });
-          }}
-          onSyncNow={async () => {
-            await runGoogleDriveSync({ interactive: true, quiet: false });
-          }}
-          onDownloadAllCloudFiles={handleDownloadAllCloudFiles}
-          onDisconnectGoogle={() => {
-            clearCachedGoogleAuth();
-            setGoogleAuth(null);
-            setVault((prev) => ({
-              ...prev,
-              vaultConfig: createRelocatedConfig('local', prev.vaultConfig.driveFolderName, prev.vaultConfig),
-            }));
-          }}
-          onSaveVaultConfig={(provider: CloudProvider, folderName?: string) =>
-            setVault((prev) => ({
-              ...prev,
-              vaultConfig: createRelocatedConfig(provider, folderName, prev.vaultConfig),
-            }))
-          }
-          onExportBackup={() => exportLocalBackupJson(vault)}
-          onImportBackup={handleImportBackupFile}
         />
       )}
 
@@ -1575,7 +1629,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.21"
+          version="1.0.22"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}
@@ -1698,6 +1752,7 @@ export const App: React.FC = () => {
                   lastScrollRatio: nextRatio,
                   progress: nextProg,
                   lastReadAt: new Date().toISOString(),
+                  lastReadDevice: cp.deviceLabel || it.lastReadDevice,
                 };
               }),
             }))
@@ -1896,6 +1951,35 @@ export const App: React.FC = () => {
               }),
             }));
           }}
+          deviceLabel={posture.postureLabel.split(' (')[0]}
+          onAddPageBookmark={(bm: Omit<PageBookmark, 'id' | 'createdAt'>) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? {
+                      ...it,
+                      pageBookmarks: [
+                        ...(it.pageBookmarks || []),
+                        { id: `pbm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, ...bm, createdAt: new Date().toISOString() },
+                      ],
+                    }
+                  : it
+              ),
+            }))
+          }
+          onDeletePageBookmark={(bookmarkId: string) =>
+            setVault((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeItem.id
+                  ? { ...it, pageBookmarks: (it.pageBookmarks || []).filter((b) => b.id !== bookmarkId) }
+                  : it
+              ),
+            }))
+          }
+          onCreatePlainNoteFromHighlights={handleCreatePlainNoteFromHighlights}
+          onOpenShare={() => openShareModal(activeItem.id)}
           onOpenSummary={() => openSummaryModal(activeItem.id)}
           onOpenEditMaterial={() => openEditModal(activeItem.id)}
           onOpenFormatter={() => pushSnapshot({ modal: 'formatter' })}
@@ -1988,7 +2072,7 @@ export const App: React.FC = () => {
         koshKeyCount={koshKeyCount}
         onOpenKosh={() => pushSnapshot({ modal: 'kosh' })}
         provider={vault.vaultConfig.provider}
-        onOpenVault={() => pushSnapshot({ modal: 'vault' })}
+        onOpenVault={() => pushSnapshot({ modal: 'kosh' })}
         syncing={syncing}
         syncLabel={
           syncStatusText ||
@@ -2038,6 +2122,7 @@ export const App: React.FC = () => {
             setExportInitialIds([id]);
             pushSnapshot({ modal: 'export' });
           }}
+          onShareItem={(id) => openShareModal(id)}
           onDeleteItem={(id) => {
             deleteFileBlob(id);
             const now = new Date().toISOString();
@@ -2095,6 +2180,7 @@ export const App: React.FC = () => {
             setExportInitialIds([id]);
             pushSnapshot({ modal: 'export' });
           }}
+          onShareItem={(id) => openShareModal(id)}
           onDownloadItem={(id) => { handleDownloadCloudItem(id); }}
           onOffloadItem={(id) => {
             const target = vaultRef.current.items.find((i) => i.id === id);

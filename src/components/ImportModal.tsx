@@ -243,7 +243,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
         <div className="form-stack" style={{ marginBottom: 12 }}>
           <label>
-            <span>Assign to Topic Shelf / Tags (leave blank for Kosh Auto-Tag)</span>
+            <span>Assign to Topic Shelf / Tags (leave blank for AI Auto-Tag)</span>
             <input
               value={tagInput}
               onChange={(e) => setTagInput(e.target.value)}
@@ -293,7 +293,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           {koshAccessMode !== 'locked' && (
             <label className="check-row">
               <input type="checkbox" checked={useAiTags} onChange={(e) => setUseAiTags(e.target.checked)} />
-              <span>Auto-assign topic Shelves &amp; 1-line summary via Yantra Kosh (when tags left blank)</span>
+              <span>Auto-assign topic Shelves &amp; 1-line summary via AI (when tags left blank)</span>
             </label>
           )}
         </div>

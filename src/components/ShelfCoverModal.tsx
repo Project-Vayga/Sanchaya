@@ -162,7 +162,7 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
             <div className="row-meta">
               {hasUnsplash
                 ? '✦ Unsplash Connected · Editorial photography, emblems, or custom upload'
-                : 'Add your Unsplash Access Key in 🔑 Yantra Kosh for studio photography'}
+                : 'Add your Unsplash Access Key in Account & AI Keys for studio photography'}
             </div>
           </div>
           <button className="icon-btn" onClick={onClose}>✕</button>
@@ -184,7 +184,7 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
           <div className="form-stack">
             {!hasUnsplash && (
               <div className="formatter-status-banner kind-info" style={{ marginTop: 0 }}>
-                <span>Add your Unsplash Access Key in 🔑 Yantra Kosh → Tab 2 (Keys) to unlock studio-grade Unsplash search.</span>
+                <span>Add your Unsplash Access Key in Account & AI Keys → AI Keys to unlock studio-grade Unsplash search.</span>
                 <button
                   type="button"
                   className="pill active"
@@ -194,7 +194,7 @@ export const ShelfCoverModal: React.FC<ShelfCoverModalProps> = ({
                     onOpenKosh();
                   }}
                 >
-                  🔑 Open Kosh
+                  🔑 Open AI Keys
                 </button>
               </div>
             )}

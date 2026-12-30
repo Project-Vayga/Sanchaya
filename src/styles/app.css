@@ -4057,3 +4057,193 @@ body.kb-open .modal-sheet {
   opacity: 0.6;
   cursor: default;
 }
+
+
+/* === Sanchaya v1.0.22: Flush Masthead Logo, Full-Screen PDF, Unified Account Icon & Highlights Review === */
+
+/* 1. Completely flush, transparent Sanchaya logo & wordmark (no sticky pink hover box on iPad/Android!) */
+.brand-home-btn {
+  padding: 0;
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.14s ease;
+}
+
+.brand-home-btn:hover,
+.brand-home-btn:focus-visible {
+  background: transparent !important;
+  border-color: transparent !important;
+  outline: none;
+}
+
+.brand-home-btn:active {
+  opacity: 0.7;
+}
+
+.about-info-dot {
+  color: var(--ink-muted);
+  opacity: 0.65;
+}
+
+/* 2. Unified Account / Sync & AI Keys TopBar Button */
+.unified-account-btn {
+  position: relative;
+  width: auto !important;
+  min-width: 44px;
+  padding: 0 9px;
+  gap: 5px;
+}
+
+.account-key-glyph {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.vault-prompt-highlight {
+  border-color: var(--terracotta);
+  box-shadow: 0 0 0 2px rgba(216, 82, 43, 0.14);
+}
+
+/* 3. Reader HUD active pill, Go-to-Top button & Intra-Document Bookmarks */
+.reader-hud-top {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-right: 16px;
+}
+
+.hud-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.hud-btn.hud-btn-active {
+  background: var(--terracotta);
+  border-color: var(--terracotta);
+  color: #fff;
+  font-weight: 600;
+}
+
+.telemetry-top-btn {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.toc-bm-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 4. Full-Screen PDF Mode (Edge-to-Edge Portrait & Landscape + Overlay-Only HUD/Scrubber!) */
+.reader-shell.pdf-fullscreen .reader-stage.pdf-stage {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.reader-shell.pdf-fullscreen .pdf-spread-wrap {
+  padding: 0;
+  gap: 6px;
+}
+
+.reader-shell.pdf-fullscreen .pdf-scroll-container.pannable {
+  padding: 0;
+}
+
+.reader-shell.pdf-fullscreen .pdf-page-frame {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.reader-telemetry-bar.fullscreen-overlay-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+}
+
+/* 5. Dedicated Highlights Review Window */
+.hl-review-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.hl-select-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hl-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 44dvh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.hl-review-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.hl-review-card.hl-border-amber { border-left-color: #E8B84B; }
+.hl-review-card.hl-border-sage { border-left-color: #7DA070; }
+.hl-review-card.hl-border-indigo { border-left-color: #637EB8; }
+.hl-review-card.hl-border-terracotta { border-left-color: #D8522B; }
+
+.hl-review-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.hl-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.hl-card-btns {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hl-review-quote {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.hl-review-note {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--surface-soft);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}

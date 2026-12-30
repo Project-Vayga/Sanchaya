@@ -28,7 +28,7 @@ interface TopBarProps {
   koshKeyCount: number;
   onOpenKosh: () => void;
   provider: CloudProvider;
-  onOpenVault: () => void;
+  onOpenVault?: () => void;
   syncing: boolean;
   syncLabel?: string;
   onSyncNow: () => void;
@@ -62,7 +62,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   koshKeyCount,
   onOpenKosh,
   provider,
-  onOpenVault,
   syncing,
   syncLabel,
   onSyncNow,
@@ -130,31 +129,26 @@ export const TopBar: React.FC<TopBarProps> = ({
           {onOpenExport && (
             <button className="icon-btn" onClick={onOpenExport} title="Export (PDF / EPUB / DOCX / Mandala)" aria-label="Export">↗</button>
           )}
-          <button
-            className={`icon-btn icon-badge-btn ${koshAccessMode !== 'locked' ? 'key-ready' : ''}`}
-            onClick={onOpenKosh}
-            title={
-              koshAccessMode === 'owned'
-                ? `Yantra Kosh Unlocked (${koshKeyCount} keys)`
-                : koshAccessMode === 'shared'
-                ? `Yantra Kosh Shared Access (${koshKeyCount} keys)`
-                : 'Yantra Kosh (Unlock Vault or Redeem Invite)'
-            }
-            aria-label="Yantra Kosh"
-          >
-            🔑
-            {koshKeyCount > 0 && <span className="mini-count ok">{koshKeyCount}</span>}
-          </button>
           {onOpenImport && (
             <button className="icon-btn accent-btn" onClick={onOpenImport} title="Add Material or Bookmark" aria-label="Import">+</button>
           )}
           <button
-            className="vault-dot-btn"
-            onClick={onOpenVault}
-            title={provider === 'local' ? 'Local Vault (Tap to connect G/M/A)' : `Connected: ${provider}`}
-            aria-label="Vault settings"
+            className={`icon-btn unified-account-btn ${koshAccessMode !== 'locked' ? 'key-ready' : ''}`}
+            onClick={onOpenKosh}
+            title={
+              `${provider === 'google' ? 'Google Drive Sync Active' : 'Local-Only Storage'} · ${
+                koshAccessMode === 'owned'
+                  ? `AI Keys Unlocked (${koshKeyCount})`
+                  : koshAccessMode === 'shared'
+                  ? `Shared AI Access (${koshKeyCount})`
+                  : 'AI Keys Locked'
+              }`
+            }
+            aria-label="Account, Sync & AI Keys"
           >
             <span className={`status-dot ${provider === 'local' ? 'local' : 'cloud'}`} />
+            <span className="account-key-glyph" aria-hidden="true">{koshAccessMode !== 'locked' ? '✦' : '🔑'}</span>
+            {koshKeyCount > 0 && <span className="mini-count ok">{koshKeyCount}</span>}
           </button>
         </div>
       </div>
@@ -177,9 +171,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         <span>{syncing ? (syncLabel || '↻ Syncing with Google Drive…') : (syncLabel || (provider === 'google' ? '↻ Tap to sync with Google Drive' : '☁ Tap to set up Google Drive sync'))}</span>
         <span className="mono-chip">
           {koshAccessMode === 'shared'
-            ? 'KOSH SHARED'
+            ? 'SHARED AI'
             : koshAccessMode === 'owned'
-            ? 'KOSH UNLOCKED'
+            ? 'AI READY'
             : provider === 'local'
             ? 'LOCAL ONLY'
             : `${provider.toUpperCase()} SYNC`}

@@ -49,7 +49,7 @@ export const MandalaScreen: React.FC<MandalaScreenProps> = ({
     }
     const chosen = items.filter((i) => selectedItemIds.includes(i.id));
     setBusy(true);
-    setStatus('Synthesizing cross-material Manthan cards via Yantra Kosh…');
+    setStatus('Synthesizing cross-material Manthan cards via AI…');
     try {
       await onGenerateManthanCards(chosen.length > 0 ? chosen : items.slice(0, 5));
       setStatus('Fresh Manthan insight cards generated. Review with Accept / Hold / Reject.');
@@ -80,7 +80,7 @@ export const MandalaScreen: React.FC<MandalaScreenProps> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span className="section-kicker">LIVE MANTHAN AI SYNTHESIS ({selectedItemIds.length} SOURCE{selectedItemIds.length === 1 ? '' : 'S'})</span>
               <button type="button" className="primary-btn" onClick={handleRunSynthesis} disabled={busy}>
-                {busy ? 'Synthesizing…' : koshUnlocked ? '✦ Synthesize Insights (Kosh)' : '🔑 Unlock Kosh to Synthesize'}
+                {busy ? 'Synthesizing…' : koshUnlocked ? '✦ Synthesize Insights (AI)' : '🔑 Unlock AI Keys to Synthesize'}
               </button>
             </div>
             {items.length > 0 && (
@@ -112,7 +112,7 @@ export const MandalaScreen: React.FC<MandalaScreenProps> = ({
               <div className="section-kicker">MANTHAN SYNTHESIS</div>
               <h2 className="empty-vault-title">Select source materials above and tap Synthesize Insights</h2>
               <p className="modal-desc">
-                Yantra Kosh connects your highlights, typed notes, Shruti spoken reflections, and summaries into Accept / Hold / Reject synthesis cards.
+                AI synthesis connects your highlights, typed notes, Shruti spoken reflections, and summaries into Accept / Hold / Reject synthesis cards.
               </p>
             </div>
           ) : (

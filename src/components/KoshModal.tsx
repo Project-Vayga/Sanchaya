@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type {
+  CloudProvider,
   KoshCatalog,
   KoshCatalogModel,
   KoshPrefs,
   KoshProcessId,
   KoshRuntimeSession,
+  VaultConfig,
 } from '../types/sanchaya';
+import { DEFAULT_DRIVE_FOLDER_NAME } from '../lib/vaultSync';
 import { canonicalProviderId, getModelsForProvider } from '../lib/koshCatalog';
 import { openExternalBrowserUrl } from '../lib/nativeBridge';
 import {
@@ -41,6 +44,21 @@ interface KoshModalProps {
   prefs: KoshPrefs;
   session: KoshRuntimeSession;
   googleDriveActive: boolean;
+  vaultConfig: VaultConfig;
+  itemCount: number;
+  bookmarkCount: number;
+  cloudOnlyCount: number;
+  googleConnected: boolean;
+  googleEmail: string;
+  syncing: boolean;
+  syncStatusText: string | null;
+  onConnectAndSyncGoogle: (folderName: string) => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onDownloadAllCloudFiles: () => Promise<void>;
+  onDisconnectGoogle: () => void;
+  onSaveVaultConfig: (provider: CloudProvider, folderName?: string) => void;
+  onExportBackup: () => void;
+  onImportBackup: (file: File) => Promise<void>;
   onClose: () => void;
   onRefreshCatalog: () => Promise<void>;
   onUpdatePrefs: (next: KoshPrefs, syncToDrive?: boolean) => void;
@@ -111,6 +129,21 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   prefs,
   session,
   googleDriveActive,
+  vaultConfig,
+  itemCount,
+  bookmarkCount,
+  cloudOnlyCount,
+  googleConnected,
+  googleEmail,
+  syncing,
+  syncStatusText,
+  onConnectAndSyncGoogle,
+  onSyncNow,
+  onDownloadAllCloudFiles,
+  onDisconnectGoogle,
+  onSaveVaultConfig,
+  onExportBackup,
+  onImportBackup,
   onClose,
   onRefreshCatalog,
   onUpdatePrefs,
@@ -120,7 +153,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   onLockVault,
 }) => {
   const [tab, setTab] = useState<'vault' | 'keys' | 'process' | 'invite'>(
-    initialInviteCode ? 'invite' : session.accessMode === 'locked' ? 'vault' : 'process'
+    initialInviteCode ? 'invite' : 'vault'
   );
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -141,6 +174,11 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const [showCreateNew, setShowCreateNew] = useState(false);
   const [newVaultName, setNewVaultName] = useState('my-key-vault.yantra-vault');
   const localVaultFileRef = useRef<HTMLInputElement | null>(null);
+  const backupFileRef = useRef<HTMLInputElement | null>(null);
+  const [folderName, setFolderName] = useState(vaultConfig.driveFolderName || DEFAULT_DRIVE_FOLDER_NAME);
+  const [showBackupTools, setShowBackupTools] = useState(false);
+  const [vaultFoundPrompt, setVaultFoundPrompt] = useState<string | null>(null);
+  const [vaultSkipped, setVaultSkipped] = useState(false);
 
   const [draftPrefs, setDraftPrefs] = useState<KoshPrefs>(prefs);
   const [processDirty, setProcessDirty] = useState(false);
@@ -252,44 +290,59 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       return true;
     } catch (err) {
       if (!quietFail) {
-        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Incorrect password or invalid .yantra-vault.' });
+        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Incorrect passphrase or invalid vault file.' });
       }
       return false;
+    }
+  };
+
+  const cleanFolder = folderName.replace(/[\\/]+/g, '').trim() || DEFAULT_DRIVE_FOLDER_NAME;
+
+  const scanAndPromptDriveVaults = async (token: string) => {
+    const files = await listDriveYantraVaults(token);
+    setDriveFiles(files);
+    if (files[0]) {
+      const first = { kind: 'drive' as const, id: files[0].id, name: files[0].name };
+      setSelectedVaultChoice(first);
+      setVaultSkipped(false);
+      if (session.accessMode === 'owned' && session.vaultName === files[0].name) {
+        setVaultFoundPrompt(null);
+        return;
+      }
+      const storedPass = readSharedPassphrase(files[0].name);
+      if (storedPass) {
+        setPassphrase(storedPass);
+        const unlocked = await attemptUnlockVault(first, storedPass, token, true);
+        if (unlocked) {
+          setVaultFoundPrompt(null);
+          return;
+        }
+      }
+      setVaultFoundPrompt(`Found your encrypted Key Vault (${files[0].name}) on Google Drive. Unlock and use it now?`);
+      setStatus({
+        ok: true,
+        msg: `Signed in & found ${files.length} key vault${files.length === 1 ? '' : 's'} on Google Drive. Enter your vault passphrase below to unlock.`,
+      });
+    } else {
+      setVaultFoundPrompt(null);
+      setStatus({
+        ok: true,
+        msg: 'Signed in & synced Google Drive. No key vault found yet — create one below or continue without AI keys.',
+      });
     }
   };
 
   const handleGoogleSignIn = async () => {
     setBusy(true);
     setStatus(null);
+    setVaultFoundPrompt(null);
     try {
-      const token = await requestGoogleDriveToken(prefs.googleClientId, '');
+      await onConnectAndSyncGoogle(cleanFolder);
       const fresh = getCachedGoogleAuth();
+      const token = fresh?.accessToken || (await requestGoogleDriveToken(prefs.googleClientId, ''));
       setDriveToken(token);
-      setDriveEmail(fresh?.email || '');
-      const files = await listDriveYantraVaults(token);
-      setDriveFiles(files);
-      if (files[0]) {
-        const first = { kind: 'drive' as const, id: files[0].id, name: files[0].name };
-        setSelectedVaultChoice(first);
-        const storedPass = readSharedPassphrase(files[0].name);
-        if (storedPass) {
-          setPassphrase(storedPass);
-          const unlocked = await attemptUnlockVault(first, storedPass, token, true);
-          if (unlocked) {
-            setBusy(false);
-            return;
-          }
-        }
-        setStatus({
-          ok: true,
-          msg: `Found ${files.length} key vault${files.length === 1 ? '' : 's'} in My Drive/YantraVault/. Select one below to unlock.`,
-        });
-      } else {
-        setStatus({
-          ok: true,
-          msg: 'Signed in to Google Drive. No .yantra-vault found in YantraVault yet — pick an existing file or create a new one below.',
-        });
-      }
+      setDriveEmail(fresh?.email || googleEmail || '');
+      await scanAndPromptDriveVaults(token);
     } catch (err) {
       setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Google sign-in failed.' });
     }
@@ -325,7 +378,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       const raw = await file.text();
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       const env = (parsed.ciphertext ? parsed : parsed.envelope) as YantraVaultEnvelope | undefined;
-      if (!env?.ciphertext) throw new Error('Invalid .yantra-vault file format.');
+      if (!env?.ciphertext) throw new Error('Invalid encrypted vault file format.');
       saveLocalEncryptedVault(file.name, env, { source: 'local' });
       const localChoice = { kind: 'local' as const, id: 'local', name: file.name };
       setSelectedVaultChoice(localChoice);
@@ -340,7 +393,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       }
       setStatus({ ok: true, msg: `Loaded ${file.name}. Enter its password below to unlock.` });
     } catch (err) {
-      setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Invalid .yantra-vault file.' });
+      setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Invalid encrypted vault file.' });
     }
     setBusy(false);
   };
@@ -378,7 +431,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       setStatus({
         ok: true,
         msg: driveFileId
-          ? `Created & saved ${cleanName} to My Drive/YantraVault/. Add keys in Tab 2.`
+          ? `Created & saved ${cleanName} to Google Drive. Add your AI keys in Tab 2.`
           : `Created on-device ${cleanName}. Add keys in Tab 2.`,
       });
       setTab('keys');
@@ -485,7 +538,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
   const handleDownloadVaultFile = async () => {
     const activePass = session.passphrase || passphrase.trim();
     if (!activePass || session.accessMode !== 'owned') {
-      setStatus({ ok: false, msg: 'Unlock or create an Owned .yantra-vault with a password first.' });
+      setStatus({ ok: false, msg: 'Unlock or create an owned key vault first.' });
       return;
     }
     const payload = mergeKeysIntoPayload(session.rawPayload, session.keys);
@@ -523,7 +576,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
   const handleRedeemInvite = async () => {
     if (!redeemCode.trim() || !redeemPass.trim()) {
-      setStatus({ ok: false, msg: 'Paste the invitation code (or load a .yantra-invite file) and enter its passphrase.' });
+      setStatus({ ok: false, msg: 'Paste the invitation code (or load an invite file) and enter its passphrase.' });
       return;
     }
     setBusy(true);
@@ -553,7 +606,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       kind: 'drive' as const,
       id: f.id,
       name: f.name,
-      sub: 'My Drive / YantraVault',
+      sub: 'Google Drive',
     })),
     ...(localSavedVault && !driveFiles.some((f) => f.name === localSavedVault.fileName)
       ? [{ kind: 'local' as const, id: 'local', name: localSavedVault.fileName, sub: 'Saved on this device' }]
@@ -579,7 +632,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       `1. Open Sanchaya (1-tap invite link):`,
       link,
       '',
-      `Tip for iPhone/iPad: open ${SANCHAYA_APP_URL} in Safari → Share → Add to Home Screen first, then tap 🔑 Kosh → 4. Share and paste this link or code.`,
+      `Tip for iPhone/iPad: open ${SANCHAYA_APP_URL} in Safari → Share → Add to Home Screen first, then tap Account & AI Keys → 4. Share Access and paste this link or code.`,
       '',
       `I will send the share passphrase separately.`,
     ].join('\n');
@@ -666,13 +719,17 @@ export const KoshModal: React.FC<KoshModalProps> = ({
       <div className="modal-sheet wide-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <div>
-            <h2>Yantra Kosh</h2>
+            <h2>Account &amp; AI Keys</h2>
             <div className="row-meta">
+              {googleConnected || vaultConfig.provider === 'google'
+                ? `Google Drive${driveEmail || googleEmail ? ` (${driveEmail || googleEmail})` : ''}`
+                : 'Local-Only Library'}
+              {' · '}
               {session.accessMode === 'owned'
-                ? `Unlocked · ${session.vaultName} (${unlockedProviderIds.length} keys)`
+                ? `AI Keys Unlocked (${unlockedProviderIds.length})`
                 : session.accessMode === 'shared'
-                ? `Shared Access · ${session.vaultName}`
-                : 'Locked · Connect & unlock your key vault'}
+                ? `Shared AI Access (${unlockedProviderIds.length})`
+                : 'Key Vault Locked'}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
@@ -684,43 +741,256 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                   clearAllRememberedPassphrases();
                   clearCachedInvite();
                   onLockVault();
-                  setStatus({ ok: true, msg: 'Vault locked and saved passkey cleared.' });
+                  setStatus({ ok: true, msg: 'Key vault locked and saved passkey cleared.' });
                 }}
               >
                 🔒 Lock
               </button>
             )}
-            <button className="icon-btn" onClick={onClose}>✕</button>
+            <button className="icon-btn" onClick={onClose} disabled={syncing}>✕</button>
           </div>
         </div>
 
         <div className="shelf-pills" style={{ paddingBottom: 10 }}>
-          <button className={`pill ${tab === 'vault' ? 'active' : ''}`} onClick={() => setTab('vault')}>1. Connect &amp; Unlock</button>
-          <button className={`pill ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>2. Keys ({unlockedProviderIds.length})</button>
+          <button className={`pill ${tab === 'vault' ? 'active' : ''}`} onClick={() => setTab('vault')}>1. Account &amp; Vault</button>
+          <button className={`pill ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>2. AI Keys ({unlockedProviderIds.length})</button>
           <button className={`pill ${tab === 'process' ? 'active' : ''}`} onClick={() => setTab('process')}>
-            3. Process Map{processDirty ? ' •' : ''}
+            3. AI Routing{processDirty ? ' •' : ''}
           </button>
-          <button className={`pill ${tab === 'invite' ? 'active' : ''}`} onClick={() => setTab('invite')}>4. Share</button>
+          <button className={`pill ${tab === 'invite' ? 'active' : ''}`} onClick={() => setTab('invite')}>4. Share Access</button>
         </div>
 
         {tab === 'vault' && (
           <div className="form-stack">
+            {/* FIELD 1 + BUTTON 1: Google Account & Library Sync */}
             <div className="kosh-step-card">
               <div className="kosh-step-head">
                 <span className="kosh-step-num">1</span>
-                <div>
-                  <strong>Connect Account</strong>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong>Google Account &amp; Library Sync</strong>
+                    <span className={`mono-chip ${googleConnected ? 'chip-ok' : ''}`}>
+                      {googleConnected ? `✓ ${driveEmail || googleEmail || 'CONNECTED'}` : vaultConfig.provider === 'local' ? 'LOCAL ONLY' : 'SIGN-IN NEEDED'}
+                    </span>
+                  </div>
                   <div className="row-meta">
-                    {driveToken
-                      ? `Connected${driveEmail ? ` (${driveEmail})` : ''} · scans My Drive/YantraVault/`
-                      : 'Sign in with Google to locate your YantraVault key files'}
+                    {itemCount} material{itemCount === 1 ? '' : 's'} · {bookmarkCount} bookmark{bookmarkCount === 1 ? '' : 's'}
+                    {cloudOnlyCount > 0 ? ` · ${cloudOnlyCount} in cloud` : ' · All offline'}
+                    {vaultConfig.lastSyncedAt ? ` · Synced ${new Date(vaultConfig.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
                   </div>
                 </div>
               </div>
-              <div className="inline-wrap" style={{ marginTop: 8 }}>
-                <button type="button" className="primary-btn" onClick={handleGoogleSignIn} disabled={busy}>
-                  {driveToken ? '↻ Refresh YantraVault' : 'Sign in with Google'}
+
+              <div className="input-inline" style={{ marginTop: 10 }}>
+                <input
+                  value={folderName}
+                  onChange={(e) => setFolderName(e.target.value)}
+                  placeholder="Sanchaya"
+                  disabled={busy || syncing}
+                  aria-label="Google Drive library folder name"
+                />
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={googleConnected && vaultConfig.provider === 'google' ? async () => {
+                    setBusy(true);
+                    try {
+                      await onSyncNow();
+                      const tok = getCachedGoogleAuth()?.accessToken || driveToken;
+                      if (tok) await scanAndPromptDriveVaults(tok);
+                    } catch (err) {
+                      setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Sync failed.' });
+                    }
+                    setBusy(false);
+                  } : handleGoogleSignIn}
+                  disabled={busy || syncing}
+                >
+                  {syncing || busy
+                    ? (syncStatusText ? 'Syncing…' : 'Working…')
+                    : googleConnected && vaultConfig.provider === 'google'
+                    ? '↻ Sync Now'
+                    : 'Sign in with Google'}
                 </button>
+              </div>
+
+              <div className="inline-wrap" style={{ marginTop: 8 }}>
+                {googleConnected && vaultConfig.provider === 'google' && cloudOnlyCount > 0 && (
+                  <button
+                    type="button"
+                    className="pill"
+                    disabled={syncing || busy}
+                    onClick={async () => {
+                      setStatus(null);
+                      try {
+                        await onDownloadAllCloudFiles();
+                        setStatus({ ok: true, msg: 'All cloud files downloaded for offline reading.' });
+                      } catch (err) {
+                        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Download failed.' });
+                      }
+                    }}
+                  >
+                    ↓ Download All Offline ({cloudOnlyCount})
+                  </button>
+                )}
+                {vaultConfig.provider !== 'local' && (
+                  <button
+                    type="button"
+                    className="text-btn"
+                    disabled={syncing || busy}
+                    onClick={() => {
+                      onDisconnectGoogle();
+                      onSaveVaultConfig('local', cleanFolder);
+                      setDriveToken('');
+                      setDriveFiles([]);
+                      setVaultFoundPrompt(null);
+                      setStatus({ ok: true, msg: 'Switched to Local-Only mode (local library remains intact).' });
+                    }}
+                  >
+                    Use Local Only / Disconnect
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => setShowBackupTools((v) => !v)}
+                >
+                  {showBackupTools ? 'Hide Backup Tools' : 'Backup / Restore…'}
+                </button>
+              </div>
+
+              {showBackupTools && (
+                <div className="inline-wrap" style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                  <button type="button" className="pill" onClick={onExportBackup} disabled={syncing}>
+                    ↓ Export Backup (.json)
+                  </button>
+                  <input
+                    ref={backupFileRef}
+                    type="file"
+                    accept=".json"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        await onImportBackup(f);
+                        setStatus({ ok: true, msg: `Merged backup from ${f.name} cleanly.` });
+                      } catch (err) {
+                        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Invalid backup file.' });
+                      }
+                    }}
+                  />
+                  <button type="button" className="pill" onClick={() => backupFileRef.current?.click()} disabled={syncing}>
+                    ↑ Import / Merge Backup
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* FIELD 2 + BUTTON 2: Encrypted AI Key Vault (auto-discovered right after Google Sign-In!) */}
+            <div className={`kosh-step-card ${vaultFoundPrompt ? 'vault-prompt-highlight' : ''}`}>
+              <div className="kosh-step-head">
+                <span className="kosh-step-num">2</span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong>Encrypted AI Key Vault</strong>
+                    <span className={`mono-chip ${session.accessMode !== 'locked' ? 'chip-ok' : ''}`}>
+                      {session.accessMode === 'owned'
+                        ? `✓ UNLOCKED (${unlockedProviderIds.length})`
+                        : session.accessMode === 'shared'
+                        ? `✓ SHARED (${unlockedProviderIds.length})`
+                        : detectedVaults.length > 0
+                        ? 'VAULT FOUND'
+                        : 'OPTIONAL'}
+                    </span>
+                  </div>
+                  <div className="row-meta">
+                    {vaultFoundPrompt
+                      ? vaultFoundPrompt
+                      : session.accessMode !== 'locked'
+                      ? `Active: ${session.vaultName}`
+                      : detectedVaults.length > 0
+                      ? `Ready to unlock: ${selectedVaultChoice?.name || detectedVaults[0].name}`
+                      : 'Sign in above to auto-detect your Drive key vault, or pick/create one below.'}
+                  </div>
+                </div>
+              </div>
+
+              {detectedVaults.length > 1 && (
+                <div style={{ marginTop: 8 }}>
+                  <select
+                    value={selectedVaultChoice ? `${selectedVaultChoice.kind}:${selectedVaultChoice.id}` : ''}
+                    onChange={(e) => {
+                      const found = detectedVaults.find((v) => `${v.kind}:${v.id}` === e.target.value);
+                      if (found) handleSelectVaultCard(found);
+                    }}
+                    aria-label="Choose detected key vault"
+                  >
+                    {detectedVaults.map((v) => (
+                      <option key={`${v.kind}:${v.id}`} value={`${v.kind}:${v.id}`}>
+                        {v.name} ({v.sub})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {!vaultSkipped && (
+                <>
+                  <div className="input-inline" style={{ marginTop: 10 }}>
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      value={passphrase}
+                      onChange={(e) => setPassphrase(e.target.value)}
+                      placeholder={
+                        showCreateNew
+                          ? 'Set new vault passphrase (min 6 chars)…'
+                          : selectedHasSavedPass
+                          ? 'Saved passkey ready…'
+                          : 'Enter vault passphrase…'
+                      }
+                      disabled={busy}
+                      aria-label="Key vault passphrase"
+                    />
+                    <button type="button" className="pill" onClick={() => setShowPass((v) => !v)}>
+                      {showPass ? 'Hide' : 'Show'}
+                    </button>
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      disabled={busy || !passphrase.trim() || (!selectedVaultChoice && !showCreateNew)}
+                      onClick={showCreateNew ? handleCreateNewOwnedVault : handleUnlockSelected}
+                    >
+                      {busy
+                        ? 'Unlocking…'
+                        : showCreateNew
+                        ? 'Create Vault'
+                        : 'Unlock Vault'}
+                    </button>
+                  </div>
+
+                  <label className="check-row" style={{ marginTop: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={rememberOnDevice}
+                      onChange={(e) => setRememberOnDevice(e.target.checked)}
+                    />
+                    <span>Remember passkey on this device (auto-unlocks on launch)</span>
+                  </label>
+                </>
+              )}
+
+              {showCreateNew && (
+                <div className="input-inline" style={{ marginTop: 8 }}>
+                  <input
+                    value={newVaultName}
+                    onChange={(e) => setNewVaultName(e.target.value)}
+                    placeholder="my-key-vault.yantra-vault"
+                  />
+                </div>
+              )}
+
+              <div className="inline-wrap" style={{ marginTop: 8 }}>
                 <input
                   ref={localVaultFileRef}
                   type="file"
@@ -730,123 +1000,51 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                 />
                 <button
                   type="button"
-                  className="pill"
+                  className="text-btn"
                   onClick={() => localVaultFileRef.current?.click()}
                   disabled={busy}
                 >
-                  Pick .yantra-vault File
+                  Pick Local Vault File
                 </button>
-              </div>
-            </div>
-
-            <div className="kosh-step-card">
-              <div className="kosh-step-head">
-                <span className="kosh-step-num">2</span>
-                <div>
-                  <strong>Select Key Vault</strong>
-                  <div className="row-meta">
-                    {detectedVaults.length > 0
-                      ? 'Tap a vault below (auto-unlocks if passkey is remembered)'
-                      : 'No vaults detected yet — sign in above, pick a file, or create one'}
-                  </div>
-                </div>
-              </div>
-
-              {detectedVaults.length > 0 && (
-                <div className="kosh-vault-list">
-                  {detectedVaults.map((v) => {
-                    const isSel = selectedVaultChoice?.kind === v.kind && selectedVaultChoice?.id === v.id;
-                    const isActive = session.accessMode === 'owned' && session.vaultName === v.name;
-                    return (
-                      <button
-                        key={`${v.kind}:${v.id}`}
-                        type="button"
-                        className={`kosh-vault-row ${isSel ? 'selected' : ''}`}
-                        disabled={busy}
-                        onClick={() => handleSelectVaultCard(v)}
-                      >
-                        <div>
-                          <strong>{v.name}</strong>
-                          <div className="row-meta">{v.sub}</div>
-                        </div>
-                        <span className={`mono-chip ${isActive ? 'chip-ok' : ''}`}>
-                          {isActive ? '✓ UNLOCKED' : isSel ? 'SELECTED' : 'SELECT'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="inline-wrap" style={{ marginTop: 8 }}>
-                <button type="button" className="text-btn" onClick={() => setShowCreateNew((v) => !v)}>
-                  {showCreateNew ? 'Hide new vault' : '+ Create new .yantra-vault'}
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => {
+                    setVaultSkipped(false);
+                    setShowCreateNew((v) => !v);
+                  }}
+                >
+                  {showCreateNew ? 'Cancel New Vault' : '+ Create New Vault'}
+                </button>
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => {
+                    setTab('invite');
+                    setShareSubTab('redeem');
+                  }}
+                >
+                  Redeem Invite
                 </button>
                 {session.accessMode === 'owned' && (
                   <button type="button" className="text-btn" onClick={handleDownloadVaultFile}>
-                    ↓ Export backup
+                    ↓ Export Vault File
+                  </button>
+                )}
+                {vaultFoundPrompt && !vaultSkipped && session.accessMode === 'locked' && (
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => {
+                      setVaultSkipped(true);
+                      setVaultFoundPrompt(null);
+                    }}
+                  >
+                    Skip for now
                   </button>
                 )}
               </div>
-
-              {showCreateNew && (
-                <div className="input-inline" style={{ marginTop: 8 }}>
-                  <input
-                    value={newVaultName}
-                    onChange={(e) => setNewVaultName(e.target.value)}
-                    placeholder="my-key-vault.yantra-vault"
-                  />
-                  <button type="button" className="pill active" onClick={handleCreateNewOwnedVault} disabled={busy}>
-                    Create
-                  </button>
-                </div>
-              )}
             </div>
-
-            {(selectedVaultChoice || showCreateNew) && (
-              <div className="kosh-step-card">
-                <div className="kosh-step-head">
-                  <span className="kosh-step-num">3</span>
-                  <div>
-                    <strong>{selectedHasSavedPass ? 'Unlock with Saved Passkey' : 'Enter Vault Password'}</strong>
-                    <div className="row-meta">
-                      {selectedVaultChoice
-                        ? `Selected: ${selectedVaultChoice.name}`
-                        : 'Set a password (min 6 characters) for your new vault'}
-                    </div>
-                  </div>
-                </div>
-                <div className="input-inline" style={{ marginTop: 8 }}>
-                  <input
-                    type={showPass ? 'text' : 'password'}
-                    value={passphrase}
-                    onChange={(e) => setPassphrase(e.target.value)}
-                    placeholder="Vault password…"
-                  />
-                  <button type="button" className="pill" onClick={() => setShowPass((v) => !v)}>
-                    {showPass ? 'Hide' : 'Show'}
-                  </button>
-                  {selectedVaultChoice && (
-                    <button
-                      type="button"
-                      className="primary-btn"
-                      disabled={busy || !passphrase.trim()}
-                      onClick={handleUnlockSelected}
-                    >
-                      {busy ? 'Unlocking…' : 'Unlock'}
-                    </button>
-                  )}
-                </div>
-                <label className="check-row" style={{ marginTop: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={rememberOnDevice}
-                    onChange={(e) => setRememberOnDevice(e.target.checked)}
-                  />
-                  <span>Remember passkey on this device (auto-unlocks on launch)</span>
-                </label>
-              </div>
-            )}
           </div>
         )}
 
@@ -916,7 +1114,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                   : `UNLOCKED KEYS (${unlockedProviderIds.length})`}
               </div>
               {unlockedProviderIds.length === 0 ? (
-                <p className="modal-desc">No keys loaded yet. Unlock a vault in Tab 1 or add a provider key above.</p>
+                <p className="modal-desc">No keys loaded yet. Unlock your key vault in Tab 1 or add an API key above.</p>
               ) : (
                 <div className="list-stack" style={{ marginTop: 8 }}>
                   {unlockedProviderIds.map((pid) => {
@@ -1011,7 +1209,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                     setBusy(true);
                     await onRefreshCatalog();
                     setBusy(false);
-                    setStatus({ ok: true, msg: 'Synced live Yantra Kosh catalog & OpenRouter models.' });
+                    setStatus({ ok: true, msg: 'Synced live AI model catalog & OpenRouter models.' });
                   }}
                 >
                   ↻ Sync Models
@@ -1022,7 +1220,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                   disabled={busy}
                   onClick={handleSaveProcessMap}
                 >
-                  {processDirty ? '✓ Save Process Map' : '✓ Save & Sync Map'}
+                  {processDirty ? '✓ Save AI Routing' : '✓ Save & Sync Routing'}
                 </button>
               </div>
             </div>
@@ -1122,7 +1320,7 @@ export const KoshModal: React.FC<KoshModalProps> = ({
                   disabled={busy}
                   onClick={handleSaveProcessMap}
                 >
-                  ✓ Save Process Map{googleDriveActive ? ' & Sync to Drive' : ''}
+                  ✓ Save AI Routing{googleDriveActive ? ' & Sync to Drive' : ''}
                 </button>
               </div>
             </div>

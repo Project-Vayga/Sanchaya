@@ -122,7 +122,7 @@ export const ShrutiRecorder: React.FC<ShrutiRecorderProps> = ({
         // Transcribe via Yantra Kosh (Sarvam Saaras v4 Codemix / Groq / OpenAI Whisper) if unlocked
         if (hasKoshStt) {
           setTranscribing(true);
-          setStatusMsg('Transcribing via Yantra Kosh…');
+          setStatusMsg('Transcribing via AI…');
           try {
             const res = await koshTranscribeShrutiAudio(blob, koshPrefs, koshSession);
             setTranscript(res.transcript);
@@ -132,7 +132,7 @@ export const ShrutiRecorder: React.FC<ShrutiRecorderProps> = ({
             const fallback = liveSpeechBufRef.current.trim();
             setTranscript(fallback || `Spoken reflection (${dur}s) — edit transcript if needed`);
             setEngineUsed(fallback ? 'Device Speech' : 'Audio Note');
-            setStatusMsg('Kosh STT unavailable — saved audio with device transcript.');
+            setStatusMsg('AI transcription unavailable — saved audio with device transcript.');
           }
           setTranscribing(false);
         } else {
@@ -211,7 +211,7 @@ export const ShrutiRecorder: React.FC<ShrutiRecorderProps> = ({
           {recording ? `■ Stop (${elapsedSec}s / 30s)` : '🎙 Record Reflection'}
         </button>
         <span className="row-meta" style={{ color: '#c8c2b8' }}>
-          {hasKoshStt ? `Kosh · ${sttProvider}/${sttBinding.modelId}` : 'Device Mic ($0)'}
+          {hasKoshStt ? `AI · ${sttProvider}/${sttBinding.modelId}` : 'Device Mic ($0)'}
         </span>
       </div>
 

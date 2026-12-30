@@ -88,7 +88,11 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.util.Base64;
 import android.util.TypedValue;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.FileOutputStream;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -382,6 +386,50 @@ public class MainActivity extends BridgeActivity {
         public void openCaptureBrowser(final String url) {
             runOnUiThread(() -> showCaptureBrowserDialog(url));
         }
+
+        @JavascriptInterface
+        public void shareText(final String title, final String text) {
+            runOnUiThread(() -> {
+                try {
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType("text/plain");
+                    if (title != null && !title.isEmpty()) sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
+                    Intent chooser = Intent.createChooser(sendIntent, title != null && !title.isEmpty() ? title : "Share");
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(chooser);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void shareFile(final String base64Data, final String fileName, final String mimeType, final String title) {
+            runOnUiThread(() -> {
+                try {
+                    byte[] bytes = Base64.decode(base64Data != null ? base64Data : "", Base64.DEFAULT);
+                    File shareDir = new File(getCacheDir(), "shared");
+                    if (!shareDir.exists()) shareDir.mkdirs();
+                    String safeName = (fileName != null && !fileName.trim().isEmpty())
+                        ? fileName.replaceAll("[^A-Za-z0-9._-]", "_")
+                        : "sanchaya-share.pdf";
+                    File outFile = new File(shareDir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    String authority = getPackageName() + ".fileprovider";
+                    Uri uri = FileProvider.getUriForFile(MainActivity.this, authority, outFile);
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType(mimeType != null && !mimeType.isEmpty() ? mimeType : "application/pdf");
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                    if (title != null && !title.isEmpty()) sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                    sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(sendIntent, title != null && !title.isEmpty() ? title : "Share Material");
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(chooser);
+                } catch (Exception ignored) {}
+            });
+        }
     }
 
     private void captureIncomingIntent(Intent intent) {
@@ -454,6 +502,18 @@ public class MainActivity extends BridgeActivity {
 `;
   fs.writeFileSync(mainActivityPath, mainJava, 'utf8');
   console.log('Patched MainActivity.java with Chrome Custom Tabs, In-App Capture WebView, WindowInsets & Share Sheet.');
+}
+
+
+// 3b. Ensure FileProvider res/xml/file_paths.xml exposes cache/shared/ for outward OS file sharing
+const filePathsXml = path.join('android', 'app', 'src', 'main', 'res', 'xml', 'file_paths.xml');
+if (fs.existsSync(filePathsXml)) {
+  let xml = fs.readFileSync(filePathsXml, 'utf8');
+  if (!xml.includes('shared_cache')) {
+    xml = xml.replace('</paths>', '    <cache-path name="shared_cache" path="shared/" />\n</paths>');
+    fs.writeFileSync(filePathsXml, xml, 'utf8');
+    console.log('Added shared_cache path to res/xml/file_paths.xml for outward OS sharing.');
+  }
 }
 
 // 4. Copy Sanchaya app icon into Android mipmap resources if available

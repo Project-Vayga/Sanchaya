@@ -103,11 +103,11 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
               <div className="kosh-box" style={{ textAlign: 'center', padding: '20px 16px' }}>
                 <div className="section-kicker">NO READING BRIEF YET</div>
                 <p className="modal-desc" style={{ margin: '8px 0 14px' }}>
-                  Generate a concise 2–3 sentence overview and key takeaways via Yantra Kosh (saved permanently offline in your vault), or write your own brief manually.
+                  Generate a concise 2–3 sentence overview and key takeaways via AI (saved permanently offline in your vault), or write your own brief manually.
                 </p>
                 <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <button type="button" className="primary-btn" onClick={handleGenerate} disabled={busy}>
-                    {busy ? 'Generating Brief…' : koshUnlocked ? '✦ Generate Summary via Kosh' : '🔑 Unlock Kosh to Summarize'}
+                    {busy ? 'Generating Brief…' : koshUnlocked ? '✦ Generate AI Summary' : '🔑 Unlock AI Keys to Summarize'}
                   </button>
                   <button type="button" className="pill" onClick={enterEdit} disabled={busy}>
                     ✎ Write Manually
@@ -122,7 +122,7 @@ export const SummaryModal: React.FC<SummaryModalProps> = ({
               <div className="modal-foot">
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button type="button" className="pill" onClick={handleGenerate} disabled={busy}>
-                    {busy ? 'Refreshing…' : '↻ Regenerate via Kosh'}
+                    {busy ? 'Refreshing…' : '↻ Regenerate AI Summary'}
                   </button>
                   <button type="button" className="pill" onClick={enterEdit} disabled={busy}>
                     ✎ Edit Brief

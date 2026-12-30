@@ -5,6 +5,7 @@ import type {
   MandalaNode,
   ManthanCard,
   NoteItem,
+  PageBookmark,
   SanchayaItem,
   ShrutiVoiceNote,
   SketchNoteItem,
@@ -321,6 +322,7 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
   const secondary = primary === local ? remote : local;
 
   const mergedHighlights = unionById<HighlightItem>(primary.highlights, secondary.highlights);
+  const mergedPageBookmarks = unionById<PageBookmark>(primary.pageBookmarks, secondary.pageBookmarks);
   const mergedNotes = unionById<NoteItem>(primary.notes, secondary.notes);
   const mergedSketchNotes = unionById<SketchNoteItem>(primary.sketchNotes, secondary.sketchNotes);
   const mergedShrutiNotes = unionById<ShrutiVoiceNote>(primary.shrutiNotes, secondary.shrutiNotes);
@@ -367,6 +369,7 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
     storage,
     lastOpenedAt: latestOpened,
     lastReadAt: latestRead || undefined,
+    lastReadDevice: progressWinner.lastReadDevice || primary.lastReadDevice || secondary.lastReadDevice,
     contentUpdatedAt: latestContentEdit || undefined,
     updatedAt: latestContentEdit || latestOpened,
     readerOverrides: mergedOverrides,
@@ -388,6 +391,7 @@ function mergeTwoItems(local: SanchayaItem, remote: SanchayaItem, hasLocalBinary
           : local.summary
         : primary.summary || secondary.summary,
     highlights: mergedHighlights,
+    pageBookmarks: mergedPageBookmarks,
     notes: mergedNotes,
     sketchNotes: mergedSketchNotes,
     shrutiNotes: mergedShrutiNotes,

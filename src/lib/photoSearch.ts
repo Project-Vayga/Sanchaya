@@ -48,7 +48,7 @@ async function searchUnsplash(query: string, accessKey: string, limit = 18): Pro
       Accept: 'application/json',
     });
     if (!res.ok) {
-      if (res.status === 401) return { results: [], error: 'Unsplash Access Key rejected (401). Make sure you saved the Access Key (not Secret Key) in 🔑 Yantra Kosh.' };
+      if (res.status === 401) return { results: [], error: 'Unsplash Access Key rejected (401). Make sure you saved the Access Key (not Secret Key) in 🔑 AI Keys.' };
       if (res.status === 403) return { results: [], error: 'Unsplash hourly rate limit reached (50 req/hr Demo tier). Showing Openverse/Wikimedia fallback for now.' };
       return { results: [], error: `Unsplash search returned HTTP ${res.status}.` };
     }

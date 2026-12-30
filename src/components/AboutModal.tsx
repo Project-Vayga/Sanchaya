@@ -114,7 +114,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
           <div className="about-body">
             <div className="about-card">
               <div className="section-kicker" style={{ color: 'var(--terracotta)', marginBottom: 6 }}>
-                VAYGA · PROJECT SUTRA
+                SANCHAYA STUDIO
               </div>
               <p className="modal-desc" style={{ margin: 0, color: 'var(--ink)' }}>
                 <strong>Sanchaya</strong> (<em>संचय</em> — mindful gathering) is an offline-first reading room, research vault,
@@ -163,8 +163,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                     : 'Local-Only Vault'}
                   {' · '}
                   {koshAccessMode === 'locked'
-                    ? 'Kosh Locked'
-                    : `Kosh ${koshAccessMode === 'owned' ? 'Unlocked' : 'Shared'} (${koshKeyCount} keys)`}
+                    ? 'AI Keys Locked'
+                    : `AI Keys ${koshAccessMode === 'owned' ? 'Unlocked' : 'Shared'} (${koshKeyCount})`}
                 </strong>
                 {lastSyncedAt && (
                   <div className="row-meta" style={{ marginTop: 2 }}>
@@ -175,7 +175,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             </div>
 
             <p className="row-meta" style={{ marginTop: 12, textAlign: 'center' }}>
-              Your library, highlights, sketches, and encrypted Yantra Kosh keys stay 100% under your control—zero vendor lock-in.
+              Your library, highlights, sketches, and encrypted AI keys stay 100% under your control—zero vendor lock-in.
             </p>
           </div>
         )}
@@ -205,7 +205,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             <section className="manual-section">
               <h3>3. Annotate — Highlights, Sketches &amp; Shruti Voice</h3>
               <ul>
-                <li><strong>Exact-Word Highlights &amp; Notes:</strong> Drag to select any passage to highlight or underline in Amber, Sage, Indigo, or Terracotta, attach a margin note, or ask Yantra Kosh for an instant definition or translation.</li>
+                <li><strong>Exact-Word Highlights &amp; Notes:</strong> Drag to select any passage to highlight or underline in Amber, Sage, Indigo, or Terracotta, attach a margin note, or use AI Lookup for an instant definition or translation.</li>
                 <li><strong>Page Ink &amp; Sketchpad:</strong> Use the pen/highlighter directly on PDFs and articles, or open the clean Sketchpad canvas inside Notes to draw freehand diagrams with your stylus.</li>
                 <li><strong>Shruti Spoken Reflections (🎙):</strong> Record voice thoughts inside any article or PDF; Sanchaya transcribes them (supporting English + Hindi codemix via Sarvam or OpenAI/Gemini) and includes them in exports.</li>
               </ul>
@@ -221,10 +221,10 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             </section>
 
             <section className="manual-section">
-              <h3>5. Yantra Kosh (🔑) &amp; Google Drive Sync (●)</h3>
+              <h3>5. Account, Google Drive Sync &amp; AI Keys</h3>
               <ul>
                 <li><strong>Google Drive Live Sync:</strong> Connects to <code>My Drive/Sanchaya/</code> to sync shelves, bookmarks, formatted articles, per-article Aa overrides, highlights, and reading checkpoints. Heavy PDFs/EPUBs upload once and download on demand.</li>
-                <li><strong>Yantra Kosh:</strong> Unlock your encrypted <code>.yantra-vault</code> (from Google Drive or local file) or redeem a shared invite to power auto-tagging, summaries, formatting, covers, Shruti transcription, and Manthan synthesis.</li>
+                <li><strong>Account &amp; AI Keys:</strong> Sign in with Google to sync your library and automatically detect your encrypted Key Vault (or redeem a shared invite) to power AI formatting, summaries, auto-tagging, covers, voice narration, and Manthan synthesis.</li>
               </ul>
             </section>
           </div>

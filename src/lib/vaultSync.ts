@@ -12,7 +12,7 @@ export const PROVIDER_DEFAULTS: Record<CloudProvider, { label: string; defaultPa
   google: {
     label: 'Google Drive (Live Sync)',
     defaultPath: 'My Drive/Sanchaya/',
-    note: 'Live cross-device sync via Google Drive (top-level sibling to YantraVault). Heavy PDFs/EPUBs sync on-demand.',
+    note: 'Live cross-device sync via Google Drive (private My Drive/Sanchaya/ folder). Heavy PDFs/EPUBs sync on-demand.',
     live: true,
   },
   microsoft: {

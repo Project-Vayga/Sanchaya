@@ -122,7 +122,7 @@ function resolveBinding(
   if (!apiKey) {
     const unlockedIds = Object.keys(session.keys).filter((k) => Boolean(session.keys[k]));
     if (unlockedIds.length === 0) {
-      throw new Error('Yantra Kosh is locked. Tap 🔑 Yantra Kosh to unlock your .yantra-vault or redeem a shared invite.');
+      throw new Error('AI Keys are locked. Open Account & AI Keys to unlock your key vault or redeem a shared invite.');
     }
     const textPreferred = unlockedIds.filter((id) => !NON_TEXT_PROVIDERS.has(id));
     providerId = textPreferred[0] || unlockedIds[0];
@@ -280,7 +280,7 @@ async function executeSingleTextCall(
       rawOrigin && !rawOrigin.includes('localhost')
         ? rawOrigin
         : 'https://project-vayga.github.io/Sanchaya/';
-    headers['X-Title'] = 'Sanchaya - Yantra Kosh';
+    headers['X-Title'] = 'Sanchaya';
     if (allowReasoningHint) {
       bodyObj.reasoning = { effort: 'none', exclude: true };
     }
@@ -425,7 +425,7 @@ async function runTextProcess(
     break;
   }
 
-  throw primaryError || new Error(`Kosh ${processId} failed.`);
+  throw primaryError || new Error(`AI ${processId} failed.`);
 }
 
 const SVG_ART_INSTRUCTIONS = [
@@ -446,7 +446,7 @@ export async function koshAutoTagAndDescribe(
   const sys = [
     'You categorize study materials in Sanchaya into domain/subject Shelves.',
     'Return ONLY a strict JSON object: {"tags": ["Subject1", "Subject2"], "description": "One crisp editorial sentence (max 110 chars) explaining what this material covers — NEVER repeat the title verbatim."}.',
-    'TAG RULES: Use 1 to 3 concise Title-Case SUBJECT/TOPIC tags (e.g., "AI Strategy", "Yantra OS", "Creator Economy", "Semiconductors", "Cyber Defense").',
+    'TAG RULES: Use 1 to 3 concise Title-Case SUBJECT/TOPIC tags (e.g., "AI Strategy", "Product Systems", "Creator Economy", "Semiconductors", "Cyber Defense").',
     'FORBIDDEN TAGS: Never output format or generic words like "Reading Room", "Technical Specification", "PDF", "Document", "Article", "Video", "General", "Note", or "Unsorted".',
   ].join(' ');
 
@@ -490,7 +490,7 @@ export async function koshGenerateBespokeSvgCover(
   const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session, 900);
   const uri = sanitizeAiSvgToDataUri(raw);
   if (!uri) {
-    throw new Error('Model did not return valid vector SVG shapes. Try again or pick another text model in Yantra Kosh.');
+    throw new Error('Model did not return valid vector SVG shapes. Try again or pick another text model in AI Keys → AI Routing.');
   }
   return uri;
 }
@@ -555,6 +555,42 @@ export async function koshBundleImportEnrich(params: {
   }
 }
 
+function countProseWords(text: string): number {
+  const cleaned = text.replace(/\[(?:IMG|TABLE|CODE|VIDEO)_\d+\]|\[(?:h1|h2|h3|p|blockquote|li|hr)\]/gi, ' ');
+  const m = cleaned.match(/[A-Za-z0-9\u0900-\u097F]+/g);
+  return m ? m.length : 0;
+}
+
+function parseFormattedBlocksJson(raw: string): { blocks: ContentBlock[]; description?: string; cleanJson: boolean } {
+  const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const fullMatch = stripped.match(/\{[\s\S]*\}/);
+  if (fullMatch) {
+    try {
+      const parsed = JSON.parse(fullMatch[0]) as { blocks?: ContentBlock[]; description?: string };
+      if (parsed && Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
+        return { blocks: parsed.blocks, description: parsed.description?.trim(), cleanJson: true };
+      }
+    } catch {
+      // Fall through to salvage inspection
+    }
+  }
+
+  const salvaged: ContentBlock[] = [];
+  const blkRe = /\{\s*"type"\s*:\s*"(h1|h2|h3|p|blockquote|li|hr)"(?:\s*,\s*"text"\s*:\s*"((?:\\.|[^"\\])*)")?\s*\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = blkRe.exec(stripped)) !== null) {
+    const bType = m[1] as ContentBlock['type'];
+    const bText = m[2] ? m[2].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\') : undefined;
+    salvaged.push(bType === 'hr' ? { type: 'hr' } : { type: bType, text: bText });
+  }
+  const descM = stripped.match(/"description"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  return {
+    blocks: salvaged,
+    description: descM ? descM[1].replace(/\\"/g, '"').trim() : undefined,
+    cleanJson: false,
+  };
+}
+
 export async function koshCleanFormatBlocks(
   title: string,
   blocks: ContentBlock[],
@@ -598,48 +634,70 @@ export async function koshCleanFormatBlocks(
     }
   }
 
-  const textPayload = serializedLines.join('\n').slice(0, 20000);
+  // Split long articles into ~5,800-char chunks along paragraph/section boundaries so NO article is ever cut off!
+  const CHUNK_CHAR_LIMIT = 5800;
+  const chunks: string[][] = [];
+  let curChunk: string[] = [];
+  let curLen = 0;
+  for (const line of serializedLines) {
+    const addLen = line.length + 1;
+    if (curChunk.length > 0 && curLen + addLen > CHUNK_CHAR_LIMIT) {
+      chunks.push(curChunk);
+      curChunk = [];
+      curLen = 0;
+    }
+    curChunk.push(line);
+    curLen += addLen;
+  }
+  if (curChunk.length > 0) chunks.push(curChunk);
+
   const presetClause = preset
     ? ` STANDARD FORMAT PRESET ("${preset.name}"): ${preset.rules.instructions}`
     : '';
 
   const sys =
-    `You are Sanchaya’s calm editorial formatter. Remove leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs/lists WITHOUT summarizing or deleting the author’s substance.${presetClause} NEVER modify or rewrite code or media — keep every [IMG_n], [TABLE_n], [CODE_n], and [VIDEO_n] placeholder token verbatim in its exact position as {"type":"p","text":"[TOKEN]"}. Return ONLY valid JSON (no markdown fences): {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.`;
-  const user = `Title: ${title}\n\nRaw Clipped Blocks:\n${textPayload}`;
+    `You are Sanchaya’s calm editorial formatter. Remove ONLY leftover web clutter (subscribe prompts, cookie banners, navigation links, share bars) and repair broken headings/paragraphs/lists. CRITICAL INTEGRITY RULE: Preserve 100% of the author’s sentences, facts, arguments, and details verbatim—NEVER summarize, condense, abridge, or drop paragraphs.${presetClause} NEVER modify or rewrite code or media — keep every [IMG_n], [TABLE_n], [CODE_n], and [VIDEO_n] placeholder token verbatim in its exact position as {"type":"p","text":"[TOKEN]"}. Return ONLY valid JSON (no markdown fences): {"description": "1-sentence blurb max 110 chars", "blocks": [{"type": "h1|h2|h3|p|blockquote|li|hr", "text": "..."}]}.`;
 
-  const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 4096, opts);
-  const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const combinedRawBlocks: ContentBlock[] = [];
+  let firstDescription: string | undefined;
 
-  let parsed: { blocks?: ContentBlock[]; description?: string } | null = null;
-  const fullMatch = stripped.match(/\{[\s\S]*\}/);
-  if (fullMatch) {
-    try {
-      parsed = JSON.parse(fullMatch[0]) as { blocks?: ContentBlock[]; description?: string };
-    } catch {
-      parsed = null;
+  for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+    if (opts?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
     }
-  }
-
-  if (!parsed || !Array.isArray(parsed.blocks) || parsed.blocks.length === 0) {
-    const salvaged: ContentBlock[] = [];
-    const blkRe = /\{\s*"type"\s*:\s*"(h1|h2|h3|p|blockquote|li|hr)"(?:\s*,\s*"text"\s*:\s*"((?:\\.|[^"\\])*)")?\s*\}/g;
-    let m: RegExpExecArray | null;
-    while ((m = blkRe.exec(stripped)) !== null) {
-      const bType = m[1] as ContentBlock['type'];
-      const bText = m[2] ? m[2].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\') : undefined;
-      salvaged.push(bType === 'hr' ? { type: 'hr' } : { type: bType, text: bText });
+    const chunkLines = chunks[cIdx];
+    const chunkPayload = chunkLines.join('\n');
+    const chunkWords = countProseWords(chunkPayload);
+    if (chunks.length > 1) {
+      opts?.onProgress?.(`Formatting section ${cIdx + 1} of ${chunks.length}…`);
     }
-    const descM = stripped.match(/"description"\s*:\s*"((?:\\.|[^"\\])*)"/);
-    if (salvaged.length > 0) {
-      parsed = {
-        description: descM ? descM[1].replace(/\\"/g, '"') : undefined,
-        blocks: salvaged,
-      };
-    }
-  }
+    const partHeader = chunks.length > 1 ? ` (Section ${cIdx + 1} of ${chunks.length} — return ALL blocks from this section completely)` : '';
+    const user = `Title: ${title}${partHeader}\n\nRaw Clipped Blocks:\n${chunkPayload}`;
 
-  if (!parsed || !Array.isArray(parsed.blocks) || parsed.blocks.length === 0) {
-    throw new Error('AI model did not return valid formatted blocks. Try ✦ Quick Format ($0) or switch your Formatting model in Yantra Kosh.');
+    const raw = await runTextProcess('formatting', sys, user, catalog, prefs, session, 8192, opts);
+    const parsed = parseFormattedBlocksJson(raw);
+
+    if (parsed.blocks.length === 0) {
+      throw new Error('AI model did not return valid formatted blocks. Try ✦ Quick Format ($0) or switch your Formatting model in AI Keys.');
+    }
+
+    const outWords = countProseWords(parsed.blocks.map((b) => b.text || '').join(' '));
+    // Strict anti-truncation integrity guard: reject silently shortened or mid-stream truncated output!
+    if (chunkWords >= 60 && outWords < Math.round(chunkWords * 0.78)) {
+      throw new Error(
+        `Blocked truncated AI output on section ${cIdx + 1}/${chunks.length} (${outWords} of ${chunkWords} words returned). Your original text is untouched — try another model in AI Keys → AI Routing or use ✦ Quick Format ($0).`
+      );
+    }
+    if (!parsed.cleanJson && chunkWords >= 60 && outWords < Math.round(chunkWords * 0.9)) {
+      throw new Error(
+        `AI response cut off mid-stream on section ${cIdx + 1}/${chunks.length}. Your original text is untouched — try another model or ✦ Quick Format ($0).`
+      );
+    }
+
+    if (cIdx === 0 && parsed.description) {
+      firstDescription = parsed.description;
+    }
+    combinedRawBlocks.push(...parsed.blocks);
   }
 
   const usedImgs = new Set<string>();
@@ -649,7 +707,7 @@ export async function koshCleanFormatBlocks(
   const validTypes = new Set<ContentBlock['type']>(['h1', 'h2', 'h3', 'p', 'blockquote', 'li', 'hr']);
 
   const restored: ContentBlock[] = [];
-  for (const b of parsed.blocks) {
+  for (const b of combinedRawBlocks) {
     if (!b) continue;
     const rawTxt = (b.text || '').trim();
     const imgTok = rawTxt.match(/^\[(IMG_\d+)\]$/);
@@ -698,7 +756,7 @@ export async function koshCleanFormatBlocks(
   const missingTables = Array.from(tableMap.entries()).filter(([k]) => !usedTables.has(k)).map(([, v]) => v);
   if (missingTables.length > 0) restored.push(...missingTables);
 
-  return { blocks: restored, description: parsed.description?.trim() };
+  return { blocks: restored, description: firstDescription };
 }
 
 /**
@@ -780,7 +838,7 @@ export async function koshGenerateRasterCoverArt(
   };
   if (providerId === 'openrouter') {
     headers['HTTP-Referer'] = typeof window !== 'undefined' ? window.location.origin : 'https://project-vayga.github.io/Sanchaya/';
-    headers['X-Title'] = 'Sanchaya · Yantra Kosh';
+    headers['X-Title'] = 'Sanchaya';
   }
 
   const preferChatImages = /gemini|nano-banana|gpt-5-image|gpt-4o/i.test(modelId);
@@ -957,7 +1015,7 @@ export async function koshGenerateMaterialSummary(
   const raw = await runTextProcess('tagging', sys, user, catalog, prefs, session, 950);
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) {
-    throw new Error('Summary model did not return structured JSON. Try again or pick a Flash/Mini model in Yantra Kosh.');
+    throw new Error('Summary model did not return structured JSON. Try again or pick a Flash/Mini model in AI Keys → AI Routing.');
   }
   const parsed = JSON.parse(match[0]) as { overview?: string; takeaways?: unknown; blurb?: string };
   const overview = String(parsed.overview || '').trim();
@@ -1126,7 +1184,7 @@ export async function koshSynthesizeSpeech(
   if (providerId === 'google') {
     const apiKey = session.keys.google;
     if (!apiKey) {
-      throw new Error('Unlock a Google Gemini key in 🔑 Yantra Kosh (or map Read-Aloud TTS to Sarvam / Device Voice in Process Map).');
+      throw new Error('Unlock a Google Gemini key in AI Keys (or switch Read-Aloud Voice to Sarvam / Device Voice in AI Routing).');
     }
     const chosenModel = modelId || 'gemini-3.8-flash-lite-tts';
     const validVoice = GEMINI_TTS_VOICES.some((v) => v.id === voiceSpeaker) ? voiceSpeaker! : 'Kore';
@@ -1199,7 +1257,7 @@ export async function koshSynthesizeSpeech(
   if (providerId === 'sarvam') {
     const sarvamKey = session.keys.sarvam;
     if (!sarvamKey) {
-      throw new Error('Unlock a Sarvam AI key in 🔑 Yantra Kosh (or switch Read-Aloud TTS in Process Map).');
+      throw new Error('Unlock a Sarvam AI key in AI Keys (or switch Read-Aloud Voice in AI Routing).');
     }
     const langCode = lang === 'hi' ? 'hi-IN' : 'en-IN';
     const requestedModel = modelId === 'bulbul:v3' ? 'bulbul:v3' : 'bulbul:v4-flash';
@@ -1251,7 +1309,7 @@ export async function koshSynthesizeSpeech(
     }
   }
 
-  throw new Error(`TTS provider "${providerId}" is not supported yet — switch Read-Aloud Narration (TTS) in 🔑 Yantra Kosh → 3. Process Map.`);
+  throw new Error(`TTS provider "${providerId}" is not supported yet — switch Read-Aloud Narration (TTS) in AI Keys → AI Routing.`);
 }
 
 /**
@@ -1275,7 +1333,7 @@ export async function koshTranscribeShrutiAudio(
   // 1. Sarvam AI (Saaras v4 / Saaras v3 / Dictate v1)
   if (providerId === 'sarvam') {
     if (!session.keys.sarvam) {
-      throw new Error('Sarvam key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+      throw new Error('Sarvam key not unlocked — add it in AI Keys or switch Voice Notes in AI Routing.');
     }
     const chosenModel = modelId || 'saaras:v4';
     const fd = new FormData();
@@ -1309,7 +1367,7 @@ export async function koshTranscribeShrutiAudio(
   // 2. Google Gemini Audio Transcription (gemini-3.8-flash / gemini-3.5-transcribe / gemini-3.5-flash-lite)
   if (providerId === 'google') {
     if (!session.keys.google) {
-      throw new Error('Google Gemini key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+      throw new Error('Google Gemini key not unlocked — add it in AI Keys or switch Voice Notes in AI Routing.');
     }
     const chosenModel = modelId || 'gemini-3.8-flash';
     const b64Audio = await blobToBase64Raw(audioBlob);
@@ -1369,7 +1427,7 @@ export async function koshTranscribeShrutiAudio(
   // 3. Groq Whisper
   if (providerId === 'groq') {
     if (!session.keys.groq) {
-      throw new Error('Groq key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+      throw new Error('Groq key not unlocked — add it in AI Keys or switch Voice Notes in AI Routing.');
     }
     const chosenModel = modelId || 'whisper-large-v3-turbo';
     const fd = new FormData();
@@ -1398,7 +1456,7 @@ export async function koshTranscribeShrutiAudio(
   // 4. OpenAI Whisper
   if (providerId === 'openai') {
     if (!session.keys.openai) {
-      throw new Error('OpenAI key not unlocked — add it in Kosh or switch Shruti STT in Process Map.');
+      throw new Error('OpenAI key not unlocked — add it in AI Keys or switch Voice Notes in AI Routing.');
     }
     const chosenModel = modelId || 'whisper-1';
     const fd = new FormData();
@@ -1424,7 +1482,7 @@ export async function koshTranscribeShrutiAudio(
     throw new Error('OpenAI Whisper returned an empty transcript.');
   }
 
-  throw new Error(`STT provider "${providerId}" is not supported yet — switch Shruti STT in 🔑 Yantra Kosh → 3. Process Map.`);
+  throw new Error(`STT provider "${providerId}" is not supported yet — switch Voice Notes (STT) in AI Keys → AI Routing.`);
 }
 
 /**
@@ -1475,7 +1533,7 @@ export async function koshGenerateManthanSynthesis(
   const raw = await runTextProcess('synthesis', sys, user, catalog, prefs, session, 1400);
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) {
-    throw new Error('Manthan synthesis model did not return structured JSON. Try again or pick another synthesis model in Yantra Kosh.');
+    throw new Error('Manthan synthesis model did not return structured JSON. Try again or pick another synthesis model in AI Keys → AI Routing.');
   }
   const parsed = JSON.parse(match[0]) as { cards?: Array<{ title?: string; summary?: string; sourceTags?: unknown }> };
   const list = Array.isArray(parsed.cards) ? parsed.cards : [];

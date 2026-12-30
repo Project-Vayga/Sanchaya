@@ -83,7 +83,7 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
       onOpenKosh();
       return;
     }
-    setBusyMsg('Asking Yantra Kosh for topic tags & summary…');
+    setBusyMsg('Generating AI topic tags & summary…');
     setStatusMsg(null);
     try {
       const noteText = (item.notes || []).map((n) => n.text).join('\n');
@@ -205,7 +205,7 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
                   disabled={Boolean(busyMsg)}
                   onClick={handleSuggestTags}
                 >
-                  ✦ Suggest via Kosh
+                  ✦ AI Suggest
                 </button>
               </div>
 
@@ -228,7 +228,7 @@ export const EditMaterialModal: React.FC<EditMaterialModalProps> = ({
 
               {suggestedTags.length > 0 && (
                 <div style={{ marginTop: 4 }}>
-                  <div className="row-meta" style={{ marginBottom: 4 }}>Kosh suggestions (tap to accept):</div>
+                  <div className="row-meta" style={{ marginBottom: 4 }}>AI suggestions (tap to accept):</div>
                   <div className="tag-cloud" style={{ margin: 0 }}>
                     {suggestedTags.map((st) => (
                       <button

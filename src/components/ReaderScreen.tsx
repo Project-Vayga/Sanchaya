@@ -9,6 +9,7 @@ import type {
   KoshCatalog,
   KoshPrefs,
   KoshRuntimeSession,
+  PageBookmark,
   PageLayoutMode,
   PaperTheme,
   PdfFitMode,
@@ -30,6 +31,7 @@ import { PdfPageCanvas, type PdfDocHandle } from './PdfPageCanvas';
 import { SketchpadCanvas } from './SketchpadCanvas';
 import { ShrutiRecorder } from './ShrutiRecorder';
 import { ZipInspectorModal } from './ZipInspectorModal';
+import { HighlightsModal } from './HighlightsModal';
 
 export interface ReadingCheckpoint {
   page?: number;
@@ -37,6 +39,7 @@ export interface ReadingCheckpoint {
   blockIndex?: number;
   scrollRatio?: number;
   progress: number;
+  deviceLabel?: string;
 }
 
 interface ReaderScreenProps {
@@ -87,6 +90,11 @@ interface ReaderScreenProps {
   onGenerateSvgCover: () => Promise<void>;
   onAttachOfflineVideo: (file: File) => Promise<void>;
   onMarkVideoBlockOffline?: (blockIndex: number, blobKey: string) => void;
+  deviceLabel?: string;
+  onAddPageBookmark: (bm: Omit<PageBookmark, 'id' | 'createdAt'>) => void;
+  onDeletePageBookmark: (bookmarkId: string) => void;
+  onCreatePlainNoteFromHighlights: (title: string, body: string) => void;
+  onOpenShare: () => void;
   onOpenSummary: () => void;
   onOpenEditMaterial: () => void;
   onOpenFormatter: () => void;
@@ -275,6 +283,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onGenerateSvgCover,
   onAttachOfflineVideo,
   onMarkVideoBlockOffline,
+  deviceLabel,
+  onAddPageBookmark,
+  onDeletePageBookmark,
+  onCreatePlainNoteFromHighlights,
+  onOpenShare,
   onOpenSummary,
   onOpenEditMaterial,
   onOpenFormatter,
@@ -346,6 +359,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [voiceParaIdx, setVoiceParaIdx] = useState<number>(-1);
   const [pdfOutline, setPdfOutline] = useState<Array<{ title: string; pageNumber: number; level: number }>>([]);
   const [zipInspectEntry, setZipInspectEntry] = useState<string | null>(null);
+  const [highlightsModalOpen, setHighlightsModalOpen] = useState(false);
+  const [scrollPct, setScrollPct] = useState(0);
+  const [remoteResumeBanner, setRemoteResumeBanner] = useState<{
+    page?: number;
+    blockIndex?: number;
+    scrollRatio?: number;
+    progress: number;
+    device?: string;
+  } | null>(null);
+  const userNavigatedRef = useRef<boolean>(false);
+  const initialLastReadAtRef = useRef<string>(item.lastReadAt || '');
+  const lastSwipeEndedAtRef = useRef<number>(0);
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const voiceRunIdRef = useRef<number>(0);
   const restoredModeKeyRef = useRef<string>('');
@@ -403,6 +428,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const useTwoCol = !isMediaOnly && (prefs.layout === '2-page' || (prefs.layout === 'auto' && isLandscapeTablet));
   const isPaginatedReflow = !showOriginalPdf && !isMediaOnly && prefs.readingFlow === 'paginated';
   const curlEnabled = showOriginalPdf || isPaginatedReflow;
+  const isPdfFullScreen = showOriginalPdf && Boolean(prefs.pdfFullScreen);
 
   const editingHighlight = useMemo(
     () => (editingHighlightId ? item.highlights.find((h) => h.id === editingHighlightId) || null : null),
@@ -427,6 +453,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setSelectionState(null);
     restoredModeKeyRef.current = '';
     lastScrollSnapshotRef.current = null;
+    userNavigatedRef.current = false;
+    initialLastReadAtRef.current = item.lastReadAt || '';
+    setRemoteResumeBanner(null);
+    setScrollPct(0);
   }, [item.id]);
 
   useEffect(() => {
@@ -444,15 +474,19 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     if (!el) return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 40 && rect.height > 40) {
-        setStageDims({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+      const cs = window.getComputedStyle(el);
+      const pt = parseFloat(cs.paddingTop) || 0;
+      const pb = parseFloat(cs.paddingBottom) || 0;
+      const innerH = Math.floor(rect.height - pt - pb);
+      if (rect.width > 40 && innerH > 40) {
+        setStageDims({ w: Math.floor(rect.width), h: innerH });
       }
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [isPdfFullScreen, showOriginalPdf, isPaginatedReflow]);
 
   // Load PDF document
   useEffect(() => {
@@ -567,9 +601,17 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       if (restoredModeKeyRef.current !== modeKey) {
         restoredModeKeyRef.current = modeKey;
         let target = 0;
-        if (typeof item.lastScrollRatio === 'number' && item.lastScrollRatio > 0.01) {
+        let resolvedByBlock = false;
+        if (typeof item.lastBlockIndex === 'number' && item.lastBlockIndex > 0) {
+          const blkEl = el.querySelector(`[data-block-idx="${item.lastBlockIndex}"]`) as HTMLElement | null;
+          if (blkEl && reflowStride > 0) {
+            target = Math.floor(blkEl.offsetLeft / reflowStride);
+            resolvedByBlock = true;
+          }
+        }
+        if (!resolvedByBlock && typeof item.lastScrollRatio === 'number' && item.lastScrollRatio > 0.01) {
           target = Math.round(item.lastScrollRatio * Math.max(0, total - 1));
-        } else if (item.lastPage && item.lastPage > 1) {
+        } else if (!resolvedByBlock && item.lastPage && item.lastPage > 1) {
           target = item.lastPage - 1;
         }
         setReflowPage(Math.max(0, Math.min(target, total - 1)));
@@ -642,8 +684,106 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     };
   }, [item.id]);
 
-  // Save checkpoint for Original PDF and Paginated Reflow (debounced so landing frame stays 60fps!)
+  // Detect the first visible paragraph block & opening phrase at the reader's current spot (for cross-device sync & bookmarks)
+  const detectCurrentSpot = (): { blockIndex?: number; snippet?: string; scrollRatio?: number } => {
+    if (showOriginalPdf) {
+      const total = pdfDoc?.numPages || item.totalPages || 1;
+      return {
+        scrollRatio: total > 1 ? Number(((pdfPage - 1) / (total - 1)).toFixed(4)) : 0,
+        snippet: `Page ${pdfPage} of ${total}`,
+      };
+    }
+    if (isPaginatedReflow) {
+      const container = reflowContentRef.current;
+      const total = Math.max(1, reflowTotalPages);
+      const ratio = total > 1 ? Number((reflowPage / (total - 1)).toFixed(4)) : 0;
+      if (!container) return { scrollRatio: ratio };
+      const minX = reflowPage * reflowStride - 16;
+      const blocks = container.querySelectorAll('[data-block-idx]');
+      for (let i = 0; i < blocks.length; i++) {
+        const el = blocks[i] as HTMLElement;
+        if (el.offsetLeft + el.offsetWidth >= minX && el.offsetLeft >= minX - reflowColW * 0.4) {
+          const idx = Number(el.getAttribute('data-block-idx') || 0);
+          const rawTxt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          const words = rawTxt.split(' ').slice(0, 9).join(' ');
+          return { blockIndex: idx, snippet: words || undefined, scrollRatio: ratio };
+        }
+      }
+      return { scrollRatio: ratio };
+    }
+    const stage = stageRef.current;
+    if (!stage) return {};
+    const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+    const ratio = maxScroll > 10 ? Math.min(1, Math.max(0, stage.scrollTop / maxScroll)) : 0;
+    const blocks = stage.querySelectorAll('[data-block-idx]');
+    const threshold = stage.scrollTop + 26;
+    for (let i = 0; i < blocks.length; i++) {
+      const el = blocks[i] as HTMLElement;
+      if (el.offsetTop + el.offsetHeight >= threshold) {
+        const idx = Number(el.getAttribute('data-block-idx') || 0);
+        const rawTxt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        const words = rawTxt.split(' ').slice(0, 9).join(' ');
+        return { blockIndex: idx, snippet: words || undefined, scrollRatio: Number(ratio.toFixed(4)) };
+      }
+    }
+    return { scrollRatio: Number(ratio.toFixed(4)) };
+  };
+
+  // If Google Drive sync finishes AFTER opening this material and brings a newer cross-device checkpoint,
+  // auto-jump if user hasn't navigated yet, or show a quiet one-tap Resume pill!
   useEffect(() => {
+    const incomingTs = item.lastReadAt || '';
+    if (!incomingTs || incomingTs === initialLastReadAtRef.current) return;
+    const incomingMs = Date.parse(incomingTs);
+    const prevMs = Date.parse(initialLastReadAtRef.current || '');
+    if (!Number.isFinite(incomingMs) || (Number.isFinite(prevMs) && incomingMs <= prevMs + 1500)) {
+      return;
+    }
+    initialLastReadAtRef.current = incomingTs;
+    const targetInfo = {
+      page: item.lastPage,
+      blockIndex: item.lastBlockIndex,
+      scrollRatio: item.lastScrollRatio,
+      progress: item.progress,
+      device: item.lastReadDevice,
+    };
+    if (!userNavigatedRef.current) {
+      // Automatically jump to the newer synced location seamlessly!
+      if (showOriginalPdf && pdfDoc && item.lastPage) {
+        setPdfPage(Math.min(Math.max(1, item.lastPage), pdfDoc.numPages));
+      } else if (isPaginatedReflow) {
+        const el = reflowContentRef.current;
+        if (el && typeof item.lastBlockIndex === 'number' && item.lastBlockIndex > 0) {
+          const blkEl = el.querySelector(`[data-block-idx="${item.lastBlockIndex}"]`) as HTMLElement | null;
+          if (blkEl && reflowStride > 0) {
+            setReflowPage(Math.max(0, Math.min(reflowTotalPages - 1, Math.floor(blkEl.offsetLeft / reflowStride))));
+            return;
+          }
+        }
+        if (typeof item.lastScrollRatio === 'number') {
+          setReflowPage(Math.max(0, Math.min(reflowTotalPages - 1, Math.round(item.lastScrollRatio * Math.max(0, reflowTotalPages - 1)))));
+        }
+      } else {
+        const stage = stageRef.current;
+        if (stage) {
+          const blkEl =
+            typeof item.lastBlockIndex === 'number' && item.lastBlockIndex > 0
+              ? (stage.querySelector(`[data-block-idx="${item.lastBlockIndex}"]`) as HTMLElement | null)
+              : null;
+          if (blkEl) stage.scrollTop = Math.max(0, blkEl.offsetTop - 18);
+          else if (typeof item.lastScrollRatio === 'number') {
+            stage.scrollTop = Math.round(item.lastScrollRatio * Math.max(0, stage.scrollHeight - stage.clientHeight));
+          }
+        }
+      }
+      return;
+    }
+    setRemoteResumeBanner(targetInfo);
+  }, [item.lastReadAt, item.lastPage, item.lastBlockIndex, item.lastScrollRatio, item.progress, item.lastReadDevice]);
+
+  // Save checkpoint for Original PDF and Paginated Reflow ONLY after the user actually navigates (never clobbers on mount!)
+  useEffect(() => {
+    if (!userNavigatedRef.current) return;
     let snapshot: ReadingCheckpoint | null = null;
     if (showOriginalPdf && pdfDoc) {
       const total = pdfDoc.numPages;
@@ -652,14 +792,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         totalPages: total,
         scrollRatio: total > 1 ? Number(((pdfPage - 1) / (total - 1)).toFixed(4)) : 0,
         progress: total > 0 ? Math.min(100, Math.round((pdfPage / total) * 100)) : item.progress,
+        deviceLabel,
       };
     } else if (isPaginatedReflow && restoredModeKeyRef.current === `${item.id}:paginated`) {
       const total = Math.max(1, reflowTotalPages);
+      const spot = detectCurrentSpot();
       snapshot = {
         page: reflowPage + 1,
         totalPages: total,
+        blockIndex: spot.blockIndex,
         scrollRatio: total > 1 ? Number((reflowPage / (total - 1)).toFixed(4)) : 0,
         progress: Math.min(100, Math.round(((reflowPage + 1) / total) * 100)),
+        deviceLabel,
       };
     }
     if (!snapshot) return;
@@ -694,11 +838,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       }
     }
 
+    userNavigatedRef.current = true;
     const progress = maxScroll <= 20 ? 100 : Math.min(100, Math.round(ratio * 100));
+    setScrollPct(Math.round(ratio * 100));
     const snapshot: ReadingCheckpoint = {
       blockIndex: topBlockIdx,
       scrollRatio: Number(ratio.toFixed(4)),
       progress,
+      deviceLabel,
     };
     lastScrollSnapshotRef.current = snapshot;
 
@@ -738,6 +885,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   };
 
   const commitPageStep = (dir: 'next' | 'prev') => {
+    userNavigatedRef.current = true;
     if (showOriginalPdf && pdfDoc) {
       setPdfPage((cur) => (dir === 'next' ? computeNextPdfPage(cur) : computePrevPdfPage(cur)));
       if (pdfScrollRef.current) pdfScrollRef.current.scrollTop = 0;
@@ -935,6 +1083,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (sketchMode || curl.active) return;
+    if (Date.now() - lastSwipeEndedAtRef.current < 260) return;
     const sel = window.getSelection()?.toString().trim();
     if (sel && sel.length > 0) return;
 
@@ -951,6 +1100,17 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     const target = e.target as HTMLElement;
     if (target.closest('button, input, video, iframe, a, mark, table, figure, .pdf-hl-rect, .selection-popup, .lookup-card, .inline-summary-card')) return;
 
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relY = e.clientY - rect.top;
+    const relFromBottom = rect.bottom - e.clientY;
+    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+
+    // Full-width top 72px strip ALWAYS toggles HUD and NEVER curls a page accidentally!
+    if (relY <= 72) {
+      setHudVisible((v) => !v);
+      return;
+    }
+
     const now = Date.now();
     if (showOriginalPdf && now - lastTapAtRef.current < 300) {
       lastTapAtRef.current = 0;
@@ -959,12 +1119,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     }
     lastTapAtRef.current = now;
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-
-    if (curlEnabled && pdfZoom <= 1.05 && relX < 0.2) {
+    if (curlEnabled && pdfZoom <= 1.05 && relFromBottom > 48 && relX < 0.18) {
       triggerCurlTurn('prev');
-    } else if (curlEnabled && pdfZoom <= 1.05 && relX > 0.8) {
+    } else if (curlEnabled && pdfZoom <= 1.05 && relFromBottom > 48 && relX > 0.82) {
       triggerCurlTurn('next');
     } else {
       setHudVisible((v) => !v);
@@ -1008,11 +1165,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     const dy = e.touches[0].clientY - g.startY;
 
     if (g.mode === 'idle') {
+      const stageTop = stageRef.current?.getBoundingClientRect().top ?? 0;
+      if (g.startY - stageTop <= 56) {
+        return;
+      }
       if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx)) {
         g.mode = 'scroll';
         return;
       }
-      if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy) * 1.3) {
         const dir: 'next' | 'prev' = dx < 0 ? 'next' : 'prev';
         if (!canTurn(dir)) { g.mode = 'scroll'; return; }
         g.mode = 'curl';
@@ -1035,6 +1196,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const handleTouchEnd = () => {
     const g = gestureRef.current;
     if (g.mode === 'curl') {
+      lastSwipeEndedAtRef.current = Date.now();
       const commit = g.curlProgress >= 0.24;
       animateCurl(g.curlDir, g.curlProgress, commit ? 1 : 0, commit);
     }
@@ -1284,7 +1446,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           await audio.play();
         } catch (err) {
           setVoiceLoading(false);
-          notify(err instanceof Error ? err.message : 'Kosh TTS failed — switch provider in Process Map or use Device Voice');
+          notify(err instanceof Error ? err.message : 'AI Voice failed — switch provider in AI Routing or use Device Voice');
           stopVoiceRead();
         }
         return;
@@ -1358,6 +1520,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   }, [contentBlocks]);
 
   const jumpToReflowBlock = (blockIdx: number) => {
+    userNavigatedRef.current = true;
     if (isPaginatedReflow) {
       const targetEl = reflowContentRef.current?.querySelector(`[data-block-idx="${blockIdx}"]`) as HTMLElement | null;
       if (targetEl && reflowStride > 0) {
@@ -1388,11 +1551,17 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     filter: `brightness(${prefs.brightness}%)`,
   };
 
-  const pdfMaxH = Math.max(240, stageDims.h - 24);
-  const pdfMaxW =
-    visiblePdfPages.length === 2
-      ? Math.max(160, Math.floor((stageDims.w - 48) / 2))
-      : Math.max(220, stageDims.w - 20);
+  const paginatedH = Math.max(200, stageDims.h - 14);
+  const pdfMaxH = isPdfFullScreen
+    ? Math.max(240, stageDims.h)
+    : Math.max(240, stageDims.h - 16);
+  const pdfMaxW = isPdfFullScreen
+    ? visiblePdfPages.length === 2
+      ? Math.max(160, Math.floor((stageDims.w - 10) / 2))
+      : Math.max(220, stageDims.w)
+    : visiblePdfPages.length === 2
+    ? Math.max(160, Math.floor((stageDims.w - 48) / 2))
+    : Math.max(220, stageDims.w - 20);
 
   const curlP = Math.min(1, Math.max(0, curl.progress));
   const foldX = curl.dir === 'next' ? (1 - curlP) * 100 : curlP * 100;
@@ -1667,6 +1836,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
   const jumpToPage = (targetPage?: number) => {
     if (!targetPage) return;
+    userNavigatedRef.current = true;
     if (showOriginalPdf && pdfDoc) {
       setPdfPage(Math.min(Math.max(1, targetPage), pdfDoc.numPages));
     } else if (isPaginatedReflow) {
@@ -1676,14 +1846,114 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setActivePanel('none');
   };
 
-  return (
-    <div className={`reader-shell theme-${prefs.theme} ${isPaginatedReflow || showOriginalPdf ? 'locked-viewport' : ''} ${sketchMode ? 'sketch-active' : ''}`}>
-      <button className={`corner-back-btn ${hudVisible ? 'hud-active' : ''}`} onClick={onBack} title="Back" aria-label="Back">←</button>
-      <button className={`bookmark-ribbon ${item.bookmarked ? 'active' : ''}`} onClick={onToggleBookmark} title="Bookmark Page" aria-label="Bookmark Page">
-        {item.bookmarked ? '🔖' : '▯'}
-      </button>
+  const goToStart = () => {
+    userNavigatedRef.current = true;
+    if (showOriginalPdf && pdfDoc) {
+      setPdfPage(1);
+      if (pdfScrollRef.current) pdfScrollRef.current.scrollTop = 0;
+    } else if (isPaginatedReflow) {
+      setReflowPage(0);
+    } else if (stageRef.current) {
+      stageRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      setScrollPct(0);
+    }
+    setHudVisible(false);
+    notify('Returned to start');
+  };
 
-      {/* Center-Tap Quiet Top HUD */}
+  const jumpToPageBookmark = (bm: PageBookmark) => {
+    userNavigatedRef.current = true;
+    if (showOriginalPdf && pdfDoc && bm.pageNumber) {
+      setPdfPage(Math.min(Math.max(1, bm.pageNumber), pdfDoc.numPages));
+    } else if (isPaginatedReflow) {
+      if (typeof bm.blockIndex === 'number' && reflowContentRef.current && reflowStride > 0) {
+        const el = reflowContentRef.current.querySelector(`[data-block-idx="${bm.blockIndex}"]`) as HTMLElement | null;
+        if (el) {
+          setReflowPage(Math.max(0, Math.min(reflowTotalPages - 1, Math.floor(el.offsetLeft / reflowStride))));
+          setRailOpen(false);
+          setActivePanel('none');
+          return;
+        }
+      }
+      if (bm.pageNumber) {
+        setReflowPage(Math.min(Math.max(0, bm.pageNumber - 1), reflowTotalPages - 1));
+      } else if (typeof bm.scrollRatio === 'number') {
+        setReflowPage(Math.round(bm.scrollRatio * Math.max(0, reflowTotalPages - 1)));
+      }
+    } else if (stageRef.current) {
+      const el =
+        typeof bm.blockIndex === 'number'
+          ? (stageRef.current.querySelector(`[data-block-idx="${bm.blockIndex}"]`) as HTMLElement | null)
+          : null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (typeof bm.scrollRatio === 'number') {
+        stageRef.current.scrollTo({
+          top: Math.round(bm.scrollRatio * Math.max(0, stageRef.current.scrollHeight - stageRef.current.clientHeight)),
+          behavior: 'smooth',
+        });
+      }
+    }
+    setRailOpen(false);
+    setActivePanel('none');
+  };
+
+  const jumpToHighlight = (h: HighlightItem) => {
+    userNavigatedRef.current = true;
+    if (showOriginalPdf && h.pageNumber) {
+      jumpToPage(h.pageNumber);
+      return;
+    }
+    if (typeof h.paragraphIndex === 'number' && h.paragraphIndex >= 0) {
+      jumpToReflowBlock(h.paragraphIndex);
+      return;
+    }
+    if (h.pageNumber) jumpToPage(h.pageNumber);
+  };
+
+  const pageBookmarks = item.pageBookmarks || [];
+  const currentSpotBookmark = useMemo(() => {
+    if (showOriginalPdf || isPaginatedReflow) {
+      return pageBookmarks.find((b) => b.pageNumber === currentLogicalPage) || null;
+    }
+    return pageBookmarks.find((b) => typeof b.scrollRatio === 'number' && Math.abs(b.scrollRatio * 100 - scrollPct) < 5) || null;
+  }, [pageBookmarks, showOriginalPdf, isPaginatedReflow, currentLogicalPage, scrollPct]);
+
+  const handleToggleIntraBookmark = () => {
+    if (currentSpotBookmark) {
+      onDeletePageBookmark(currentSpotBookmark.id);
+      notify('Removed spot bookmark');
+      return;
+    }
+    const spot = detectCurrentSpot();
+    const label = showOriginalPdf
+      ? `Page ${pdfPage}`
+      : isPaginatedReflow
+      ? `Page ${currentLogicalPage}${spot.snippet ? ` · ${spot.snippet.slice(0, 34)}` : ''}`
+      : spot.snippet
+      ? `${spot.snippet.slice(0, 42)}`
+      : `${scrollPct}% into article`;
+    onAddPageBookmark({
+      label,
+      snippet: spot.snippet,
+      pageNumber: showOriginalPdf || isPaginatedReflow ? currentLogicalPage : undefined,
+      blockIndex: spot.blockIndex,
+      scrollRatio: spot.scrollRatio,
+    });
+    notify(`Bookmarked spot (${showOriginalPdf || isPaginatedReflow ? `Page ${currentLogicalPage}` : `${scrollPct}%`})`);
+  };
+
+  const showGoToTop = showOriginalPdf
+    ? pdfPage > 1
+    : isPaginatedReflow
+    ? reflowPage > 0
+    : scrollPct >= 8;
+
+  return (
+    <div className={`reader-shell theme-${prefs.theme} ${isPaginatedReflow || showOriginalPdf ? 'locked-viewport' : ''} ${sketchMode ? 'sketch-active' : ''} ${isPdfFullScreen ? 'pdf-fullscreen' : ''}`}>
+      <button className={`corner-back-btn ${hudVisible ? 'hud-active' : ''}`} onClick={onBack} title="Back" aria-label="Back">←</button>
+
+      {/* Top-Tap / Center-Tap Quiet Top HUD */}
       {hudVisible && (
         <div className="reader-hud-top" onClick={(e) => e.stopPropagation()}>
           <div className="hud-left">
@@ -1692,19 +1962,46 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             <span className="hud-title">{item.title}</span>
           </div>
           <div className="hud-right">
+            {showGoToTop && (
+              <button className="hud-btn" onClick={goToStart} title="Return to beginning">⤒ Top</button>
+            )}
+            <button
+              className={`hud-btn ${currentSpotBookmark ? 'hud-btn-active' : ''}`}
+              onClick={handleToggleIntraBookmark}
+              title={currentSpotBookmark ? 'Remove bookmark at this spot' : 'Bookmark this exact spot'}
+            >
+              {currentSpotBookmark ? '🔖 Saved' : '🔖 Mark'}{pageBookmarks.length > 0 ? ` (${pageBookmarks.length})` : ''}
+            </button>
+            <button
+              className="hud-btn"
+              onClick={() => { setHudVisible(false); setHighlightsModalOpen(true); }}
+              title="Review all highlights & pull into a plain note"
+            >
+              🖍 HL{item.highlights.length > 0 ? ` (${item.highlights.length})` : ''}
+            </button>
             {isPdfMaterial && (
               <div className="hud-seg">
                 <button className={sessionPdfMode === 'original' ? 'active' : ''} onClick={() => { setSessionPdfMode('original'); onUpdatePrefs({ pdfViewMode: 'original' }); }}>Original</button>
                 <button className={sessionPdfMode === 'reflow' ? 'active' : ''} onClick={() => { setSessionPdfMode('reflow'); onUpdatePrefs({ pdfViewMode: 'reflow' }); }}>Reflow</button>
               </div>
             )}
+            {showOriginalPdf && (
+              <button
+                className={`hud-btn ${isPdfFullScreen ? 'hud-btn-active' : ''}`}
+                onClick={() => onUpdatePrefs({ pdfFullScreen: !prefs.pdfFullScreen })}
+                title="Toggle edge-to-edge Full-Screen PDF mode"
+              >
+                {isPdfFullScreen ? '⤡ Exit Full' : '⛶ Full'}
+              </button>
+            )}
             {!showOriginalPdf && !isMediaOnly && (
               <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenFormatter(); }}>▤ Format</button>
             )}
             <button className="hud-btn" onClick={() => { setRailOpen(true); setActivePanel('toc'); setHudVisible(false); }}>📑 TOC</button>
-            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenSummary(); }}>📋 Summary</button>
+            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenSummary(); }}>📋 Brief</button>
             <button className="hud-btn" onClick={() => { setRailOpen(true); setActivePanel('aa'); setHudVisible(false); }}>Aa</button>
-            <button className="hud-btn" onClick={onOpenExport}>↗ Export</button>
+            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenShare(); }} title="Share via OS (with or without annotations)">↗ Share</button>
+            <button className="hud-btn" onClick={() => { setHudVisible(false); onOpenExport(); }} title="Compile & Export">📦 Export</button>
           </div>
         </div>
       )}
@@ -1833,7 +2130,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               <div className="curl-under-sheet curl-center-flex">
                 <div
                   className="paginated-clip"
-                  style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
+                  style={{ width: `${reflowViewportW}px`, height: `${paginatedH}px` }}
                 >
                   <div
                     className="paginated-columns"
@@ -1870,7 +2167,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               >
                 <div
                   className="paginated-clip"
-                  style={{ width: `${reflowViewportW}px`, height: `${Math.max(200, stageDims.h - 24)}px` }}
+                  style={{ width: `${reflowViewportW}px`, height: `${paginatedH}px` }}
                   onPointerDownCapture={(e) => {
                     if (e.pointerType === 'pen' && !sketchMode) handleReflowPointerDown(e);
                   }}
@@ -2068,36 +2365,54 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         )}
       </div>
 
-      {/* Bottom Safe-Area Telemetry / Scrubber */}
-      <footer className={`reader-telemetry-bar ${hudVisible ? 'hud-scrubber' : ''}`}>
-        {hudVisible && curlEnabled && totalPagesDisplay > 1 ? (
-          <div className="scrubber-wrap" onClick={(e) => e.stopPropagation()}>
-            <button className="hud-btn" onClick={() => triggerCurlTurn('prev')}>‹</button>
-            <input
-              type="range"
-              min={1}
-              max={totalPagesDisplay}
-              value={currentLogicalPage}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (showOriginalPdf) setPdfPage(v);
-                else setReflowPage(Math.max(0, v - 1));
-              }}
-              className="page-scrubber"
-            />
-            <button className="hud-btn" onClick={() => triggerCurlTurn('next')}>›</button>
-            <span className="scrubber-label">{pageLabel}</span>
-          </div>
-        ) : (
-          <>
-            <span>
-              {curlEnabled ? pageLabel : `${item.paragraphs.length} passages`}
-              {showOriginalPdf && pdfZoom > 1.05 ? ` · ${Math.round(pdfZoom * 100)}%` : ''}
-            </span>
-            <span>{sketchMode ? '✎ ANNOTATING · ' : ''}{pctDisplay}%</span>
-          </>
-        )}
-      </footer>
+      {/* Bottom Safe-Area Telemetry / Scrubber (overlay-only in Full-Screen PDF!) */}
+      {(!isPdfFullScreen || hudVisible) && (
+        <footer className={`reader-telemetry-bar ${hudVisible ? 'hud-scrubber' : ''} ${isPdfFullScreen ? 'fullscreen-overlay-footer' : ''}`}>
+          {hudVisible && curlEnabled && totalPagesDisplay > 1 ? (
+            <div className="scrubber-wrap" onClick={(e) => e.stopPropagation()}>
+              {showGoToTop && (
+                <button className="hud-btn" onClick={goToStart} title="Return to Page 1">⤒</button>
+              )}
+              <button className="hud-btn" onClick={() => triggerCurlTurn('prev')}>‹</button>
+              <input
+                type="range"
+                min={1}
+                max={totalPagesDisplay}
+                value={currentLogicalPage}
+                onChange={(e) => {
+                  userNavigatedRef.current = true;
+                  const v = Number(e.target.value);
+                  if (showOriginalPdf) setPdfPage(v);
+                  else setReflowPage(Math.max(0, v - 1));
+                }}
+                className="page-scrubber"
+              />
+              <button className="hud-btn" onClick={() => triggerCurlTurn('next')}>›</button>
+              <span className="scrubber-label">{pageLabel}</span>
+            </div>
+          ) : (
+            <>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                <span>
+                  {curlEnabled ? pageLabel : `${item.paragraphs.length} passages`}
+                  {showOriginalPdf && pdfZoom > 1.05 ? ` · ${Math.round(pdfZoom * 100)}%` : ''}
+                </span>
+                {showGoToTop && (
+                  <button
+                    type="button"
+                    className="telemetry-top-btn"
+                    onClick={(e) => { e.stopPropagation(); goToStart(); }}
+                    title="Jump back to start"
+                  >
+                    ⤒ Top
+                  </button>
+                )}
+              </span>
+              <span>{sketchMode ? '✎ ANNOTATING · ' : ''}{curlEnabled ? pctDisplay : scrollPct}%</span>
+            </>
+          )}
+        </footer>
+      )}
 
       {/* STEP 1: Unified Clean Selection Bar (Single Row — Zero Selection Drop on Tap!) */}
       {selectionState && !editingHighlight && (
@@ -2182,12 +2497,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 const ctx = item.paragraphs[selectionState.pIdx] || selectionState.text;
                 setSelectionState(null);
                 try { window.getSelection()?.removeAllRanges(); } catch {}
-                setInfoCard({ title: `Lookup · ${term}`, body: 'Consulting Yantra Kosh…' });
+                setInfoCard({ title: `Lookup · ${term}`, body: 'Looking up…' });
                 try {
                   const ans = await koshLookupTerm(term, ctx, catalog, koshPrefs, koshSession);
                   setInfoCard({ title: `Lookup · ${term}`, body: ans });
                 } catch (err) {
-                  setInfoCard({ title: `Lookup · ${term}`, body: err instanceof Error ? err.message : 'Unlock Yantra Kosh (🔑) for AI lookup.' });
+                  setInfoCard({ title: `Lookup · ${term}`, body: err instanceof Error ? err.message : 'Unlock AI Keys to use AI lookup.' });
                 }
               }}
             >
@@ -2200,12 +2515,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                 const target = prefs.voiceLang === 'hi' ? 'hi' : 'en';
                 setSelectionState(null);
                 try { window.getSelection()?.removeAllRanges(); } catch {}
-                setInfoCard({ title: `Translate (${target.toUpperCase()})`, body: 'Translating via Yantra Kosh…' });
+                setInfoCard({ title: `Translate (${target.toUpperCase()})`, body: 'Translating…' });
                 try {
                   const ans = await koshTranslatePassage(text, target, catalog, koshPrefs, koshSession);
                   setInfoCard({ title: `Translate (${target.toUpperCase()})`, body: ans });
                 } catch (err) {
-                  setInfoCard({ title: 'Translate', body: err instanceof Error ? err.message : 'Unlock Yantra Kosh (🔑) to translate.' });
+                  setInfoCard({ title: 'Translate', body: err instanceof Error ? err.message : 'Unlock AI Keys to translate.' });
                 }
               }}
             >
@@ -2347,8 +2662,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           <button className={`rail-btn ${activePanel === 'notes' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'notes' ? 'none' : 'notes')} title="Notes, Sketchpad & Highlights">🗒</button>
           <button className={`rail-btn ${activePanel === 'voice' || speaking ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'voice' ? 'none' : 'voice')} title="Voice Narration">🎧</button>
           <button className={`rail-btn ${activePanel === 'search' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'search' ? 'none' : 'search')} title="Search in Material">⌕</button>
-          <button className={`rail-btn ${activePanel === 'tags' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'tags' ? 'none' : 'tags')} title="Tags, Cover & Kosh">🏷</button>
-          <button className="rail-btn" onClick={onOpenExport} title="Export / Send to Mandala">↗</button>
+          <button className="rail-btn" onClick={() => { setRailOpen(false); setActivePanel('none'); setHighlightsModalOpen(true); }} title="Review All Highlights & Extract Note">🖍</button>
+          <button className={`rail-btn ${activePanel === 'tags' ? 'active' : ''}`} onClick={() => setActivePanel(activePanel === 'tags' ? 'none' : 'tags')} title="Tags, Cover & AI Keys">🏷</button>
+          <button className="rail-btn" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenShare(); }} title="Share Material (With / Without Annotations)">↗</button>
+          <button className="rail-btn" onClick={onOpenExport} title="Export / Send to Mandala">📦</button>
         </aside>
       )}
 
@@ -2417,7 +2734,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                   </div>
                   <div className="stepper-row" style={{ marginBottom: 10 }}>
                     <button className={prefs.pdfAutoCrop ? 'active' : ''} onClick={() => onUpdatePrefs({ pdfAutoCrop: !prefs.pdfAutoCrop })}>
-                      {prefs.pdfAutoCrop ? '✓ Auto-Crop Margins' : 'Auto-Crop Margins'}
+                      {prefs.pdfAutoCrop ? '✓ Auto-Crop' : 'Auto-Crop'}
+                    </button>
+                    <button className={prefs.pdfFullScreen ? 'active' : ''} onClick={() => onUpdatePrefs({ pdfFullScreen: !prefs.pdfFullScreen })}>
+                      {prefs.pdfFullScreen ? '✓ Full Screen' : '⛶ Full Screen'}
                     </button>
                     {pdfZoom > 1.05 && <button onClick={() => setPdfZoom(1.0)}>Reset {Math.round(pdfZoom * 100)}%</button>}
                   </div>
@@ -2533,10 +2853,48 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       {railOpen && activePanel === 'toc' && (
         <div className="aa-popover notes-popover" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head">
-            <strong>Contents &amp; Outline</strong>
-            <span className="row-meta" style={{ color: '#e8b84b' }}>
-              {showOriginalPdf ? `${pdfOutline.length} bookmark${pdfOutline.length === 1 ? '' : 's'}` : `${reflowHeadings.length} section${reflowHeadings.length === 1 ? '' : 's'}`}
-            </span>
+            <strong>Contents &amp; Bookmarks</strong>
+            <button
+              type="button"
+              className="dock-mini"
+              onClick={handleToggleIntraBookmark}
+            >
+              {currentSpotBookmark ? '🔖 Saved' : '+ Mark Spot'}
+            </button>
+          </div>
+          {pageBookmarks.length > 0 && (
+            <div style={{ marginBottom: 10 }}>
+              <div className="font-group-label" style={{ marginBottom: 4 }}>SAVED SPOTS ({pageBookmarks.length})</div>
+              <div className="toc-list" style={{ maxHeight: 160 }}>
+                {pageBookmarks.map((bm) => (
+                  <div key={bm.id} className="toc-bm-row">
+                    <button
+                      type="button"
+                      className="toc-row"
+                      style={{ flex: 1 }}
+                      onClick={() => jumpToPageBookmark(bm)}
+                    >
+                      <span className="toc-title">🔖 {bm.label}</span>
+                      <span className="toc-page">
+                        {bm.pageNumber ? `p.${bm.pageNumber}` : typeof bm.scrollRatio === 'number' ? `${Math.round(bm.scrollRatio * 100)}%` : '↗'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="text-btn"
+                      style={{ color: '#f87171', padding: '0 4px' }}
+                      onClick={() => onDeletePageBookmark(bm.id)}
+                      aria-label="Delete spot bookmark"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="font-group-label" style={{ marginBottom: 4 }}>
+            {showOriginalPdf ? `PDF OUTLINE (${pdfOutline.length})` : `SECTIONS (${reflowHeadings.length})`}
           </div>
           {showOriginalPdf ? (
             pdfOutline.length === 0 ? (
@@ -2714,7 +3072,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           )}
 
           {notesTab === 'highlights' && (
-            item.highlights.length === 0 ? (
+            <div className="aa-body">
+              <button
+                type="button"
+                className="pill active"
+                style={{ width: '100%', justifyContent: 'center' }}
+                onClick={() => {
+                  setRailOpen(false);
+                  setActivePanel('none');
+                  setHighlightsModalOpen(true);
+                }}
+              >
+                🖍 Open Highlights Review Window ({item.highlights.length}) ↗
+              </button>
+            {item.highlights.length === 0 ? (
               <p className="modal-desc no-select" style={{ color: '#c8c2b8' }}>
                 Select any text and tap 🖍 Highlight, or tap any existing highlight on the page to edit or delete it.
               </p>
@@ -2749,7 +3120,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
                   </div>
                 ))}
               </div>
-            )
+            )}
+            </div>
           )}
 
           {notesTab === 'ink' && (
@@ -2837,9 +3209,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               <button
                 className={prefs.voiceEngine === 'kosh' ? 'active' : ''}
                 onClick={() => { stopVoiceRead(); onUpdatePrefs({ voiceEngine: 'kosh' }); }}
-                title="Uses your mapped TTS provider & model from Yantra Kosh Process Map"
+                title="Uses your configured AI Voice provider & model in AI Routing"
               >
-                ✦ Kosh AI Voice
+                ✦ AI Voice
               </button>
             </div>
 
@@ -2945,7 +3317,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         <div className="aa-popover" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head">
             <strong>Tags &amp; Cover</strong>
-            <button className="text-btn" onClick={onOpenKosh}>🔑 Kosh</button>
+            <button className="text-btn" onClick={onOpenKosh}>🔑 AI Keys</button>
           </div>
           <div className="aa-body">
             <input className="search-input" value={tagDraft} onChange={(e) => setTagDraft(e.target.value)} placeholder="Comma-separated tags…" />
@@ -2958,11 +3330,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             >
               Save Tags
             </button>
+            <button className="pill" onClick={onToggleBookmark}>{item.bookmarked ? '★ Starred Material' : '☆ Star Material'}</button>
             <button className="pill active" onClick={() => { setRailOpen(false); setActivePanel('none'); onOpenEditMaterial(); }}>
               ✎ Full Edit (Shelves, Blurb &amp; Cover)
             </button>
             <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onAutoTag(); setAiBusy(false); }}>
-              {aiBusy ? 'Asking Yantra Kosh…' : '✦ Kosh Auto-Tag & Describe'}
+              {aiBusy ? 'Running AI…' : '✦ AI Auto-Tag & Describe'}
             </button>
             <button className="pill" disabled={aiBusy} onClick={async () => { setAiBusy(true); await onGenerateSvgCover(); setAiBusy(false); }}>
               {aiBusy ? 'Designing SVG…' : '✦ Free AI SVG Cover ($0)'}
@@ -3095,6 +3468,56 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           </button>
         </div>
       )}
+      {highlightsModalOpen && (
+        <HighlightsModal
+          item={item}
+          onClose={() => setHighlightsModalOpen(false)}
+          onJumpToHighlight={jumpToHighlight}
+          onUpdateHighlight={(id, patch) => onUpdateHighlight(id, patch)}
+          onDeleteHighlight={(id) => {
+            onDeleteHighlight(id);
+            notify('Highlight deleted');
+          }}
+          onSavePlainNote={(noteTitle, body) => {
+            onCreatePlainNoteFromHighlights(noteTitle, body);
+            notify(`Saved "${noteTitle}" to Library`);
+          }}
+        />
+      )}
+
+      {remoteResumeBanner && (
+        <div className="reader-stale-pill" onClick={(e) => e.stopPropagation()} role="status">
+          <span>
+            ↻ Synced from {remoteResumeBanner.device || 'another device'} ({remoteResumeBanner.progress}%)
+          </span>
+          <button
+            type="button"
+            className="stale-sync-btn"
+            onClick={() => {
+              jumpToPageBookmark({
+                id: 'remote-resume',
+                label: 'Resume',
+                pageNumber: remoteResumeBanner.page,
+                blockIndex: remoteResumeBanner.blockIndex,
+                scrollRatio: remoteResumeBanner.scrollRatio,
+                createdAt: '',
+              });
+              setRemoteResumeBanner(null);
+            }}
+          >
+            Jump There
+          </button>
+          <button
+            type="button"
+            className="reader-stale-close"
+            onClick={() => setRemoteResumeBanner(null)}
+            aria-label="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {toast && <div className="toast-pill">{toast}</div>}
     </div>
   );

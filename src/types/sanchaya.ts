@@ -97,6 +97,16 @@ export interface HighlightItem {
   createdAt: string;
 }
 
+export interface PageBookmark {
+  id: string;
+  label: string;
+  snippet?: string;
+  pageNumber?: number;
+  blockIndex?: number;
+  scrollRatio?: number;
+  createdAt: string;
+}
+
 export interface NoteItem {
   id: string;
   pageNumber?: number;
@@ -157,6 +167,7 @@ export interface SanchayaItem {
   lastBlockIndex?: number;
   lastScrollRatio?: number;
   lastReadAt?: string;
+  lastReadDevice?: string;
   readerOverrides?: Partial<ReaderPrefs>;
   overridesUpdatedAt?: string;
   bookmarked: boolean;
@@ -181,6 +192,7 @@ export interface SanchayaItem {
   blocks?: ContentBlock[];
   summary?: MaterialSummary;
   highlights: HighlightItem[];
+  pageBookmarks?: PageBookmark[];
   notes?: NoteItem[];
   sketchNotes?: SketchNoteItem[];
   shrutiNotes?: ShrutiVoiceNote[];
@@ -232,6 +244,7 @@ export interface ReaderPrefs {
   pdfViewMode: PdfViewMode;
   pdfFitMode: PdfFitMode;
   pdfAutoCrop: boolean;
+  pdfFullScreen?: boolean;
   theme: PaperTheme;
   brightness: number;
   voiceLang: 'source' | 'en' | 'hi';
