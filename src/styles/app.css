@@ -4520,3 +4520,9 @@ body.kb-open .modal-sheet {
   border-bottom: 1px solid var(--border);
   margin-bottom: 4px;
 }
+
+/* === Sanchaya v1.0.25: Export Ready Banner === */
+.export-ready-banner {
+  border-color: rgba(47, 133, 90, 0.35);
+  background: rgba(47, 133, 90, 0.06);
+}

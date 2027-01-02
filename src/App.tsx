@@ -1818,7 +1818,7 @@ export const App: React.FC = () => {
               vaultConfig: createRelocatedConfig(provider, folderName, prev.vaultConfig),
             }))
           }
-          onExportBackup={() => exportLocalBackupJson(vault)}
+          onExportBackup={async () => { await exportLocalBackupJson(vault); }}
           onImportBackup={handleImportBackupFile}
           initialInviteCode={pendingInviteCode}
           onConsumeInitialInvite={() => setPendingInviteCode(null)}
@@ -1921,7 +1921,7 @@ export const App: React.FC = () => {
 
       {activeModal === 'about' && (
         <AboutModal
-          version="1.0.24"
+          version="1.0.25"
           postureLabel={posture.postureLabel}
           itemCount={vault.items.length}
           bookmarkCount={vault.bookmarks.length}

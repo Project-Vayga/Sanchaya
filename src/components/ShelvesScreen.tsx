@@ -317,17 +317,6 @@ export const ShelvesScreen: React.FC<ShelvesScreenProps> = ({
 
                     <div className="shelf-preview-stage">
                       <img src={shelfCoverSrc} alt={shelf.name} className="folder-cover-img" />
-                      {shelf.customCoverDataUrl && shelf.coverCreditName && (
-                        <div className="unsplash-credit-pill" onClick={(e) => e.stopPropagation()}>
-                          <a href={shelf.coverCreditUrl || 'https://unsplash.com/?utm_source=sanchaya&utm_medium=referral'} target="_blank" rel="noreferrer">
-                            {shelf.coverCreditName}
-                          </a>
-                          <span> / </span>
-                          <a href="https://unsplash.com/?utm_source=sanchaya&utm_medium=referral" target="_blank" rel="noreferrer">
-                            Unsplash
-                          </a>
-                        </div>
-                      )}
                       {isBusyShelf && <div className="busy-overlay">Updating…</div>}
                       {shelf.kind === 'custom' && (
                         <button

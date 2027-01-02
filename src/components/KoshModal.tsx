@@ -63,7 +63,7 @@ interface KoshModalProps {
   onDownloadAllCloudFiles: () => Promise<void>;
   onDisconnectGoogle: () => void;
   onSaveVaultConfig: (provider: CloudProvider, folderName?: string) => void;
-  onExportBackup: () => void;
+  onExportBackup: () => Promise<void> | void;
   onImportBackup: (file: File) => Promise<void>;
   onClose: () => void;
   onRefreshCatalog: () => Promise<void>;
@@ -889,7 +889,19 @@ export const KoshModal: React.FC<KoshModalProps> = ({
 
               {showBackupTools && (
                 <div className="inline-wrap" style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-                  <button type="button" className="pill" onClick={onExportBackup} disabled={syncing}>
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={async () => {
+                      try {
+                        await onExportBackup();
+                        setStatus({ ok: true, msg: 'Backup file exported.' });
+                      } catch (err) {
+                        setStatus({ ok: false, msg: err instanceof Error ? err.message : 'Backup export failed.' });
+                      }
+                    }}
+                    disabled={syncing}
+                  >
                     ↓ Export Backup (.json)
                   </button>
                   <input

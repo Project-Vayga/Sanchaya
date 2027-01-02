@@ -325,6 +325,26 @@ function blobToBase64(blob: Blob): Promise<string> {
 /**
  * Outward OS share for a file (Android native FileProvider Intent.ACTION_SEND -> Web Share API -> download fallback).
  */
+export function isIosOrIpadOs(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh with touch points
+  return /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+}
+
+export function downloadBlobFile(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 export async function shareFileOutward(
   blob: Blob,
   fileName: string,
@@ -337,14 +357,15 @@ export async function shareFileOutward(
     return 'native';
   }
 
-  const file = new File([blob], fileName, { type: mimeType });
+  const file = new File([blob], fileName, { type: mimeType || blob.type || 'application/octet-stream' });
   const nav = navigator as Navigator & {
     canShare?: (data: { files?: File[]; title?: string; text?: string; url?: string }) => boolean;
   };
   if (typeof nav.share === 'function') {
     try {
+      // iOS / iPadOS WebKit rejects or drops file shares if `title` or `text` is mixed alongside `files`.
       if (!nav.canShare || nav.canShare({ files: [file] })) {
-        await nav.share({ files: [file], title });
+        await nav.share({ files: [file] });
         return 'webshare';
       }
     } catch (err) {
@@ -354,14 +375,7 @@ export async function shareFileOutward(
     }
   }
 
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  downloadBlobFile(blob, fileName);
   return 'download';
 }
 

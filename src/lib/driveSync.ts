@@ -16,6 +16,7 @@ import type {
 } from '../types/sanchaya';
 import { listLocalBlobIds, loadFileBlob, loadPrivateProgressMap, saveFileBlob } from './storage';
 import { DEFAULT_DRIVE_FOLDER_NAME } from './vaultSync';
+import { shareFileOutward } from './nativeBridge';
 
 const LIBRARY_FILENAME = 'sanchaya-library.json';
 const FILES_SUBFOLDER_NAME = 'files';
@@ -938,7 +939,9 @@ export async function downloadCloudItemBlob(
   return true;
 }
 
-export function exportLocalBackupJson(vault: VaultState): void {
+export async function exportLocalBackupJson(
+  vault: VaultState
+): Promise<'native' | 'webshare' | 'download'> {
   const payload = {
     format: 'sanchaya-backup',
     version: '1.0',
@@ -952,6 +955,7 @@ export function exportLocalBackupJson(vault: VaultState): void {
       items: vault.items,
       bookmarks: vault.bookmarks,
       feeds: vault.feeds || [],
+      teamVaults: vault.teamVaults || [],
       deletedItemIds: vault.deletedItemIds || {},
       deletedBookmarkIds: vault.deletedBookmarkIds || {},
       deletedFeedIds: vault.deletedFeedIds || {},
@@ -959,15 +963,9 @@ export function exportLocalBackupJson(vault: VaultState): void {
       manthanCards: vault.manthanCards,
     },
   };
+  const fileName = `sanchaya-backup-${new Date().toISOString().slice(0, 10)}.sanchaya-backup.json`;
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `sanchaya-backup-${new Date().toISOString().slice(0, 10)}.sanchaya-backup.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return shareFileOutward(blob, fileName, 'application/json', 'Sanchaya Library Backup');
 }
 
 export function parseLocalBackupJson(rawText: string): Partial<VaultState> {

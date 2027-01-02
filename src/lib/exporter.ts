@@ -2,8 +2,15 @@ import JSZip from 'jszip';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { SanchayaItem } from '../types/sanchaya';
 import { loadFileBlob } from './storage';
+import { shareFileOutward } from './nativeBridge';
 
 export type ExportFormat = 'pdf' | 'epub' | 'docx' | 'mandala';
+
+export interface CompiledExportArtifact {
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+}
 
 export interface CompileExportOptions {
   format: ExportFormat;
@@ -59,17 +66,6 @@ function wrapLines(text: string, maxChars: number): string[] {
   }
   if (cur) lines.push(cur);
   return lines;
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 function slugify(name: string): string {
@@ -420,9 +416,9 @@ async function buildCompiledPdfBlob(opts: CompileExportOptions): Promise<Blob> {
   return new Blob([outBytes.slice().buffer], { type: 'application/pdf' });
 }
 
-async function exportAsPdf(opts: CompileExportOptions): Promise<void> {
+async function buildPdfArtifact(opts: CompileExportOptions): Promise<CompiledExportArtifact> {
   const blob = await buildCompiledPdfBlob(opts);
-  triggerBlobDownload(blob, `${slugify(opts.coverTitle)}.pdf`);
+  return { blob, fileName: `${slugify(opts.coverTitle)}.pdf`, mimeType: 'application/pdf' };
 }
 
 /**
@@ -464,7 +460,7 @@ export async function buildMaterialSharePdf(
   return { blob, fileName, mimeType: 'application/pdf' };
 }
 
-async function exportAsEpub(opts: CompileExportOptions): Promise<void> {
+async function buildEpubArtifact(opts: CompileExportOptions): Promise<CompiledExportArtifact> {
   const zip = new JSZip();
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
   zip.file(
@@ -611,10 +607,10 @@ blockquote { border-left: 3px solid #d8522b; padding-left: 1em; font-style: ital
   );
 
   const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/epub+zip' });
-  triggerBlobDownload(blob, `${slugify(opts.coverTitle)}.epub`);
+  return { blob, fileName: `${slugify(opts.coverTitle)}.epub`, mimeType: 'application/epub+zip' };
 }
 
-async function exportAsDocx(opts: CompileExportOptions): Promise<void> {
+async function buildDocxArtifact(opts: CompileExportOptions): Promise<CompiledExportArtifact> {
   const zip = new JSZip();
 
   const wP = (text: string, style?: string, bold = false, italic = false, sizeHalfPt = 22) => {
@@ -738,15 +734,13 @@ async function exportAsDocx(opts: CompileExportOptions): Promise<void> {
 </w:document>`
   );
 
-  const blob = await zip.generateAsync({
-    type: 'blob',
-    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  });
-  triggerBlobDownload(blob, `${slugify(opts.coverTitle)}.docx`);
+  const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const blob = await zip.generateAsync({ type: 'blob', mimeType });
+  return { blob, fileName: `${slugify(opts.coverTitle)}.docx`, mimeType };
 }
 
 
-async function exportAsMandalaJson(opts: CompileExportOptions): Promise<void> {
+async function buildMandalaJsonArtifact(opts: CompileExportOptions): Promise<CompiledExportArtifact> {
   const rootId = `mandala-root-${Date.now()}`;
   const nodes: Array<{
     id: string;
@@ -850,13 +844,26 @@ async function exportAsMandalaJson(opts: CompileExportOptions): Promise<void> {
   };
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  triggerBlobDownload(blob, `${slugify(opts.coverTitle)}.mandala.json`);
+  return { blob, fileName: `${slugify(opts.coverTitle)}.mandala.json`, mimeType: 'application/json' };
 }
 
-export async function compileAndExportMaterials(opts: CompileExportOptions): Promise<void> {
+export async function compileMaterialsArtifact(opts: CompileExportOptions): Promise<CompiledExportArtifact> {
   if (opts.items.length === 0) throw new Error('Select at least one material to export.');
-  if (opts.format === 'mandala') return exportAsMandalaJson(opts);
-  if (opts.format === 'pdf') return exportAsPdf(opts);
-  if (opts.format === 'epub') return exportAsEpub(opts);
-  return exportAsDocx(opts);
+  if (opts.format === 'mandala') return buildMandalaJsonArtifact(opts);
+  if (opts.format === 'pdf') return buildPdfArtifact(opts);
+  if (opts.format === 'epub') return buildEpubArtifact(opts);
+  return buildDocxArtifact(opts);
+}
+
+export async function compileAndExportMaterials(
+  opts: CompileExportOptions
+): Promise<{ artifact: CompiledExportArtifact; mode: 'native' | 'webshare' | 'download' }> {
+  const artifact = await compileMaterialsArtifact(opts);
+  const mode = await shareFileOutward(
+    artifact.blob,
+    artifact.fileName,
+    artifact.mimeType,
+    opts.coverTitle || 'Sanchaya Export'
+  );
+  return { artifact, mode };
 }

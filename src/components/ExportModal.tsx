@@ -1,8 +1,18 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { KoshCatalog, KoshPrefs, KoshRuntimeSession, SanchayaItem } from '../types/sanchaya';
-import { compileAndExportMaterials, type ExportFormat } from '../lib/exporter';
+import {
+  compileMaterialsArtifact,
+  type CompiledExportArtifact,
+  type ExportFormat,
+} from '../lib/exporter';
 import { compressImageDataUrl } from '../lib/coverGenerator';
 import { koshGenerateRasterCoverArt } from '../lib/koshRouter';
+import {
+  downloadBlobFile,
+  isIosOrIpadOs,
+  isNativeAndroid,
+  shareFileOutward,
+} from '../lib/nativeBridge';
 
 interface ExportModalProps {
   items: SanchayaItem[];
@@ -41,9 +51,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [includeSummaries, setIncludeSummaries] = useState(true);
   const [format, setFormat] = useState<ExportFormat>('pdf');
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
+  const [readyArtifact, setReadyArtifact] = useState<CompiledExportArtifact | null>(null);
+  const [status, setStatus] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
 
   const coverFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Invalidate any previously compiled file if export options change
+  useEffect(() => {
+    setReadyArtifact(null);
+  }, [
+    selectedIds,
+    format,
+    coverTitle,
+    coverSubtitle,
+    coverAuthor,
+    coverDate,
+    coverImage,
+    includeHighlights,
+    includeSummaries,
+  ]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -75,13 +101,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleGenerateCover = async () => {
     setBusy(true);
-    setStatus('Generating custom AI cover…');
+    setStatus({ kind: 'info', text: 'Generating custom AI cover…' });
     try {
       const img = await koshGenerateRasterCoverArt(coverTitle, coverSubtitle, 'Compendium', catalog, koshPrefs, koshSession);
       setCoverImage(img);
-      setStatus('Custom AI cover ready.');
+      setStatus({ kind: 'ok', text: 'Custom AI cover ready.' });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Cover generation failed.');
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Cover generation failed.' });
     }
     setBusy(false);
   };
@@ -89,13 +115,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const handleExport = async () => {
     if (orderedItems.length === 0) return;
     setBusy(true);
-    setStatus(
-      format === 'mandala'
-        ? `Packaging ${orderedItems.length} material(s) + highlights, notes & sketches for Mandala…`
-        : `Compiling ${orderedItems.length} material(s) to .${format.toUpperCase()}…`
-    );
+    setReadyArtifact(null);
+    setStatus({
+      kind: 'info',
+      text:
+        format === 'mandala'
+          ? `Packaging ${orderedItems.length} material(s) + highlights, notes & sketches for Mandala…`
+          : `Compiling ${orderedItems.length} material(s) to .${format.toUpperCase()}…`,
+    });
     try {
-      await compileAndExportMaterials({
+      const artifact = await compileMaterialsArtifact({
         format,
         coverTitle: coverTitle.trim() || 'Sanchaya Compendium',
         coverSubtitle,
@@ -106,16 +135,71 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         includeSummaries,
         items: orderedItems,
       });
-      setStatus(
-        format === 'mandala'
-          ? 'Downloaded .mandala.json handoff file (ready to import in Mandala).'
-          : `Exported .${format.toUpperCase()} successfully.`
-      );
+      setReadyArtifact(artifact);
+
+      if (isNativeAndroid()) {
+        // Android WebView ignores <a download> on blob: URLs — hand off straight to native Save/Share sheet!
+        await shareFileOutward(
+          artifact.blob,
+          artifact.fileName,
+          artifact.mimeType,
+          coverTitle.trim() || 'Sanchaya Export'
+        );
+        setStatus({
+          kind: 'ok',
+          text: `Opened Android Save / Share sheet for ${artifact.fileName}.`,
+        });
+      } else if (isIosOrIpadOs()) {
+        // iOS/iPadOS requires navigator.share() inside a fresh tap gesture (after async build finishes)
+        setStatus({
+          kind: 'ok',
+          text: `${artifact.fileName} is ready — tap "↗ Save / Share File" below to save to Files or share.`,
+        });
+      } else {
+        downloadBlobFile(artifact.blob, artifact.fileName);
+        setStatus({
+          kind: 'ok',
+          text: `Downloaded ${artifact.fileName}.`,
+        });
+      }
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Export failed.');
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Export failed.' });
     }
     setBusy(false);
   };
+
+  const handleShareReadyArtifact = async () => {
+    if (!readyArtifact) return;
+    try {
+      const mode = await shareFileOutward(
+        readyArtifact.blob,
+        readyArtifact.fileName,
+        readyArtifact.mimeType,
+        coverTitle.trim() || 'Sanchaya Export'
+      );
+      setStatus({
+        kind: 'ok',
+        text:
+          mode === 'download'
+            ? `Downloaded ${readyArtifact.fileName}.`
+            : `Opened OS Save / Share sheet for ${readyArtifact.fileName}.`,
+      });
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Could not open share sheet.' });
+    }
+  };
+
+  const handleDirectDownloadReady = () => {
+    if (!readyArtifact) return;
+    downloadBlobFile(readyArtifact.blob, readyArtifact.fileName);
+    setStatus({ kind: 'ok', text: `Triggered download for ${readyArtifact.fileName}.` });
+  };
+
+  const readySizeLabel = readyArtifact
+    ? readyArtifact.blob.size >= 1024 * 1024
+      ? `${(readyArtifact.blob.size / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(readyArtifact.blob.size / 1024))} KB`
+    : '';
 
   return (
     <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
@@ -208,6 +292,39 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
         </div>
 
+        {/* Ready Banner & Status positioned ABOVE footer so it is always visible on mobile/iPad */}
+        {readyArtifact && (
+          <div className="kosh-box export-ready-banner" style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="section-kicker" style={{ marginBottom: 2 }}>✓ EXPORT READY</div>
+                <div className="row-meta" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <strong>{readyArtifact.fileName}</strong> · {readySizeLabel}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="primary-btn" onClick={handleShareReadyArtifact}>
+                  ↗ Save / Share File
+                </button>
+                {!isNativeAndroid() && (
+                  <button type="button" className="pill" onClick={handleDirectDownloadReady}>
+                    ↓ Download
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {status && (
+          <div
+            className={`formatter-status-banner ${status.kind === 'ok' ? 'kind-ok' : status.kind === 'err' ? 'kind-err' : 'kind-info'}`}
+            style={{ marginTop: 8 }}
+          >
+            <span>{status.kind === 'ok' ? '✓ ' : status.kind === 'err' ? '✕ ' : ''}{status.text}</span>
+          </div>
+        )}
+
         <div className="modal-foot" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div className="shelf-pills" style={{ paddingBottom: 0 }}>
             {(['pdf', 'epub', 'docx', 'mandala'] as ExportFormat[]).map((fmt) => (
@@ -230,14 +347,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <button type="button" className="primary-btn" disabled={busy || orderedItems.length === 0} onClick={handleExport}>
               {busy
                 ? 'Packaging…'
+                : readyArtifact
+                ? `Re-Generate .${format === 'mandala' ? 'JSON' : format.toUpperCase()}`
                 : format === 'mandala'
-                ? '↓ Download .mandala.json'
-                : `Generate & Download .${format.toUpperCase()}`}
+                ? 'Generate .mandala.json'
+                : `Generate .${format.toUpperCase()}`}
             </button>
           </div>
         </div>
-
-        {status && <p className="modal-desc" style={{ marginTop: 10 }}>{status}</p>}
       </div>
     </div>
   );
